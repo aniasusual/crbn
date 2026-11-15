@@ -250,62 +250,284 @@ export default function AgentaEmbeddedView({ company, onBack, onOpenProject, onS
                 const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
                 let node;
                 while ((node = walker.nextNode())) {
-                  if (node.nodeValue && node.nodeValue.includes('Agenta')) {
-                    node.nodeValue = node.nodeValue.replace(/Agenta/g, '80degrees');
+                  if (node.nodeValue) {
+                    if (
+                      window.__80degrees_last_connect_error &&
+                      node.nodeValue.includes("this deployment's connections provider isn't configured")
+                    ) {
+                      node.nodeValue = window.__80degrees_last_connect_error;
+                    }
+                    if (node.nodeValue.includes('Agenta')) {
+                      node.nodeValue = node.nodeValue.replace(/Agenta/g, '80degrees');
+                    }
                   }
                 }
-                // On auth/login screen top-left corner: ensure both logo and text appear cleanly
+                const isDark = document.documentElement ? document.documentElement.classList.contains('dark') : true;
+                const logoSrc = isDark ? '/m/assets/80dark.png' : '/m/assets/80light.png';
+
+                // On auth/login screen top-left corner: render 80dark / 80light based on theme
                 const authHeaderImgs = document.querySelectorAll('.auth-shell > section:first-child > div.absolute img, .auth-shell section[class*="lg:w-1/2"] > div.absolute img');
                 authHeaderImgs.forEach((img) => {
-                  if (img.dataset.eightyDegreesLockup || img.nextElementSibling?.classList.contains('eighty-degrees-wordmark')) return;
-                  img.dataset.eightyDegreesLockup = 'true';
-                  img.src = '/assets/logo-white1.png';
-                  img.alt = '80degrees';
-                  img.style.cssText = 'height: 20px; width: 20px; object-fit: contain; flex-shrink: 0; display: inline-block; vertical-align: middle;';
-
-                  if (!img.parentNode.querySelector('.eighty-degrees-wordmark')) {
-                    const text = document.createElement('span');
-                    text.className = 'eighty-degrees-wordmark';
-                    text.textContent = '80degrees';
-                    text.style.cssText = 'font-size: 15px; font-weight: 600; letter-spacing: -0.02em; color: currentColor; margin-left: 6px; line-height: 1; vertical-align: middle; user-select: none;';
-                    img.parentNode.insertBefore(text, img.nextSibling);
+                  img.dataset.eightyDegreesLogo = 'true';
+                  if (img.getAttribute('src') !== logoSrc) {
+                    img.src = logoSrc;
                   }
+                  img.alt = '80degrees';
+                  img.style.cssText = 'height: 24px; width: auto; max-width: 48px; object-fit: contain; flex-shrink: 0; display: inline-block; vertical-align: middle;';
+                  const oldWordmarkSpan = img.parentNode && img.parentNode.querySelector('.eighty-degrees-wordmark');
+                  if (oldWordmarkSpan) oldWordmarkSpan.remove();
                 });
 
                 // Remove any stray wordmark injected into the right-side preview banner
                 const strayPreviewWordmarks = document.querySelectorAll('.auth-preview-sidebar .eighty-degrees-wordmark, .auth-panel .eighty-degrees-wordmark');
                 strayPreviewWordmarks.forEach((el) => el.remove());
 
-                // Update any other img elements with Agenta in alt or src
-                const otherImgs = document.querySelectorAll('img[alt*="Agenta"], img[src*="Agenta"]');
+                // Update any other img elements with Agenta or legacy logo in alt or src
+                const otherImgs = document.querySelectorAll('img[alt*="Agenta"], img[src*="Agenta"], img[src*="logo-white1"], img[src*="80degreesdark"], img[src*="80degreeslight"]');
                 otherImgs.forEach((img) => {
+                  img.dataset.eightyDegreesLogo = 'true';
                   img.alt = '80degrees';
-                  if (!img.src.includes('logo-white1.png')) {
-                    img.src = '/assets/logo-white1.png';
+                  if (img.getAttribute('src') !== logoSrc) {
+                    img.src = logoSrc;
                   }
+                  img.style.cssText = 'height: 24px; width: auto; max-width: 48px; object-fit: contain; flex-shrink: 0; display: inline-block; vertical-align: middle;';
                 });
 
-                // Replace any SVGs representing the Agenta logo/symbol in the rail
-                const svgs = document.querySelectorAll('svg[aria-label="Agenta"], [role="img"][aria-label="Agenta"]');
+                // Replace any SVGs representing the Agenta wordmark or compact mark with 80dark / 80light
+                const svgs = document.querySelectorAll('svg[aria-label="Agenta"], [role="img"][aria-label="Agenta"], svg[viewBox="0 0 361 80"], svg[viewBox="0 0 171 140"]');
                 svgs.forEach((svg) => {
                   if (svg.dataset.eightyDegrees) return;
                   svg.dataset.eightyDegrees = 'true';
                   const img = document.createElement('img');
-                  img.src = '/assets/logo-white1.png';
+                  img.dataset.eightyDegreesLogo = 'true';
+                  img.src = logoSrc;
                   img.alt = '80degrees';
-                  img.style.cssText = 'width: 20px; height: 20px; object-fit: contain; flex-shrink: 0; display: inline-block;';
-                  svg.parentNode.replaceChild(img, svg);
+                  img.style.cssText = 'height: 24px; width: auto; max-width: 48px; object-fit: contain; flex-shrink: 0; display: inline-block; vertical-align: middle;';
+                  if (svg.parentNode) {
+                    svg.parentNode.replaceChild(img, svg);
+                  }
+                });
+
+                // Keep all replaced logos synced when theme toggles between dark and light
+                document.querySelectorAll('img[data-eighty-degrees-logo="true"], img[data-eighty-degrees-kind]').forEach((img) => {
+                  if (img.getAttribute('src') !== logoSrc) {
+                    img.src = logoSrc;
+                  }
                 });
               } catch (_brandingErr) {}
             }
 
+            if (window.__env && typeof window.__env === 'object') {
+              window.__env.NEXT_PUBLIC_AGENTA_TOOLS_ENABLED = 'true';
+            }
+            if (typeof window.fetch === 'function') {
+              const origFetch = window.__80degrees_orig_fetch || window.fetch.bind(window);
+              window.__80degrees_orig_fetch = origFetch;
+              window.fetch = async function(...args) {
+                try {
+                  const reqUrl = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+                  const projMatch = reqUrl.match(new RegExp('[?&]project_id=([^&#]+)'));
+                  if (projMatch && projMatch[1]) {
+                    window.__80degrees_project_id = decodeURIComponent(projMatch[1]);
+                  }
+                  const res = await origFetch(...args);
+                  if (
+                    (reqUrl.includes('/tools/connections') || reqUrl.includes('/triggers/connections')) &&
+                    !reqUrl.includes('/query')
+                  ) {
+                    res.clone().json().then((body) => {
+                      if (!res.ok && body && typeof body.detail === 'string' && body.detail) {
+                        window.__80degrees_last_connect_error = body.detail;
+                        replaceBranding();
+                      } else if (res.ok && body && body.connection) {
+                        window.__80degrees_last_connect_error = null;
+                        const conn = body.connection;
+                        const rUrl = conn && conn.data && conn.data.redirect_url;
+                        if (typeof rUrl === 'string' && rUrl) {
+                          window.__80degrees_pending_conns = window.__80degrees_pending_conns || {};
+                          window.__80degrees_pending_conns[rUrl] = conn;
+                        }
+                      }
+                    }).catch(() => {});
+                  }
+                  return res;
+                } catch (err) {
+                  throw err;
+                }
+              };
+            }
+
+            window.open = function(url) {
+              let currentHref = '';
+              let openedExternal = false;
+              let pollTimer = null;
+              let timeoutTimer = null;
+
+              const stopPoll = () => {
+                if (pollTimer) {
+                  clearInterval(pollTimer);
+                  pollTimer = null;
+                }
+                if (timeoutTimer) {
+                  clearTimeout(timeoutTimer);
+                  timeoutTimer = null;
+                }
+              };
+
+              const popupProxy = {
+                closed: false,
+                opener: window,
+                document: { body: { textContent: '' }, title: '' },
+                focus: function() {},
+                close: function() {
+                  popupProxy.closed = true;
+                  stopPoll();
+                },
+              };
+
+              const startOAuthWatch = (resolvedUrl) => {
+                stopPoll();
+                const doPoll = async () => {
+                  if (popupProxy.closed) {
+                    stopPoll();
+                    return;
+                  }
+                  try {
+                    const pathMatch = window.location.pathname.match(new RegExp('/p/([^/?#]+)'));
+                    const projectId = (pathMatch && decodeURIComponent(pathMatch[1])) || window.__80degrees_project_id;
+                    if (!projectId) return;
+                    const fetchFn = window.__80degrees_orig_fetch || window.fetch;
+                    const pending = window.__80degrees_pending_conns && window.__80degrees_pending_conns[resolvedUrl];
+                    const scopes = ['project', 'user'];
+                    for (const scope of scopes) {
+                      const qUrl = scope === 'user'
+                        ? '/api/tools/connections/query?scope=user&project_id=' + encodeURIComponent(projectId)
+                        : '/api/tools/connections/query?project_id=' + encodeURIComponent(projectId);
+                      const res = await fetchFn(qUrl, {
+                        method: 'POST',
+                        credentials: 'include',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: '{}',
+                      });
+                      if (!res.ok) continue;
+                      const data = await res.json();
+                      const list = (data && Array.isArray(data.connections)) ? data.connections : [];
+                      const matched = list.find((c) => {
+                        if (!c || !c.flags || c.flags.is_valid !== true) return false;
+                        if (c.data && c.data.redirect_url === resolvedUrl) return true;
+                        if (pending && c.id && c.id === pending.id) return true;
+                        if (pending && c.slug === pending.slug && c.integration_key === pending.integration_key) return true;
+                        return false;
+                      });
+                      if (matched) {
+                        stopPoll();
+                        window.dispatchEvent(
+                          new MessageEvent('message', {
+                            origin: window.location.origin,
+                            data: {
+                              type: 'tools:oauth:complete',
+                              slug: matched.slug,
+                              integration: matched.integration_key,
+                            },
+                          })
+                        );
+                        setTimeout(() => {
+                          popupProxy.closed = true;
+                        }, 150);
+                        return;
+                      }
+                    }
+                  } catch (_pollErr) {}
+                };
+                pollTimer = setInterval(doPoll, 1500);
+                timeoutTimer = setTimeout(() => {
+                  stopPoll();
+                  popupProxy.closed = true;
+                }, 180000);
+              };
+
+              const navigateTo = (nextUrl) => {
+                if (!nextUrl || typeof nextUrl !== 'string' || nextUrl === 'about:blank') return;
+                try {
+                  const resolved = new URL(nextUrl, window.location.href).href;
+                  currentHref = resolved;
+                  if (!openedExternal && (resolved.startsWith('http://') || resolved.startsWith('https://'))) {
+                    openedExternal = true;
+                    console.info('__80DEGREES_OPEN_EXTERNAL__:' + resolved);
+                    startOAuthWatch(resolved);
+                  }
+                } catch (_e) {}
+              };
+
+              const locationProxy = {
+                get href() {
+                  return currentHref;
+                },
+                set href(val) {
+                  navigateTo(val);
+                },
+                assign: function(val) {
+                  navigateTo(val);
+                },
+                replace: function(val) {
+                  navigateTo(val);
+                },
+                toString: function() {
+                  return currentHref;
+                },
+              };
+
+              Object.defineProperty(popupProxy, 'location', {
+                configurable: true,
+                enumerable: true,
+                get() {
+                  return locationProxy;
+                },
+                set(val) {
+                  navigateTo(val);
+                },
+              });
+
+              if (url && typeof url === 'string' && url !== 'about:blank') {
+                navigateTo(url);
+              }
+
+              return popupProxy;
+            };
+
+            if (!window.__80degrees_ext_links_bound) {
+              window.__80degrees_ext_links_bound = true;
+              document.addEventListener('click', function(ev) {
+                const anchor = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+                if (!anchor) return;
+                const rawHref = anchor.getAttribute('href') || '';
+                if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:')) return;
+                try {
+                  const resolved = new URL(anchor.href, window.location.href);
+                  if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return;
+                  const isTargetBlank = (anchor.getAttribute('target') || '').toLowerCase() === '_blank';
+                  const isExternalOrigin = resolved.origin !== window.location.origin;
+                  if (isTargetBlank || isExternalOrigin) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    console.info('__80DEGREES_OPEN_EXTERNAL__:' + resolved.href);
+                  }
+                } catch (_e) {}
+              }, true);
+            }
+
             replaceBranding();
-            if (!window.__80degrees_branding_observer && (document.documentElement || document.body)) {
+            if (window.__80degrees_branding_observer) {
+              try { window.__80degrees_branding_observer.disconnect(); } catch (_e) {}
+            }
+            if (document.documentElement) {
               window.__80degrees_branding_observer = new MutationObserver(replaceBranding);
-              window.__80degrees_branding_observer.observe(document.documentElement || document.body, {
+              window.__80degrees_branding_observer.observe(document.documentElement, {
                 childList: true,
                 subtree: true,
                 characterData: true,
+                attributes: true,
+                attributeFilter: ['class'],
               });
             }
             return document.documentElement && document.documentElement.classList.contains('dark') ? 'dark' : 'light';
@@ -363,17 +585,29 @@ export default function AgentaEmbeddedView({ company, onBack, onOpenProject, onS
       }
     };
 
+    const handleConsoleMessage = (e) => {
+      const msg = typeof e?.message === 'string' ? e.message : '';
+      if (msg.startsWith('__80DEGREES_OPEN_EXTERNAL__:')) {
+        const externalUrl = msg.slice('__80DEGREES_OPEN_EXTERNAL__:'.length).trim();
+        if (externalUrl.startsWith('http://') || externalUrl.startsWith('https://')) {
+          window.open(externalUrl, '_blank');
+        }
+      }
+    };
 
     webview.addEventListener('dom-ready', handleDomReady);
     webview.addEventListener('did-fail-load', handleDidFailLoad);
     webview.addEventListener('did-navigate', handleNavigate);
     webview.addEventListener('did-navigate-in-page', handleNavigate);
+    webview.addEventListener('console-message', handleConsoleMessage);
+    handleDomReady();
 
     return () => {
       webview.removeEventListener('dom-ready', handleDomReady);
       webview.removeEventListener('did-fail-load', handleDidFailLoad);
       webview.removeEventListener('did-navigate', handleNavigate);
       webview.removeEventListener('did-navigate-in-page', handleNavigate);
+      webview.removeEventListener('console-message', handleConsoleMessage);
     };
   }, [isElectron, frameKey, companyState?.isInitialCreate, companyState?.projectName, company?.projectName]);
 
@@ -478,7 +712,6 @@ export default function AgentaEmbeddedView({ company, onBack, onOpenProject, onS
             ref={webviewRef}
             src={targetUrl}
             className="agenta-embedded-webview"
-            allowpopups="true"
           />
         ) : (
           <iframe

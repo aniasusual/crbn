@@ -90,6 +90,63 @@ const DEFAULT_ENGINEERING_OPTION = {
   isEngineering: true,
 };
 
+function resolveTaskAssignee(task, roster = []) {
+  if (!task || typeof task !== 'object') return null;
+  const rawKey =
+    task.assignee_workflow_id ||
+    task.assignee_agent_id ||
+    task.assignee_role ||
+    '';
+  const clean = String(rawKey).trim();
+  const lower = clean.toLowerCase();
+  const matched = clean
+    ? roster.find(
+        (a) =>
+          (a.workflowId && String(a.workflowId).toLowerCase() === lower) ||
+          (a.id && String(a.id).toLowerCase() === lower) ||
+          (a.slug && String(a.slug).toLowerCase() === lower) ||
+          (a.initials && String(a.initials).toLowerCase() === lower) ||
+          (a.name && String(a.name).toLowerCase() === lower)
+      )
+    : null;
+
+  if (matched) {
+    return {
+      id: matched.id,
+      name: matched.name,
+      initials: matched.initials,
+      color: matched.color || '#3B82F6',
+      workflowId: matched.workflowId || clean,
+      isCustom: Boolean(matched.isCustom),
+      isEngineering: Boolean(matched.isEngineering || matched.id === 'engineering'),
+      removed: false,
+      selectValue: matched.workflowId || matched.id,
+    };
+  }
+
+  if (task.assignee_initials || task.assignee_name) {
+    return {
+      id: task.assignee_role || clean,
+      name: task.assignee_name || task.assignee_role || 'Agent',
+      initials: task.assignee_initials || 'AG',
+      color: task.assignee_color || '#3B82F6',
+      workflowId: task.assignee_workflow_id || clean || undefined,
+      isCustom: Boolean(task.assignee_is_custom),
+      isEngineering: Boolean(
+        task.assignee_is_engineering || task.assignee_role === 'engineering'
+      ),
+      removed: false,
+      selectValue: task.assignee_workflow_id || task.assignee_agent_id || task.assignee_role || '',
+    };
+  }
+
+  if (task.assignee_removed) {
+    return { removed: true, selectValue: '' };
+  }
+
+  return null;
+}
+
 export default function BlackboardPanel({
   projectName,
   companyAgents = [],
@@ -226,7 +283,7 @@ export default function BlackboardPanel({
       });
       if (res.ok) {
         const data = await res.json().catch(() => null);
-        if (data?.continuation?.dispatched) {
+        if (data?.continuation?.dispatched || data?.continuation?.needsModelSetup) {
           setLastTaskDispatch({
             taskTitle: data?.task?.title || newTaskTitle.trim() || 'Task',
             ...data.continuation,
@@ -260,7 +317,7 @@ export default function BlackboardPanel({
         const disp =
           (Array.isArray(data?.unblocked_dispatches) && data.unblocked_dispatches[0]) ||
           data?.continuation;
-        if (disp?.dispatched) {
+        if (disp?.dispatched || disp?.needsModelSetup) {
           setLastTaskDispatch({
             taskTitle: data?.task?.title || 'Task',
             ...disp,
@@ -273,8 +330,35 @@ export default function BlackboardPanel({
     }
   };
 
+  const activeRoster = (() => {
+    const source = liveAgents.length > 0 ? liveAgents : companyAgents;
+    const list = Array.isArray(source) ? [...source] : [];
+    if (!list.some((a) => a.id === 'engineering' || a.isEngineering)) {
+      list.push(DEFAULT_ENGINEERING_OPTION);
+    }
+    return list;
+  })();
+
   const handleUpdateTaskAssignee = async (taskId, nextAssigneeValue) => {
     if (!baseUrl || !taskId) return;
+    const matched = resolveTaskAssignee({ assignee_agent_id: nextAssigneeValue }, activeRoster);
+    setTasks((prev) =>
+      prev.map((t) =>
+        t.id === taskId
+          ? {
+              ...t,
+              assignee_agent_id: nextAssigneeValue || null,
+              assignee_workflow_id: matched?.workflowId || nextAssigneeValue || null,
+              assignee_role: matched?.id || null,
+              assignee_name: matched?.name || null,
+              assignee_initials: matched?.initials || null,
+              assignee_color: matched?.color || null,
+              assignee_is_engineering: Boolean(matched?.isEngineering),
+              assignee_removed: false,
+            }
+          : t
+      )
+    );
     try {
       const sessionHeaders = await getAgentaSessionHeaders();
       await fetch(`${baseUrl}/tasks/${encodeURIComponent(taskId)}`, {
@@ -292,11 +376,11 @@ export default function BlackboardPanel({
 
   const handleOpenTaskInAgentChat = (task) => {
     if (!task) return;
+    const resolvedAssignee = resolveTaskAssignee(task, activeRoster);
     const isSpecialist =
-      Boolean(task.assignee_workflow_id || task.assignee_role) &&
-      !task.assignee_is_engineering &&
-      task.assignee_role !== 'engineering' &&
-      !task.assignee_removed;
+      Boolean(resolvedAssignee && !resolvedAssignee.removed) &&
+      !resolvedAssignee.isEngineering &&
+      resolvedAssignee.id !== 'engineering';
 
     if (isSpecialist && typeof onOpenSpecialistChat === 'function') {
       if (task.id && task.status === 'backlog') {
@@ -304,10 +388,10 @@ export default function BlackboardPanel({
       }
       onOpenSpecialistChat(
         {
-          id: task.assignee_role,
-          name: task.assignee_name,
-          initials: task.assignee_initials,
-          workflowId: task.assignee_workflow_id,
+          id: resolvedAssignee.id,
+          name: resolvedAssignee.name,
+          initials: resolvedAssignee.initials,
+          workflowId: resolvedAssignee.workflowId,
         },
         task
       );
@@ -352,14 +436,6 @@ export default function BlackboardPanel({
   };
 
   if (!isOpen) return null;
-  const activeRoster = (() => {
-    const source = liveAgents.length > 0 ? liveAgents : companyAgents;
-    const list = Array.isArray(source) ? [...source] : [];
-    if (!list.some((a) => a.id === 'engineering' || a.isEngineering)) {
-      list.push(DEFAULT_ENGINEERING_OPTION);
-    }
-    return list;
-  })();
 
   const pendingApprovals = approvals.filter((a) => a.status === 'pending');
   const resolvedApprovals = approvals.filter((a) => a.status !== 'pending');
@@ -467,19 +543,35 @@ export default function BlackboardPanel({
         {/* TAB 1: KANBAN */}
         {activeTab === 'kanban' && (
           <>
-            {lastTaskDispatch?.dispatched && (
-              <div className="ag-bb-card" style={{ borderColor: 'var(--ag-run-status-processing)' }}>
+            {(lastTaskDispatch?.dispatched || lastTaskDispatch?.needsModelSetup) && (
+              <div
+                className="ag-bb-card"
+                style={{
+                  borderColor: lastTaskDispatch.needsModelSetup
+                    ? 'var(--ag-run-status-warning)'
+                    : 'var(--ag-run-status-processing)',
+                }}
+              >
                 <div className="ag-bb-card__header">
                   <span className="ag-bb-card__title">
-                    {lastTaskDispatch.agentInitials
-                      ? `${lastTaskDispatch.agentInitials} · ${lastTaskDispatch.agentName || 'Specialist'}`
-                      : lastTaskDispatch.agentName || 'Agent'}{' '}
-                    started working on unblocked task
+                    {lastTaskDispatch.needsModelSetup
+                      ? `${
+                          lastTaskDispatch.agentInitials
+                            ? `${lastTaskDispatch.agentInitials} · ${lastTaskDispatch.agentName || 'Specialist'}`
+                            : lastTaskDispatch.agentName || 'Agent'
+                        } needs a model selected before running this task`
+                      : `${
+                          lastTaskDispatch.agentInitials
+                            ? `${lastTaskDispatch.agentInitials} · ${lastTaskDispatch.agentName || 'Specialist'}`
+                            : lastTaskDispatch.agentName || 'Agent'
+                        } started working on unblocked task`}
                   </span>
                   {typeof onOpenSpecialistChat === 'function' && lastTaskDispatch.workflowId && (
                     <button
                       type="button"
-                      className="ag-bb-btn ag-bb-btn--outline ag-bb-btn--xs"
+                      className={`ag-bb-btn ${
+                        lastTaskDispatch.needsModelSetup ? 'ag-bb-btn--primary' : 'ag-bb-btn--outline'
+                      } ag-bb-btn--xs`}
                       onClick={() =>
                         onOpenSpecialistChat({
                           id: lastTaskDispatch.agentId,
@@ -490,7 +582,7 @@ export default function BlackboardPanel({
                         })
                       }
                     >
-                      <span>View live session</span>
+                      <span>{lastTaskDispatch.needsModelSetup ? 'Choose model' : 'View live session'}</span>
                       <ArrowUpRightIcon size={11} />
                     </button>
                   )}
@@ -657,12 +749,8 @@ export default function BlackboardPanel({
                             const isDescExpanded = Boolean(expandedTaskIds[task.id]);
                             const hasLongDesc =
                               typeof task.description === 'string' && task.description.length > 120;
-                            const currentAssigneeValue = task.assignee_removed
-                              ? ''
-                              : task.assignee_workflow_id ||
-                                task.assignee_agent_id ||
-                                task.assignee_role ||
-                                '';
+                            const resolvedAssignee = resolveTaskAssignee(task, activeRoster);
+                            const currentAssigneeValue = resolvedAssignee?.selectValue || '';
                             const timeLabel = formatRelativeTime(
                               task.updated_at || task.created_at
                             );
@@ -778,22 +866,22 @@ export default function BlackboardPanel({
                                     className="ag-bb-assignee-pill"
                                     title="Assign task to a specialist or engineering agent"
                                   >
-                                    {task.assignee_initials ? (
+                                    {resolvedAssignee && !resolvedAssignee.removed ? (
                                       <>
                                         <span
                                           className="ag-bb-agent-badge"
                                           style={{
                                             '--ag-agent-color':
-                                              task.assignee_color || '#3B82F6',
+                                              resolvedAssignee.color || '#3B82F6',
                                           }}
                                         >
-                                          {task.assignee_initials}
+                                          {resolvedAssignee.initials}
                                         </span>
                                         <span className="ag-bb-assignee-pill__name">
-                                          {task.assignee_name || task.assignee_role}
+                                          {resolvedAssignee.name}
                                         </span>
                                       </>
-                                    ) : task.assignee_removed ? (
+                                    ) : resolvedAssignee?.removed ? (
                                       <span className="ag-bb-assignee-pill__unassigned">
                                         Removed agent · Reassign
                                       </span>
@@ -832,16 +920,16 @@ export default function BlackboardPanel({
                                         className="ag-bb-btn ag-bb-btn--outline ag-bb-btn--xs ag-bb-task-card__open-btn"
                                         onClick={() => handleOpenTaskInAgentChat(task)}
                                         title={
-                                          task.assignee_initials &&
-                                          !task.assignee_is_engineering &&
-                                          task.assignee_role !== 'engineering'
-                                            ? `Open in ${task.assignee_name} chat`
+                                          resolvedAssignee?.initials &&
+                                          !resolvedAssignee.isEngineering &&
+                                          resolvedAssignee.id !== 'engineering'
+                                            ? `Open in ${resolvedAssignee.name} chat`
                                             : 'Send task to 80degrees coding agent'
                                         }
                                       >
                                         <span>
-                                          {task.assignee_initials
-                                            ? `Open in ${task.assignee_initials}`
+                                          {resolvedAssignee?.initials
+                                            ? `Open in ${resolvedAssignee.initials}`
                                             : 'Open in chat'}
                                         </span>
                                         <ArrowUpRightIcon size={11} />
@@ -864,19 +952,41 @@ export default function BlackboardPanel({
         {/* TAB 2: FOUNDER APPROVALS */}
         {activeTab === 'approvals' && (
           <div className="ag-bb-stack">
-            {lastContinuation?.dispatched && (
-              <div className="ag-bb-card" style={{ borderColor: 'var(--ag-run-status-success)' }}>
+            {lastContinuation && (
+              <div
+                className="ag-bb-card"
+                style={{
+                  borderColor: lastContinuation.dispatched
+                    ? 'var(--ag-run-status-processing)'
+                    : 'var(--ag-run-status-error)',
+                }}
+              >
                 <div className="ag-bb-card__header">
-                  <span className="ag-bb-card__title">
-                    {lastContinuation.agentInitials
-                      ? `${lastContinuation.agentInitials} · ${lastContinuation.agentName || 'Specialist'}`
-                      : lastContinuation.agentName || 'Agent'}{' '}
-                    notified ({lastContinuation.status === 'approved' ? 'Approved' : 'Rejected'})
+                  <span className="ag-bb-card__title" style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <span
+                      className="ag-bb-status-dot"
+                      style={{
+                        background: lastContinuation.dispatched
+                          ? 'var(--ag-run-status-processing)'
+                          : 'var(--ag-run-status-error)',
+                      }}
+                    />
+                    <span>
+                      {lastContinuation.dispatched
+                        ? `${
+                            lastContinuation.agentInitials
+                              ? `${lastContinuation.agentInitials} · ${lastContinuation.agentName || 'Agent'}`
+                              : lastContinuation.agentName || 'Agent'
+                          } is now executing your ${
+                            lastContinuation.status === 'approved' ? 'approved' : 'rejected'
+                          } decision`
+                        : `Could not auto-wake ${lastContinuation.agentName || 'agent'}`}
+                    </span>
                   </span>
                   {typeof onOpenSpecialistChat === 'function' && lastContinuation.workflowId && (
                     <button
                       type="button"
-                      className="ag-bb-btn ag-bb-btn--outline ag-bb-btn--xs"
+                      className="ag-bb-btn ag-bb-btn--primary ag-bb-btn--xs"
                       onClick={() =>
                         onOpenSpecialistChat({
                           id: lastContinuation.agentId,
@@ -887,14 +997,25 @@ export default function BlackboardPanel({
                         })
                       }
                     >
-                      <span>View live session</span>
+                      <span>Watch live session</span>
                       <ArrowUpRightIcon size={11} />
                     </button>
                   )}
                 </div>
                 <div className="ag-bb-card__desc">
-                  Dispatched continuation turn for <code>{lastContinuation.actionType}</code> into session{' '}
-                  <code>{String(lastContinuation.sessionId || '').slice(0, 8)}</code>.
+                  {lastContinuation.dispatched ? (
+                    <>
+                      Sent <code>{lastContinuation.status.toUpperCase()}</code> continuation turn for{' '}
+                      <code>{lastContinuation.actionType}</code> into session{' '}
+                      <code>{String(lastContinuation.sessionId || '').slice(0, 8)}</code>. Click{' '}
+                      <strong>Watch live session</strong> to view the agent&apos;s execution in real time.
+                    </>
+                  ) : (
+                    <>
+                      {lastContinuation.error || 'Agent invocation did not start.'} Click{' '}
+                      <strong>Watch live session</strong> to open the agent directly.
+                    </>
+                  )}
                 </div>
               </div>
             )}

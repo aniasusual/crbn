@@ -6,6 +6,7 @@ import {
   BASELINE_COMPANY_AGENTS,
   buildAgentPackageFiles,
   getCompanyRoster,
+  LOCAL_ENGINEERING_UUID,
   resolveAgentMetadata,
   resolveAssigneeUuid,
   type AgentTemplatePackage,
@@ -28,7 +29,7 @@ export interface CompanyAgentSummary {
   category: string;
   initials: string;
   color: string;
-  model: string;
+  model?: string;
   starterPrompts: string[];
   workflowId?: string;
   slug?: string;
@@ -205,7 +206,7 @@ export class CompanyService {
             category: ag.category,
             initials: ag.initials,
             color: ag.color,
-            model: ag.model || "gemini/gemini-2.5-flash",
+            model: ag.model || undefined,
             starterPrompts: ag.starterPrompts || [],
             workflowId: ag.workflowId,
             slug: ag.slug,
@@ -280,11 +281,20 @@ export class CompanyService {
           const haystack = `${step.prompt} ${fullPromptText || ""}`.toLowerCase();
           for (const item of rawTasks) {
             if (item && typeof item === "object" && "id" in item && "title" in item) {
-              const itemId = typeof item.id === "string" ? item.id : undefined;
-              const itemTitle = typeof item.title === "string" ? item.title : undefined;
+              const itemObj = item as Record<string, unknown>;
+              const itemId = typeof itemObj.id === "string" ? itemObj.id : undefined;
+              const itemTitle = typeof itemObj.title === "string" ? itemObj.title : undefined;
+              const itemAssignee =
+                typeof itemObj.assignee_agent_id === "string"
+                  ? itemObj.assignee_agent_id.trim().toLowerCase()
+                  : "";
+              // Never auto-complete a task assigned to a non-engineering Agenta specialist on a local IDE commit
+              if (itemAssignee && itemAssignee !== LOCAL_ENGINEERING_UUID) {
+                continue;
+              }
               if (itemId && itemTitle && haystack.includes(itemTitle.toLowerCase().trim())) {
                 resolvedTaskId = itemId;
-                matchedTaskObj = item as Record<string, unknown>;
+                matchedTaskObj = itemObj;
                 break;
               }
             }
@@ -889,7 +899,7 @@ export class CompanyService {
             category: ag.category,
             initials: ag.initials,
             color: ag.color,
-            model: ag.model || "gemini/gemini-2.5-flash",
+            model: ag.model || undefined,
             starterPrompts: ag.starterPrompts || [],
             workflowId: ag.workflowId,
             slug: ag.slug,
@@ -1453,7 +1463,7 @@ export class CompanyService {
             category: ag.category,
             initials: ag.initials,
             color: ag.color,
-            model: ag.model || "gemini/gemini-2.5-flash",
+            model: ag.model || undefined,
             starterPrompts: ag.starterPrompts || [],
             workflowId: ag.workflowId,
             slug: ag.slug,
@@ -1572,7 +1582,7 @@ export class CompanyService {
           category: ag.category,
           initials: ag.initials,
           color: ag.color,
-          model: ag.model || "gemini/gemini-2.5-flash",
+          model: ag.model || undefined,
           starterPrompts: ag.starterPrompts || [],
           workflowId: ag.workflowId,
           slug: ag.slug,
@@ -1632,7 +1642,7 @@ export class CompanyService {
             category: ag.category,
             initials: ag.initials,
             color: ag.color,
-            model: ag.model || "gemini/gemini-2.5-flash",
+            model: ag.model || undefined,
             starterPrompts: ag.starterPrompts || [],
             workflowId: ag.workflowId,
             slug: ag.slug,

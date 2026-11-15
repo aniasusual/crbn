@@ -253,6 +253,7 @@ export default function ChatPanel({
   selectedModel,
   hardwareInfo,
   onSelectModel,
+  openModelSelectorRequest = null,
   onRefreshModels,
   contextTelemetry,
   onStopAgent,
@@ -384,6 +385,13 @@ export default function ChatPanel({
 
 
   const [isModelSelectorOpen, setIsModelSelectorOpen] = useState(false);
+  const [pendingSendAfterModel, setPendingSendAfterModel] = useState(false);
+
+  useEffect(() => {
+    if (openModelSelectorRequest) {
+      setIsModelSelectorOpen(true);
+    }
+  }, [openModelSelectorRequest]);
   const [isMcpModalOpen, setIsMcpModalOpen] = useState(false);
   const connectedMcpCount = (mcpState?.servers || []).filter(
     (s) => s.status === 'connected' && !s.disabled
@@ -429,6 +437,15 @@ export default function ChatPanel({
 
   const currentModelObj = models.find((m) => m.id === selectedModel || m.canonical_id === selectedModel) || (
     selectedModel ? { name: selectedModel, compatibility_label: 'Optimal' } : null
+  );
+  const isModelReady = Boolean(
+    selectedModel &&
+      (models.length === 0 ||
+        models.some(
+          (m) =>
+            (m.canonical_id === selectedModel || m.id === selectedModel) &&
+            Boolean(m.has_auth || m.installed)
+        ))
   );
   const handleOpenSubagent = (msg) => {
     if (msg && isSubagentTool(msg.name)) {
@@ -516,11 +533,9 @@ export default function ChatPanel({
     const hasContent = input.trim() || attachments.length > 0;
     if (!hasContent || !isConnected) return;
 
-    // Guard: ensure selected model belongs to an authenticated provider
-    const isModelAuth = models.some(
-      (m) => (m.canonical_id === selectedModel || m.id === selectedModel) && (m.has_auth || m.installed)
-    );
-    if (models.length > 0 && (!selectedModel || !isModelAuth)) {
+    // Guard: ensure a valid authenticated model is selected before sending
+    if (!selectedModel || !isModelReady) {
+      setPendingSendAfterModel(true);
       setIsModelSelectorOpen(true);
       return;
     }
@@ -1077,6 +1092,8 @@ export default function ChatPanel({
           className={`chat-panel__status-strip chat-panel__status-strip--${
             !isConnected
               ? 'offline'
+              : !selectedModel || !isModelReady
+              ? 'awaiting_human'
               : agentStatus === 'generating'
               ? 'generating'
               : agentStatus === 'retrying'
@@ -1093,6 +1110,8 @@ export default function ChatPanel({
           <span className="chat-panel__status-strip-text">
             {!isConnected
               ? 'Agent is offline · Engine disconnected'
+              : !selectedModel || !isModelReady
+              ? 'No model selected · Choose a model to run this agent'
               : agentStatus === 'generating'
               ? 'Agent is generating...'
               : agentStatus === 'retrying'
@@ -1116,6 +1135,16 @@ export default function ChatPanel({
                 <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
               </svg>
               <span>Reconnect</span>
+            </button>
+          )}
+          {isConnected && (!selectedModel || !isModelReady) && (
+            <button
+              type="button"
+              className="chat-panel__reconnect-btn"
+              onClick={() => setIsModelSelectorOpen(true)}
+              title="Choose or connect a model"
+            >
+              <span>✦ Select model</span>
             </button>
           )}
         </div>
@@ -1311,9 +1340,21 @@ export default function ChatPanel({
       {/* Model Selector Modal */}
       <ModelSelector
         isOpen={isModelSelectorOpen}
-        onClose={() => setIsModelSelectorOpen(false)}
+        onClose={() => {
+          setIsModelSelectorOpen(false);
+          setPendingSendAfterModel(false);
+        }}
         selectedModel={selectedModel}
-        onSelectModel={onSelectModel}
+        onSelectModel={(mId) => {
+          onSelectModel?.(mId);
+          if (pendingSendAfterModel) {
+            setPendingSendAfterModel(false);
+            setTimeout(() => {
+              const form = document.querySelector('.chat-panel__input-area');
+              if (form) form.requestSubmit();
+            }, 50);
+          }
+        }}
         hardwareInfo={hardwareInfo}
         models={models}
         providers={providers}

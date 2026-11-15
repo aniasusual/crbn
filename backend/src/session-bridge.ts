@@ -94,7 +94,7 @@ export class SessionBridge {
   private activeSessionId: string | null = null;
   private activeSessionFile: string | null = null;
   private activeBranchName: string = "main";
-  private activeModel: string = "gemini-3.8-flash";
+  private activeModel: string = "";
   private isGenerating: boolean = false;
   private wasStoppedByUser: boolean = false;
   private initPromise: Promise<void> | null = null;
@@ -380,17 +380,21 @@ export class SessionBridge {
     return this.pluginsService.listInstalledPlugins(this.activeProjectPath ?? undefined);
   }
 
-  async resolveModel(modelName: string): Promise<Record<string, unknown> | undefined> {
+  async resolveModel(modelName?: string | null): Promise<Record<string, unknown> | undefined> {
+    const cleanModel = (modelName || "").trim();
+    if (!cleanModel) {
+      return undefined;
+    }
     if (!this.modelsService) {
-      return { id: modelName, provider: "default", canonical_id: modelName };
+      return { id: cleanModel, provider: "default", canonical_id: cleanModel };
     }
     const registry = await this.modelsService.getRegistry();
 
     // 1. If explicit provider is specified (provider/modelId), validate concrete auth (including keyless/local)
-    const slashIdx = modelName.indexOf("/");
+    const slashIdx = cleanModel.indexOf("/");
     if (slashIdx > 0) {
-      const provider = modelName.slice(0, slashIdx);
-      const modelId = modelName.slice(slashIdx + 1);
+      const provider = cleanModel.slice(0, slashIdx);
+      const modelId = cleanModel.slice(slashIdx + 1);
       if (registry.hasConcreteAuth(provider)) {
         let found = registry.find(provider, modelId);
         if (!found) {
@@ -408,7 +412,7 @@ export class SessionBridge {
     // 2. Find all models matching modelName (by id, canonical_id, or provider/id)
     let allMatches = registry.getAll().filter((m) => {
       const canonical = "canonical_id" in m && typeof m.canonical_id === "string" ? m.canonical_id : undefined;
-      return m.id === modelName || canonical === modelName || `${m.provider}/${m.id}` === modelName;
+      return m.id === cleanModel || canonical === cleanModel || `${m.provider}/${m.id}` === cleanModel;
     });
 
     // 3. Filter to providers with concrete auth (OAuth, API key, models.yml config, auth: none, or local engines)
@@ -423,7 +427,7 @@ export class SessionBridge {
         await registry.refreshDiscoverableProviders(localProviders, "online").catch(() => {});
         allMatches = registry.getAll().filter((m) => {
           const canonical = "canonical_id" in m && typeof m.canonical_id === "string" ? m.canonical_id : undefined;
-          return m.id === modelName || canonical === modelName || `${m.provider}/${m.id}` === modelName;
+          return m.id === cleanModel || canonical === cleanModel || `${m.provider}/${m.id}` === cleanModel;
         });
         authenticatedMatches = allMatches.filter((m) => registry.hasConcreteAuth(m.provider));
       }
@@ -434,17 +438,22 @@ export class SessionBridge {
     }
 
     // 5. Zero matching authenticated/keyless providers -> return undefined
-    console.log(`[SessionBridge] No authenticated provider found for model "${modelName}".`);
+    console.log(`[SessionBridge] No authenticated provider found for model "${cleanModel}".`);
     return undefined;
   }
   async setModel(modelName: string): Promise<void> {
     if (this.initPromise) {
       await this.initPromise.catch(() => {});
     }
-    const resolved = await this.resolveModel(modelName);
+    const cleanModel = (modelName || "").trim();
+    if (!cleanModel) {
+      this.activeModel = "";
+      return;
+    }
+    const resolved = await this.resolveModel(cleanModel);
     const targetModel = resolved
       ? ((resolved.canonical_id as string) || `${resolved.provider}/${resolved.id}`)
-      : modelName;
+      : cleanModel;
     this.activeModel = targetModel;
 
     if (this.session && resolved) {
@@ -457,11 +466,11 @@ export class SessionBridge {
         console.warn("[SessionBridge] Direct session.setModel failed, recreating session with new model:", err);
       }
       if (this.activeProjectPath) {
-        await this.openProject(this.activeProjectPath, this.activeModel);
+        await this.openProject(this.activeProjectPath, this.activeModel, this.activeSessionId || undefined);
       }
     } else if (this.activeProjectPath) {
       console.log(`[SessionBridge] Reviving session for project ${this.activeProjectPath} with model ${this.activeModel}`);
-      await this.openProject(this.activeProjectPath, this.activeModel);
+      await this.openProject(this.activeProjectPath, this.activeModel, this.activeSessionId || undefined);
     }
   }
   async refreshProviderIfActive(providerId: string): Promise<void> {
@@ -503,20 +512,12 @@ export class SessionBridge {
   }
 
   async openProject(projectPath: string, modelName?: string, targetSessionId?: string): Promise<void> {
-    const requestedModel = modelName || this.activeModel;
-    const resolved = await this.resolveModel(requestedModel);
+    const requestedModel = (modelName ?? this.activeModel ?? "").trim();
+    const resolved = requestedModel ? await this.resolveModel(requestedModel) : undefined;
 
-    if (!resolved) {
-      console.log(`[SessionBridge] openProject: No authenticated model available for "${requestedModel}". Session paused until credentials configured.`);
-      this.activeModel = requestedModel;
-      this.send({
-        type: "auth_required",
-        message: "No model provider has active credentials. Please connect an API key or log in with OAuth to activate the agent.",
-      });
-      return;
-    }
-
-    this.activeModel = (resolved.canonical_id as string) || `${resolved.provider}/${resolved.id}`;
+    this.activeModel = resolved
+      ? (resolved.canonical_id as string) || `${resolved.provider}/${resolved.id}`
+      : "";
     this.initPromise = (async () => {
       if (this.session) {
         if (this.isGenerating) {
@@ -574,6 +575,17 @@ export class SessionBridge {
           active_branch: branchState.active_branch,
           branches: branchState.branches,
         });
+      }
+      this.broadcastSessionsList().catch(() => {});
+      if (!resolved) {
+        console.log(`[SessionBridge] openProject: No model selected or authenticated for "${requestedModel}". Session paused until model is selected.`);
+        this.send({
+          type: requestedModel ? "auth_required" : "model_required",
+          message: requestedModel
+            ? "No model provider has active credentials for the selected model. Please select or connect a model."
+            : "Please select a model to start or continue this session.",
+        });
+        return;
       }
       try {
         const authStorage = this.modelsService ? await this.modelsService.getAuthStorage() : undefined;
@@ -1201,12 +1213,8 @@ export class SessionBridge {
     const session = this.session;
     if (!session) {
       this.send({
-        message: "Authentication required: No model provider has active credentials. Please connect an API key or log in with OAuth to activate the agent.",
-      });
-      this.send({
-        type: "assistant_error",
-        error: "No active credentials",
-        message: "⚠️ **No Provider Connected**\n\nNo model is currently unlocked with valid credentials.\n\n👉 **To fix this**: Click the **Model Selector (`✦`)** at the bottom of the chat and connect your provider (OAuth or API key).",
+        type: "model_required",
+        message: "Please select a model in the Model Selector to run the agent.",
       });
       return;
     }
@@ -1356,12 +1364,12 @@ export class SessionBridge {
         ) {
           const matchReset = errText.match(/Resets in ([^."\n]+)/);
           const resetNotice = matchReset ? ` (resets in ${matchReset[1]})` : "";
-          friendlyNotice = `⚠️ **Google Antigravity Quota Limit Reached**\n\nYour weekly quota for third-party models (Claude / GPT) on Google Antigravity has been exhausted${resetNotice}.\n\n👉 **To fix this**: Switch to **Gemini 3.8 Flash** or **Gemini 2.5 Flash** (which have active quota), or connect directly with an Anthropic / OpenAI API key in the Model Selector (✦).`;
+          friendlyNotice = `⚠️ **Google Antigravity Quota Limit Reached**\n\nYour weekly quota for third-party models (Claude / GPT) on Google Antigravity has been exhausted${resetNotice}.\n\n👉 **To fix this**: Switch to another model or connect directly with an Anthropic / OpenAI API key in the Model Selector (✦).`;
         } else if (
           errText.includes("No capacity available for model") ||
           (errText.includes("503") && errText.includes("Cloud Code Assist"))
         ) {
-          friendlyNotice = `⚠️ **Google Antigravity Server Busy**\n\nGoogle's Antigravity server is temporarily out of capacity for this model.\n\n👉 **To fix this**: Switch to **Gemini 3.8 Flash** (active & available) in the Model Selector (✦).`;
+          friendlyNotice = `⚠️ **Google Antigravity Server Busy**\n\nGoogle's Antigravity server is temporarily out of capacity for this model.\n\n👉 **To fix this**: Switch to another available model in the Model Selector (✦).`;
         } else {
           friendlyNotice = `⚠️ **Agent Error**\n\n${errText}`;
         }
@@ -1891,17 +1899,17 @@ export class SessionBridge {
             ) {
               const matchReset = errMsg.match(/Resets in ([^."\n]+)/);
               const resetNotice = matchReset ? ` (resets in ${matchReset[1]})` : "";
-              friendlyError = `⚠️ **Google Antigravity Quota Limit Reached**\n\nYour weekly quota for third-party models (Claude / GPT) on Google Antigravity has been reached${resetNotice}.\n\n👉 **To continue**: Switch to **Gemini 3.8 Flash** or **Gemini 2.5 Flash** in the Model Selector (✦), or connect an Anthropic / OpenAI API key directly.`;
+              friendlyError = `⚠️ **Google Antigravity Quota Limit Reached**\n\nYour weekly quota for third-party models (Claude / GPT) on Google Antigravity has been reached${resetNotice}.\n\n👉 **To continue**: Switch to another model in the Model Selector (✦), or connect an Anthropic / OpenAI API key directly.`;
             } else if (
               errMsg.includes("No capacity available for model") ||
               (errMsg.includes("503") && errMsg.includes("Cloud Code Assist"))
             ) {
-              friendlyError = `⚠️ **Google Antigravity Server Busy**\n\nGoogle's Antigravity server is temporarily out of capacity for this model.\n\n👉 **To continue**: Switch to **Gemini 3.8 Flash** (active & available) in the Model Selector (✦).`;
+              friendlyError = `⚠️ **Google Antigravity Server Busy**\n\nGoogle's Antigravity server is temporarily out of capacity for this model.\n\n👉 **To continue**: Switch to another available model in the Model Selector (✦).`;
             } else if (
               errMsg.includes("Requested entity was not found") ||
               (errMsg.includes("404") && errMsg.includes("Cloud Code Assist"))
             ) {
-              friendlyError = `⚠️ **Google Antigravity Model Unavailable**\n\nThis model is no longer available on Google Antigravity.\n\n👉 **To continue**: Switch to **Gemini 3.8 Flash** or **Gemini 2.5 Flash** in the Model Selector (✦).`;
+              friendlyError = `⚠️ **Google Antigravity Model Unavailable**\n\nThis model is no longer available on Google Antigravity.\n\n👉 **To continue**: Switch to another model in the Model Selector (✦).`;
             } else if (
               this.activeModel.startsWith("custom-") ||
               this.activeModel.startsWith("omniroute/") ||

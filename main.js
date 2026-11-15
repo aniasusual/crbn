@@ -502,6 +502,17 @@ function createWindow() {
   });
 }
 
+app.on('web-contents-created', (_event, contents) => {
+  if (contents.getType() === 'webview') {
+    contents.setWindowOpenHandler(({ url }) => {
+      if (url.startsWith('http:') || url.startsWith('https:')) {
+        shell.openExternal(url);
+      }
+      return { action: 'deny' };
+    });
+  }
+});
+
 app.whenReady().then(async () => {
   setupApplicationMenu();
   await startBackend();

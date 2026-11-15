@@ -70,7 +70,7 @@ export interface ModelCatalogResponse {
   hardware: HardwareInfo;
   providers: ProviderMetadata[];
   models: ModelCatalogEntry[];
-  active_model: string;
+  active_model: string | null;
   total_models: number;
   ollama_running: boolean;
 }
@@ -852,19 +852,11 @@ export class ModelsService {
       return a.label.localeCompare(b.label);
     });
 
-    let activeModel = "gemini-2.5-flash";
-    if (modelList.some((m) => m.id === "gemini-2.5-flash" && m.has_auth)) {
-      activeModel = "gemini-2.5-flash";
-    } else {
-      const readyModel = modelList.find((m) => m.has_auth);
-      if (readyModel) activeModel = readyModel.id;
-    }
-
     return {
       hardware: hw ?? detectHardware(),
       providers: providerList,
       models: modelList,
-      active_model: activeModel,
+      active_model: null,
       total_models: modelList.length,
       ollama_running: ollamaRunning,
     };

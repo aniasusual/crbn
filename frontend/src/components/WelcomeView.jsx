@@ -154,6 +154,7 @@ export default function WelcomeView({
   const [projectName, setProjectName] = useState('');
   const [isGeneratingName, setIsGeneratingName] = useState(false);
   const [isModelSelectorOpen, setIsModelSelectorOpen] = useState(false);
+  const [pendingSubmitAfterModel, setPendingSubmitAfterModel] = useState(false);
   const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
   const [isApiKeyModalOpen, setIsApiKeyModalOpen] = useState(false);
   const [isCustomProviderModalOpen, setIsCustomProviderModalOpen] = useState(false);
@@ -641,7 +642,7 @@ export default function WelcomeView({
 
   const timelineItems = useMemo(() => {
     return filteredProjects.map((p) => {
-      const modelName = p.model ? p.model.split('/').pop() || 'gemini-3.8-flash' : 'gemini-3.8-flash';
+      const modelName = p.model ? p.model.split('/').pop() || 'No model' : 'No model';
       const statusLabel = p.status === 'running' && p.port ? `LIVE :${p.port}` : 'LOCAL';
       const dateLabel = p.last_opened
         ? new Date(p.last_opened).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
@@ -815,11 +816,18 @@ export default function WelcomeView({
     const value = prompt.trim();
     if (!value && attachments.length === 0 && !selectedRepo) return;
 
-    // Guard: ensure the user has configured at least one authenticated model
-    const hasAnyAuth = models.some((m) => Boolean(m.has_auth || m.installed));
-    if (!hasAnyAuth) {
-      setAuthHighlight(true);
-      setTimeout(() => setAuthHighlight(false), 2200);
+    // Guard: ensure the user has selected a valid authenticated model before proceeding
+    const isSelectedModelAuth = Boolean(
+      selectedModel &&
+        models.some(
+          (m) =>
+            (m.canonical_id === selectedModel || m.id === selectedModel) &&
+            Boolean(m.has_auth || m.installed)
+        )
+    );
+    if (!selectedModel || !isSelectedModelAuth) {
+      setPendingSubmitAfterModel(true);
+      setIsModelSelectorOpen(true);
       return;
     }
     // Case 1: Building on a selected GitHub repository
@@ -894,6 +902,18 @@ export default function WelcomeView({
     e.preventDefault();
     const sanitized = sanitizeProjectName(projectName);
     if (!sanitized || nameValidationError) return;
+    const isSelectedModelAuth = Boolean(
+      selectedModel &&
+        models.some(
+          (m) =>
+            (m.canonical_id === selectedModel || m.id === selectedModel) &&
+            Boolean(m.has_auth || m.installed)
+        )
+    );
+    if (!selectedModel || !isSelectedModelAuth) {
+      setIsModelSelectorOpen(true);
+      return;
+    }
 
     const images = attachments
       .filter((a) => a.type === 'image')
@@ -1830,9 +1850,21 @@ export default function WelcomeView({
       {/* Model Selector Modal */}
       <ModelSelector
         isOpen={isModelSelectorOpen}
-        onClose={() => setIsModelSelectorOpen(false)}
+        onClose={() => {
+          setIsModelSelectorOpen(false);
+          setPendingSubmitAfterModel(false);
+        }}
         selectedModel={selectedModel}
-        onSelectModel={onSelectModel}
+        onSelectModel={(mId) => {
+          onSelectModel?.(mId);
+          if (pendingSubmitAfterModel) {
+            setPendingSubmitAfterModel(false);
+            setTimeout(() => {
+              const form = document.querySelector('.degrees-welcome__form');
+              if (form) form.requestSubmit();
+            }, 50);
+          }
+        }}
         hardwareInfo={hardwareInfo}
         models={models}
         providers={providers}

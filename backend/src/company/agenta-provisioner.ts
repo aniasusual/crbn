@@ -14,7 +14,6 @@ import {
 import { logCompany } from "./logger";
 import { getCoreDb, getTokensDb, isPostgresConfigured } from "./db";
 
-import { discoverAuthStorage, ModelRegistry } from "../../../pi-harness/packages/coding-agent/src/index";
 import {
   buildBlackboardCliScript,
   mergeCompanyContextIntoAgentsMd,
@@ -69,6 +68,7 @@ export interface AgentaProvisionResult {
 export interface AgentTurnDispatchResult {
   dispatched: boolean;
   queued?: boolean;
+  needsModelSetup?: boolean;
   agentId?: string;
   agentName?: string;
   agentInitials?: string;
@@ -78,51 +78,6 @@ export interface AgentTurnDispatchResult {
   turnId?: string;
   error?: string;
 }
-
-export interface ResolvedProjectLlmConfig {
-  slug?: string;
-  provider: string;
-  model: string;
-  isCustomProvider?: boolean;
-}
-
-const DEFAULT_MODELS_BY_PROVIDER: Record<string, string> = {
-  gemini: "gemini/gemini-2.5-flash",
-  openai: "openai/gpt-4o",
-  anthropic: "anthropic/claude-sonnet-4-20250514",
-  openrouter: "openrouter/anthropic/claude-sonnet-4",
-  groq: "groq/llama-3.3-70b-versatile",
-  xai: "xai/grok-3-mini",
-  mistral: "mistral/mistral-large-latest",
-  mistralai: "mistral/mistral-large-latest",
-  deepinfra: "deepinfra/meta-llama/Llama-3.3-70B-Instruct",
-};
-
-export function inferProviderFromSlugOrName(slug?: string | null, name?: string | null): string {
-  const haystack = `${slug || ""} ${name || ""}`.toLowerCase();
-  if (haystack.includes("openai") || haystack.includes("gpt")) return "openai";
-  if (haystack.includes("anthropic") || haystack.includes("claude")) return "anthropic";
-  if (haystack.includes("openrouter")) return "openrouter";
-  if (haystack.includes("groq")) return "groq";
-  if (haystack.includes("xai") || haystack.includes("grok")) return "xai";
-  if (haystack.includes("mistral")) return "mistral";
-  if (haystack.includes("deepinfra")) return "deepinfra";
-  return "gemini";
-}
-
-export function resolveModelForProvider(
-  providerKind?: string | null,
-  preferredModel?: string | null
-): { provider: string; model: string } {
-  const raw = (providerKind || "gemini").toLowerCase().trim();
-  const provider = raw === "google" ? "gemini" : raw || "gemini";
-  const fallbackModel = DEFAULT_MODELS_BY_PROVIDER[provider] || `${provider}/default`;
-  if (preferredModel && preferredModel.toLowerCase().startsWith(`${provider}/`)) {
-    return { provider, model: preferredModel };
-  }
-  return { provider, model: fallbackModel };
-}
-
 interface WorkflowCreateResponse {
   workflow?: { id?: string };
 }
@@ -237,7 +192,7 @@ export function workflowRowToAgentMeta(
     category: "Custom",
     initials: deriveAgentInitials(customName, row.slug),
     color: deriveCustomAgentColor(row.id || customId),
-    model: "gemini/gemini-2.5-flash",
+    model: undefined,
     starterPrompts: [],
     workflowId: row.id,
     slug: row.slug || customId,
@@ -585,315 +540,6 @@ export class AgentaProvisioner {
   }
 
   /**
-   * Ensures the target Agenta project has a valid project-scoped PROVIDER_KEY secret
-   * and returns its connection slug, provider family, and default model so provisioned
-   * agents work out-of-the-box with Gemini, OpenAI, Anthropic, or any configured key.
-   */
-  private async ensureProjectLlmSecret(
-    orgId: string,
-    projId: string,
-    userId: string,
-    userHeaders: Record<string, string>
-  ): Promise<ResolvedProjectLlmConfig> {
-    try {
-      // 1. Query Agenta Vault API for existing project-scoped or organization-shared PROVIDER_KEY secrets
-      for (const queryUrl of [
-        `${this.apiUrl}/secrets/?project_id=${projId}`,
-        `${this.apiUrl}/secrets/?scope=organization&project_id=${projId}`,
-      ]) {
-        try {
-          const listRes = await fetch(queryUrl, {
-            method: "GET",
-            headers: userHeaders,
-          });
-          if (listRes.ok) {
-            const items = (await listRes.json()) as Array<{
-              id?: string;
-              slug?: string;
-              kind?: string;
-              data?: {
-                kind?: string;
-                models?: Array<{ slug?: string }>;
-                model_keys?: string[];
-              };
-              header?: { name?: string };
-            }>;
-            // Prefer standard PROVIDER_KEY first
-            const projProviderSecret = (items || []).find(
-              (item) =>
-                item?.slug &&
-                item.kind?.toLowerCase() === "provider_key"
-            );
-            if (projProviderSecret?.slug) {
-              const kind =
-                projProviderSecret.data?.kind ||
-                inferProviderFromSlugOrName(projProviderSecret.slug, projProviderSecret.header?.name);
-              const resolved = resolveModelForProvider(kind);
-              logCompany(
-                "Provisioner",
-                `Found existing LLM secret via Vault API (${queryUrl}): ${projProviderSecret.slug} (${resolved.provider} -> ${resolved.model})`
-              );
-              return { slug: projProviderSecret.slug, ...resolved };
-            }
-
-            // Next, check for an existing custom_provider (e.g., 80degrees OAuth Gateway)
-            const customSecret = (items || []).find(
-              (item) =>
-                item?.slug &&
-                item.kind?.toLowerCase() === "custom_provider"
-            );
-            if (customSecret?.slug) {
-              const firstModel =
-                customSecret.data?.models?.[0]?.slug ||
-                customSecret.data?.model_keys?.[0] ||
-                "gemini-3.1-pro";
-              logCompany(
-                "Provisioner",
-                `Found existing custom_provider LLM secret via Vault API (${queryUrl}): ${customSecret.slug} (openai -> ${firstModel})`
-              );
-              return {
-                slug: customSecret.slug,
-                provider: "openai",
-                model: firstModel,
-                isCustomProvider: true,
-              };
-            }
-          }
-        } catch {}
-      }
-
-      // 2. Optional Local-Dev SQL Fallback: copy existing PROVIDER_KEY row if local Postgres is available
-      if (isPostgresConfigured()) {
-        try {
-          const dbCore = getCoreDb();
-          const existingProjSecret = (await dbCore`
-            SELECT id, slug, name
-            FROM secrets
-            WHERE project_id = ${projId}
-              AND kind = 'PROVIDER_KEY'
-              AND deleted_at IS NULL
-            ORDER BY created_at DESC
-            LIMIT 1
-          `) as unknown as Array<{ id: string; slug: string; name: string | null }>;
-
-          if (existingProjSecret && existingProjSecret.length > 0 && existingProjSecret[0]?.slug) {
-            const row = existingProjSecret[0];
-            const slug = String(row.slug);
-            const kind = inferProviderFromSlugOrName(slug, row.name);
-            const resolved = resolveModelForProvider(kind);
-            return { slug, ...resolved };
-          }
-
-          let sourceSecret = (await dbCore`
-            SELECT id, slug, name
-            FROM secrets
-            WHERE kind = 'PROVIDER_KEY'
-              AND deleted_at IS NULL
-              AND (
-                organization_id = ${orgId}
-                OR project_id IN (SELECT id FROM projects WHERE organization_id = ${orgId})
-              )
-            ORDER BY created_at DESC
-            LIMIT 1
-          `) as unknown as Array<{ id: string; slug: string; name: string | null }>;
-
-          if (!sourceSecret || sourceSecret.length === 0) {
-            sourceSecret = (await dbCore`
-              SELECT id, slug, name
-              FROM secrets
-              WHERE kind = 'PROVIDER_KEY'
-                AND deleted_at IS NULL
-              ORDER BY created_at DESC
-              LIMIT 1
-            `) as unknown as Array<{ id: string; slug: string; name: string | null }>;
-          }
-
-          if (sourceSecret && sourceSecret.length > 0 && sourceSecret[0]?.id) {
-            const src = sourceSecret[0];
-            const inserted = (await dbCore`
-              INSERT INTO secrets (
-                id, kind, data, name, description, slug,
-                project_id, organization_id, user_id, availability,
-                created_at, created_by_id
-              )
-              SELECT
-                gen_random_uuid(), kind, data, name, description, slug,
-                ${projId}, NULL, NULL, 'all_projects',
-                now(), ${userId}
-              FROM secrets
-              WHERE id = ${src.id}
-              ON CONFLICT (project_id, slug) WHERE slug IS NOT NULL DO NOTHING
-              RETURNING id, slug, name
-            `) as unknown as Array<{ id: string; slug: string; name: string | null }>;
-
-            const targetRow = inserted?.[0] || src;
-            let detectedKind = inferProviderFromSlugOrName(targetRow.slug, targetRow.name || src.name);
-            if (inserted?.[0]?.id) {
-              try {
-                const putRes = await fetch(`${this.apiUrl}/secrets/${inserted[0].id}?project_id=${projId}`, {
-                  method: "PUT",
-                  headers: userHeaders,
-                  body: JSON.stringify({
-                    header: { name: inserted[0].name || src.name || "LLM Provider" },
-                  }),
-                });
-                if (putRes.ok) {
-                  const putData = (await putRes.json()) as { data?: { kind?: string } };
-                  if (putData?.data?.kind) {
-                    detectedKind = putData.data.kind;
-                  }
-                }
-              } catch {}
-            }
-            const resolved = resolveModelForProvider(detectedKind);
-            return { slug: String(targetRow.slug), ...resolved };
-          }
-        } catch {}
-      }
-      // 3. Fallback: Read Gemini / OpenAI / Anthropic key from crbn local vault or environment and create via Agenta Vault API
-      let localKey: string | undefined =
-        process.env.GEMINI_API_KEY ||
-        process.env.GOOGLE_API_KEY ||
-        process.env.OPENAI_API_KEY ||
-        process.env.ANTHROPIC_API_KEY;
-      let providerKind =
-        process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY
-          ? "gemini"
-          : process.env.OPENAI_API_KEY
-          ? "openai"
-          : "anthropic";
-      let displayName =
-        providerKind === "gemini"
-          ? "Google Gemini"
-          : providerKind === "openai"
-          ? "OpenAI"
-          : "Anthropic";
-
-      if (!localKey) {
-        try {
-          const authStorage = await discoverAuthStorage();
-          for (const candidate of [
-            { id: "google", kind: "gemini", label: "Google Gemini" },
-            { id: "gemini", kind: "gemini", label: "Google Gemini" },
-            { id: "openai", kind: "openai", label: "OpenAI" },
-            { id: "anthropic", kind: "anthropic", label: "Anthropic" },
-          ]) {
-            const cred = authStorage.credentials.get(candidate.id);
-            if (cred && cred.type === "api_key" && cred.key) {
-              localKey = cred.key;
-              providerKind = candidate.kind;
-              displayName = candidate.label;
-              break;
-            }
-          }
-        } catch {}
-      }
-
-      if (localKey) {
-        const createRes = await fetch(`${this.apiUrl}/secrets/?project_id=${projId}`, {
-          method: "POST",
-          headers: userHeaders,
-          body: JSON.stringify({
-            header: { name: displayName },
-            secret: {
-              kind: "provider_key",
-              data: {
-                kind: providerKind,
-                provider: { key: localKey.trim() },
-              },
-            },
-          }),
-        });
-        if (createRes.ok) {
-          const created = (await createRes.json()) as { slug?: string; data?: { kind?: string } };
-          if (created.slug) {
-            const resolved = resolveModelForProvider(created.data?.kind || providerKind);
-            logCompany(
-              "Provisioner",
-              `Created new project LLM secret "${created.slug}" (${resolved.provider} -> ${resolved.model}) from local crbn credentials`
-            );
-            return { slug: created.slug, ...resolved };
-          }
-        }
-      }
-
-      // 4. OAuth / Subscription Bridge Fallback (e.g., Google Antigravity, Gemini CLI, GitHub Copilot, Claude/Codex OAuth)
-      // Routes Agenta's LLM Gateway to crbn's local OpenAI-compatible AuthGatewayRouter (/api/llm-proxy/v1)
-      try {
-        const authStorage = await discoverAuthStorage();
-        const registry = new ModelRegistry(authStorage);
-        await registry.refresh();
-        const available = registry.getAvailable();
-        if (available.length > 0) {
-          const preferred =
-            available.find((m) => m.provider === "google-antigravity") ||
-            available.find((m) => m.provider === "google-gemini-cli") ||
-            available.find((m) => m.provider === "anthropic") ||
-            available.find((m) => m.provider === "openai-codex") ||
-            available.find((m) => m.provider === "github-copilot") ||
-            available[0];
-          const primarySlug = preferred ? `${preferred.provider}/${preferred.id}` : "gemini-3.1-pro";
-          const activePort = Number(process.env.BACKEND_PORT || process.env.PORT || 8000);
-          const bridgeUrl = `http://host.docker.internal:${activePort}/api/llm-proxy/v1`;
-          const modelSlugs = Array.from(
-            new Set([
-              primarySlug,
-              preferred?.id || "gemini-3.1-pro",
-              "gemini-3.1-pro",
-              "gemini-2.5-flash",
-              "claude-sonnet-4-5",
-              "gpt-4o",
-            ])
-          ).map((slug) => ({ slug }));
-
-          const bridgeRes = await fetch(`${this.apiUrl}/secrets/?project_id=${projId}`, {
-            method: "POST",
-            headers: userHeaders,
-            body: JSON.stringify({
-              header: {
-                name: "80degrees OAuth Gateway",
-                description: `Routes agent runs through crbn's authenticated OAuth provider (${preferred?.provider || "oauth"})`,
-              },
-              secret: {
-                kind: "custom_provider",
-                data: {
-                  kind: "custom",
-                  protocol: "openai",
-                  provider: {
-                    url: bridgeUrl,
-                    key: "crbn-oauth-bridge",
-                  },
-                  models: modelSlugs,
-                },
-              },
-            }),
-          });
-          if (bridgeRes.ok) {
-            const createdBridge = (await bridgeRes.json()) as { slug?: string };
-            if (createdBridge.slug) {
-              logCompany(
-                "Provisioner",
-                `Created 80degrees OAuth Gateway custom_provider "${createdBridge.slug}" (${primarySlug} via ${bridgeUrl})`
-              );
-              return {
-                slug: createdBridge.slug,
-                provider: "openai",
-                model: primarySlug,
-                isCustomProvider: true,
-              };
-            }
-          }
-        }
-      } catch (oauthErr) {
-        console.warn("[AgentaProvisioner] OAuth bridge fallback error:", oauthErr);
-      }
-    } catch (err) {
-      console.warn("[AgentaProvisioner] Failed to ensure project LLM secret:", err);
-    }
-    return resolveModelForProvider("gemini");
-  }
-
-  /**
    * Uploads project context files (COMPANY.md, CODEBASE_MAP.md, GIT_HISTORY.md, source files,
    * and the live bridge CLI) into the agent's durable mount (`agent-files/`).
    */
@@ -949,7 +595,7 @@ export class AgentaProvisioner {
 
   /**
    * Ensures a workflow artifact has the department name/description and a revision with
-   * the company-specific instructions and LLM connection slug.
+   * the company-specific instructions while preserving any user-selected model.
    */
   private async customizeAgentWorkflow(
     projId: string,
@@ -964,7 +610,6 @@ export class AgentaProvisioner {
       instructionsPrompt?: (projectName: string, projectDesc?: string) => string;
     },
     prompt: string,
-    llmConfig: ResolvedProjectLlmConfig,
     userHeaders: Record<string, string>,
     contextBundle?: ProjectContextBundle,
     options?: {
@@ -1035,6 +680,7 @@ export class AgentaProvisioner {
         workflow_revisions?: Array<{
           workflow_variant_id?: string;
           variant_id?: string;
+          message?: string | null;
           data?: {
             parameters?: {
               agent?: Record<string, unknown>;
@@ -1085,8 +731,16 @@ export class AgentaProvisioner {
       const existingAgent = latestRev.data.parameters.agent as Record<string, unknown>;
       const existingInstructions = (existingAgent.instructions || {}) as Record<string, unknown>;
       const existingLlm = (existingAgent.llm || {}) as Record<string, unknown>;
-      const existingConn = (existingLlm.connection || {}) as Record<string, unknown>;
-
+      const revMessage = typeof latestRev.message === "string" ? latestRev.message.trim() : "";
+      const existingModelStr = typeof existingLlm.model === "string" ? existingLlm.model.trim() : "";
+      const isLegacyDefaultSeededModel =
+        (existingModelStr === "gemini/gemini-2.5-flash" || existingModelStr === "gemini-2.5-flash") &&
+        (!revMessage ||
+          revMessage === "Configure company instructions and model connection" ||
+          revMessage === "Baseline company agent setup" ||
+          revMessage === "Company baseline configuration" ||
+          revMessage === "Baseline configuration");
+      const desiredLlm: Record<string, unknown> = isLegacyDefaultSeededModel ? {} : existingLlm;
       const currentAgentsMd =
         typeof existingInstructions.agents_md === "string" ? existingInstructions.agents_md : "";
       let baseTemplateMd = currentAgentsMd;
@@ -1111,20 +765,12 @@ export class AgentaProvisioner {
       const desiredAgentsMd = effectiveBundle
         ? mergeCompanyContextIntoAgentsMd(agent, effectiveBundle, baseTemplateMd)
         : prompt;
-      const resolvedLlm = llmConfig.isCustomProvider
-        ? { provider: llmConfig.provider, model: llmConfig.model }
-        : resolveModelForProvider(llmConfig.provider, agent.model);
       const existingTools = Array.isArray(existingAgent.tools) ? existingAgent.tools : [];
       const desiredTools = options?.subagentTargets
         ? buildSubagentReferenceTools(agent.id, options.subagentTargets, existingTools)
         : existingTools;
       const promptMatches = currentAgentsMd === desiredAgentsMd;
-      const connMatches =
-        !llmConfig.slug || (existingConn.mode === "agenta" && existingConn.slug === llmConfig.slug);
-      const llmMatches =
-        existingLlm.provider === resolvedLlm.provider &&
-        existingLlm.model === resolvedLlm.model &&
-        connMatches;
+      const llmMatches = JSON.stringify(existingLlm) === JSON.stringify(desiredLlm);
       const toolsMatches =
         !options?.subagentTargets ||
         JSON.stringify(existingTools) === JSON.stringify(desiredTools);
@@ -1140,12 +786,7 @@ export class AgentaProvisioner {
             ...existingInstructions,
             agents_md: desiredAgentsMd,
           },
-          llm: {
-            ...existingLlm,
-            provider: resolvedLlm.provider,
-            model: resolvedLlm.model,
-            ...(llmConfig.slug ? { connection: { mode: "agenta", slug: llmConfig.slug } } : {}),
-          },
+          llm: desiredLlm,
           ...(options?.subagentTargets ? { tools: desiredTools } : {}),
         },
       };
@@ -1162,7 +803,7 @@ export class AgentaProvisioner {
               ...latestRev.data,
               parameters: newParams,
             },
-            message: "Configure company instructions and model connection",
+            message: "Configure company instructions",
           },
         }),
       });
@@ -1597,8 +1238,6 @@ export class AgentaProvisioner {
         "Content-Type": "application/json",
       };
 
-      // 5. Ensure project has a valid project-scoped LLM secret and resolve its slug + provider/model
-      const llmConfig = await this.ensureProjectLlmSecret(orgId, projId, tenant.userId, userHeaders);
       const activePort = Number(process.env.BACKEND_PORT || process.env.PORT || 8000);
       const allMountFiles: SyncableMountFile[] = contextBundle?.mountFiles
         ? [
@@ -1627,9 +1266,6 @@ export class AgentaProvisioner {
       // 6. Provision or sync baseline agents in parallel
       await Promise.allSettled(
         agents.map(async (agent) => {
-          const agentLlm = llmConfig.isCustomProvider
-            ? { provider: llmConfig.provider, model: llmConfig.model }
-            : resolveModelForProvider(llmConfig.provider, agent.model);
           const prompt = contextBundle
             ? mergeCompanyContextIntoAgentsMd(agent, contextBundle)
             : agent.instructionsPrompt(companyName, projectDesc);
@@ -1695,7 +1331,6 @@ export class AgentaProvisioner {
               undefined,
               agent,
               prompt,
-              llmConfig,
               userHeaders,
               contextBundle,
               { preserveUserMetadata: true, roleUuidMap: initialRoleUuidMap }
@@ -1720,13 +1355,7 @@ export class AgentaProvisioner {
                     instructions: {
                       agents_md: prompt,
                     },
-                    llm: {
-                      provider: agentLlm.provider,
-                      model: agentLlm.model,
-                      ...(llmConfig.slug
-                        ? { connection: { mode: "agenta", slug: llmConfig.slug } }
-                        : {}),
-                    },
+                    llm: {},
                     harness: { kind: "pi_core" },
                     runner: { kind: "sidecar", permissions: { default: "allow" } },
                     sandbox: { kind: "local" },
@@ -1868,7 +1497,6 @@ export class AgentaProvisioner {
                   variantId,
                   agent,
                   prompt,
-                  llmConfig,
                   userHeaders,
                   contextBundle,
                   { preserveUserMetadata: false }
@@ -1950,13 +1578,7 @@ export class AgentaProvisioner {
                           instructions: {
                             agents_md: prompt,
                           },
-                          llm: {
-                            provider: agentLlm.provider,
-                            model: agentLlm.model,
-                            ...(llmConfig.slug
-                              ? { connection: { mode: "agenta", slug: llmConfig.slug } }
-                              : {}),
-                          },
+                          llm: {},
                           tools: [
                             {
                               type: "agenta_tools",
@@ -2094,7 +1716,6 @@ export class AgentaProvisioner {
               undefined,
               opsAgentDef,
               opsPrompt,
-              llmConfig,
               userHeaders,
               contextBundle,
               {
@@ -2126,7 +1747,6 @@ export class AgentaProvisioner {
                 model: liveAg.model,
               },
               customPrompt,
-              llmConfig,
               userHeaders,
               contextBundle,
               {
@@ -2468,9 +2088,10 @@ export class AgentaProvisioner {
       "Content-Type": "application/json",
     };
 
-    // 1. Resolve latest workflow revision ID & variant ID
+    // 1. Resolve latest workflow revision ID, variant ID, and configured model
     let revisionId: string | undefined;
     let variantId: string | undefined;
+    let configuredModel: string | undefined;
     try {
       const revRes = await fetch(
         `${this.apiUrl}/workflows/revisions/query?project_id=${encodeURIComponent(agentaProjectId)}`,
@@ -2490,6 +2111,15 @@ export class AgentaProvisioner {
             id?: string;
             workflow_variant_id?: string;
             variant_id?: string;
+            data?: {
+              parameters?: {
+                agent?: {
+                  llm?: {
+                    model?: string;
+                  };
+                };
+              };
+            };
           }>;
         };
         const latest = revData.workflow_revisions?.[0];
@@ -2500,9 +2130,29 @@ export class AgentaProvisioner {
         if (vId && isValidUuid(vId)) {
           variantId = vId;
         }
+        const rawModel = latest?.data?.parameters?.agent?.llm?.model;
+        if (typeof rawModel === "string" && rawModel.trim()) {
+          configuredModel = rawModel.trim();
+        }
       }
     } catch {}
 
+    if (!configuredModel) {
+      logCompany(
+        "Provisioner",
+        `Skipped dispatch for agent ${agentMeta.name} (${workflowId}): no model configured on agent revision`
+      );
+      return {
+        dispatched: false,
+        needsModelSetup: true,
+        agentId: agentMeta.id,
+        agentName: agentMeta.name,
+        agentInitials: agentMeta.initials,
+        workflowId,
+        revisionId,
+        error: `No model selected for ${agentMeta.name}. Choose a model in agent configuration first.`,
+      };
+    }
     // 2. Resolve most recent session_id for this agent workflow if not explicitly provided
     if (!sessionId) {
       try {
@@ -2529,6 +2179,41 @@ export class AgentaProvisioner {
           }
         }
       } catch {}
+
+      // Fallback to Postgres session_streams lookup (captures private web UI sessions hidden from ApiKey queries)
+      if (!sessionId && isPostgresConfigured()) {
+        try {
+          const dbCore = getCoreDb();
+          const refFilter = JSON.stringify([{ key: "workflow", id: workflowId }]);
+          const streamRows = (await dbCore`
+            SELECT session_id
+            FROM session_streams
+            WHERE project_id = ${agentaProjectId}
+              AND deleted_at IS NULL
+              AND archived_at IS NULL
+              AND "references" @> ${refFilter}::jsonb
+            ORDER BY turn_started_at DESC NULLS LAST, updated_at DESC NULLS LAST, created_at DESC
+            LIMIT 1
+          `) as unknown as Array<{ session_id?: string }>;
+          const dbSessId = streamRows?.[0]?.session_id;
+          if (dbSessId && validSessionRe.test(dbSessId)) {
+            sessionId = dbSessId;
+          }
+        } catch {}
+      }
+    }
+
+    if (sessionId && isPostgresConfigured() && authHeader.startsWith("ApiKey ")) {
+      try {
+        const dbCore = getCoreDb();
+        await dbCore`
+          UPDATE session_streams
+          SET visibility = 'project', owner_user_id = NULL
+          WHERE project_id = ${agentaProjectId}
+            AND session_id = ${sessionId}
+            AND visibility = 'private'
+        `;
+      } catch {}
     }
 
     if (!sessionId) {
@@ -2536,6 +2221,8 @@ export class AgentaProvisioner {
     }
 
     // 3. Dispatch background turn via /services/agent/v0/invoke
+    // IMPORTANT: Agenta's apply_invoke_prelude forbids passing both `application` and `workflow` in references
+    // ("Competing execution target references are not allowed"). Send strictly `workflow*` references.
     const invokeCandidates = Array.from(
       new Set([
         `${this.webUrl}/services/agent/v0/invoke`,
@@ -2543,25 +2230,14 @@ export class AgentaProvisioner {
       ])
     );
 
-    const invokeBody = {
-      session_id: sessionId,
+    const buildInvokeBody = (targetSessionId: string) => ({
+      session_id: targetSessionId,
       on_busy: "queue",
       flags: { detached: true },
       references: {
-        application: { id: workflowId },
         workflow: { id: workflowId },
-        ...(variantId
-          ? {
-              application_variant: { id: variantId },
-              workflow_variant: { id: variantId },
-            }
-          : {}),
-        ...(revisionId
-          ? {
-              application_revision: { id: revisionId },
-              workflow_revision: { id: revisionId },
-            }
-          : {}),
+        ...(variantId ? { workflow_variant: { id: variantId } } : {}),
+        ...(revisionId ? { workflow_revision: { id: revisionId } } : {}),
       },
       data: {
         inputs: {
@@ -2573,15 +2249,13 @@ export class AgentaProvisioner {
           ],
         },
       },
-    };
+    });
 
     let lastError = "Failed to reach Agenta agent invoke service";
     for (const baseInvokeUrl of invokeCandidates) {
-      const url = `${baseInvokeUrl}?project_id=${encodeURIComponent(
-        agentaProjectId
-      )}&application_id=${encodeURIComponent(workflowId)}`;
+      const url = `${baseInvokeUrl}?project_id=${encodeURIComponent(agentaProjectId)}`;
       try {
-        const invokeRes = await fetch(url, {
+        let invokeRes = await fetch(url, {
           method: "POST",
           headers: {
             Authorization: authHeader,
@@ -2589,9 +2263,30 @@ export class AgentaProvisioner {
             Accept: "text/event-stream",
             "Idempotency-Key": `crbn-turn-${crypto.randomUUID()}`,
           },
-          body: JSON.stringify(invokeBody),
+          body: JSON.stringify(buildInvokeBody(sessionId)),
           signal: AbortSignal.timeout(6000),
         });
+
+        // If the session was cached in Redis as private for a browser-only owner, retry with a fresh project-visible sessionId
+        if (invokeRes.status === 404 && authHeader.startsWith("ApiKey ")) {
+          const fallbackSessionId = crypto.randomUUID();
+          logCompany(
+            "Provisioner",
+            `Session ${sessionId} returned 404 under ApiKey auth; retrying dispatch on fresh session ${fallbackSessionId}`
+          );
+          sessionId = fallbackSessionId;
+          invokeRes = await fetch(url, {
+            method: "POST",
+            headers: {
+              Authorization: authHeader,
+              "Content-Type": "application/json",
+              Accept: "text/event-stream",
+              "Idempotency-Key": `crbn-turn-${crypto.randomUUID()}`,
+            },
+            body: JSON.stringify(buildInvokeBody(sessionId)),
+            signal: AbortSignal.timeout(6000),
+          });
+        }
 
         if (invokeRes.status === 202) {
           logCompany(
@@ -2654,6 +2349,10 @@ export class AgentaProvisioner {
       }
     }
 
+    logCompany(
+      "Provisioner",
+      `Failed to dispatch turn to agent ${agentMeta.name} (${workflowId}) in session ${sessionId}: ${lastError}`
+    );
     return {
       dispatched: false,
       agentId: agentMeta.id,

@@ -7,7 +7,7 @@ export interface AgentTemplatePackage {
   description: string;
   initials: string;
   color: string;
-  model: string;
+  model?: string;
   starterPrompts: string[];
   connections: Array<{
     key: string;
@@ -34,7 +34,6 @@ export const BASELINE_COMPANY_AGENTS: AgentTemplatePackage[] = [
     description: "Tracks company milestones, aggregates updates from all departments, and compiles weekly executive briefs.",
     initials: "COS",
     color: "#1E3A8A",
-    model: "gemini/gemini-2.5-flash",
     starterPrompts: [
       "Summarize current company status and upcoming milestones",
       "Compile this week's executive brief from recent progress",
@@ -88,7 +87,6 @@ The Chief of Staff monitors progress across your project workspace.
     description: "Transforms git commits into polished, customer-facing release notes and publishes changelogs.",
     initials: "RM",
     color: "#0F766E",
-    model: "gemini/gemini-2.5-flash",
     starterPrompts: [
       "Draft a changelog from recent git commits",
       "Prepare release notes for our next version release",
@@ -131,7 +129,6 @@ The Release Manager reads code changes to craft release notes and track QA.
     description: "Reviews pull requests, flags breaking changes, checks test coverage, and ensures architecture standards.",
     initials: "QA",
     color: "#2563EB",
-    model: "gemini/gemini-2.5-flash",
     starterPrompts: [
       "Review our latest code changes for potential regressions",
       "Check our changed files for edge cases or missing tests",
@@ -171,7 +168,6 @@ The Code Reviewer inspects code diffs and reviews pull requests.
     description: "Researches search demand, writes SEO articles, crafts launch campaigns, and designs growth loops.",
     initials: "GM",
     color: "#059669",
-    model: "gemini/gemini-2.5-flash",
     starterPrompts: [
       "Draft an SEO article targeting search queries in our product's problem space",
       "Research competitor positioning and identify content opportunities",
@@ -211,7 +207,6 @@ The Growth Marketer researches target keywords and drafts acquisition content.
     description: "Turns documentation, shipped features, and releases into launch threads, LinkedIn posts, and announcements.",
     initials: "CW",
     color: "#D97706",
-    model: "gemini/gemini-2.5-flash",
     starterPrompts: [
       "Draft a launch tweet thread highlighting key capabilities",
       "Write a LinkedIn announcement showcasing our product launch",
@@ -251,7 +246,6 @@ The Launch & Social Copywriter turns project progress into social announcements.
     description: "Defines ideal customer profiles (ICPs), drafts personalized cold emails, and qualifies prospective buyers.",
     initials: "SO",
     color: "#B45309",
-    model: "gemini/gemini-2.5-flash",
     starterPrompts: [
       "Define our Ideal Customer Profile (ICP) and buyer personas",
       "Draft a 3-step cold email outreach sequence for founders",
@@ -291,7 +285,6 @@ The Sales Lead coordinates lead enrichment and drafts outreach sequences.
     description: "Triages customer feedback, diagnoses errors using project docs, and drafts technical resolutions.",
     initials: "CS",
     color: "#7C3AED",
-    model: "gemini/gemini-2.5-flash",
     starterPrompts: [
       "Triage open user feedback and group by urgency",
       "Draft a helpful technical response to a user reporting an issue",
@@ -577,7 +570,7 @@ export function getCompanyRoster(
             ? deriveAgentInitials(effectiveName)
             : ag.initials || baseTpl?.initials || deriveAgentInitials(effectiveName, ag.id),
         color: ag.color || baseTpl?.color || deriveCustomAgentColor(ag.workflowId || ag.id || effectiveName),
-        model: ag.model || baseTpl?.model || "gemini/gemini-2.5-flash",
+        model: ag.model || baseTpl?.model || undefined,
         starterPrompts: ag.starterPrompts || baseTpl?.starterPrompts || [],
         workflowId: ag.workflowId,
         slug: ag.slug,

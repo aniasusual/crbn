@@ -41,9 +41,7 @@ export default function App() {
   const [hardwareInfo, setHardwareInfo] = useState(null);
   const [models, setModels] = useState([]);
   const [providers, setProviders] = useState([]);
-  const [globalDefaultModel, setGlobalDefaultModel] = useState(() => {
-    return localStorage.getItem('80degrees_selected_model') || null;
-  });
+  const [globalDefaultModel, setGlobalDefaultModel] = useState(null);
   const [welcomePrompt, setWelcomePrompt] = useState('');
   const [activeCompany, setActiveCompany] = useState(null);
   const [companyReturnView, setCompanyReturnView] = useState('welcome');
@@ -96,42 +94,28 @@ export default function App() {
         setModels(data.models || []);
         setProviders(data.providers || []);
 
-        // Validate or set default selected model strictly among AUTHENTICATED models
-        if (data.models && data.models.length > 0) {
-          const authenticatedModels = data.models.filter((m) => Boolean(m.has_auth || m.installed));
-          const savedModel = localStorage.getItem('80degrees_selected_model');
-
-          const savedMatch = authenticatedModels.find(
-            (m) => m.canonical_id === savedModel || m.id === savedModel
+        // Validate any currently selected model strictly among AUTHENTICATED models — never auto-select a default or fallback model
+        const authenticatedModels = (data.models || []).filter((m) => Boolean(m.has_auth || m.installed));
+        setGlobalDefaultModel((prevModel) => {
+          if (!prevModel) return null;
+          const match = authenticatedModels.find(
+            (m) => m.canonical_id === prevModel || m.id === prevModel
           );
+          return match ? (match.canonical_id || `${match.provider}/${match.id}`) : null;
+        });
 
-          // ONLY set an effective model if the user has authenticated for at least one model
-          const effectiveModel = savedMatch
-            ? (savedMatch.canonical_id || `${savedMatch.provider}/${savedMatch.id}`)
-            : authenticatedModels.length > 0
-            ? (authenticatedModels[0].canonical_id || `${authenticatedModels[0].provider}/${authenticatedModels[0].id}`)
-            : null;
-
-          setGlobalDefaultModel(effectiveModel);
-
-          if (effectiveModel) {
-            setTabs((prev) =>
-              prev.map((t) => {
-                const isTabModelAuth = authenticatedModels.some(
-                  (am) => am.canonical_id === t.model || am.id === t.model
-                );
-                if (!t.model || !isTabModelAuth) {
-                  const socket = socketsRef.current.get(t.id);
-                  if (socket && socket.readyState === WebSocket.OPEN) {
-                    socket.send(JSON.stringify({ action: 'set_model', model: effectiveModel }));
-                  }
-                  return { ...t, model: effectiveModel };
-                }
-                return t;
-              })
+        setTabs((prev) =>
+          prev.map((t) => {
+            if (!t.model) return t;
+            const isTabModelAuth = authenticatedModels.some(
+              (am) => am.canonical_id === t.model || am.id === t.model
             );
-          }
-        }
+            if (!isTabModelAuth) {
+              return { ...t, model: null };
+            }
+            return t;
+          })
+        );
       }
     } catch (err) {
       console.error('Failed to fetch hardware and models:', err);
@@ -442,7 +426,7 @@ export default function App() {
               const backendPort = data.project?.backend_port ?? prev?.backend_port ?? null;
               return {
                 project: data.project,
-                model: data.project?.model || t.model,
+                model: t.model || modelName || null,
                 activeSessionId: data.activeSessionId || t.activeSessionId,
                 previewData: port
                   ? {
@@ -457,13 +441,17 @@ export default function App() {
               };
             });
 
-            // If an initial prompt was queued for this tab, dispatch it now
+            // If an initial prompt was queued for this tab, dispatch it only if a model is selected;
+            // otherwise keep it pending and open the ModelSelector modal so it dispatches once the user picks a model.
             const pending = pendingPromptsRef.current.get(tabId);
             if (pending) {
+              if (!modelName) {
+                updateTab(tabId, { agentStatus: null, openModelSelectorRequest: Date.now() });
+                return;
+              }
               pendingPromptsRef.current.delete(tabId);
               const promptText = typeof pending === 'string' ? pending : pending.prompt;
               const attachments = typeof pending === 'object' ? pending.attachments : undefined;
-
               updateTab(tabId, (t) => {
                 const alreadyHasPrompt = t.messages.some(
                   (m) => (m.role === 'user' || m.type === 'user') && m.content === promptText
@@ -736,18 +724,11 @@ export default function App() {
             }));
             return;
           }
-          if (data.type === 'auth_required') {
-            updateTab(tabId, (t) => ({
-              agentStatus: 'error',
-              messages: [
-                ...t.messages,
-                {
-                  role: 'assistant',
-                  content: data.message || '⚠️ **Authentication Required**: Please configure an API key or sign in via the Model Selector (✦) to activate your agent.',
-                  timestamp,
-                },
-              ],
-            }));
+          if (data.type === 'model_required' || data.type === 'auth_required') {
+            updateTab(tabId, {
+              agentStatus: null,
+              openModelSelectorRequest: Date.now(),
+            });
             return;
           }
 
@@ -827,7 +808,7 @@ export default function App() {
           id: t.id,
           projectName: t.projectName,
           project: { name: t.projectName },
-          model: t.model || localStorage.getItem('80degrees_selected_model') || 'gemini-3.8-flash',
+          model: null,
           inputText: '',
           messages: [],
           agentStatus: null,
@@ -879,7 +860,7 @@ export default function App() {
       const projectName = projectInfo.name;
       const projectPath = projectInfo.path;
       const tabId = `tab_${projectName}`;
-      const chosenModel = projectInfo.model || globalDefaultModel;
+      const chosenModel = globalDefaultModel || null;
 
       // If already open, switch to that tab
       const existingTab = tabs.find(
@@ -888,6 +869,16 @@ export default function App() {
       if (existingTab) {
         setActiveTabId(existingTab.id);
         setCurrentView('workspace');
+        if (!existingTab.model) {
+          if (initialPrompt || initialAttachments) {
+            pendingPromptsRef.current.set(existingTab.id, {
+              prompt: initialPrompt || '',
+              attachments: initialAttachments,
+            });
+          }
+          updateTab(existingTab.id, { openModelSelectorRequest: Date.now() });
+          return;
+        }
         if (initialPrompt || initialAttachments) {
           handleSendMessageRef.current?.(initialPrompt, initialAttachments);
         }
@@ -914,7 +905,8 @@ export default function App() {
         model: chosenModel,
         inputText: '',
         messages: initialMessages,
-        agentStatus: initialPrompt ? 'generating' : null,
+        agentStatus: initialPrompt && chosenModel ? 'generating' : null,
+        openModelSelectorRequest: !chosenModel ? Date.now() : null,
         previewData: null,
         contextTelemetry: null,
         todoState: null,
@@ -1364,16 +1356,52 @@ export default function App() {
     (modelId) => {
       if (!activeTabId) {
         setGlobalDefaultModel(modelId);
-        localStorage.setItem('80degrees_selected_model', modelId);
         return;
       }
       updateTab(activeTabId, { model: modelId });
       setGlobalDefaultModel(modelId);
-      localStorage.setItem('80degrees_selected_model', modelId);
 
       const ws = socketsRef.current.get(activeTabId);
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ action: 'set_model', model: modelId }));
+
+        const pending = pendingPromptsRef.current.get(activeTabId);
+        if (pending) {
+          pendingPromptsRef.current.delete(activeTabId);
+          const promptText = typeof pending === 'string' ? pending : pending.prompt;
+          const attachments = typeof pending === 'object' ? pending.attachments : undefined;
+          updateTab(activeTabId, (t) => {
+            const alreadyHasPrompt = t.messages.some(
+              (m) => (m.role === 'user' || m.type === 'user') && m.content === promptText
+            );
+            return {
+              agentStatus: 'generating',
+              messages: alreadyHasPrompt
+                ? t.messages
+                : [
+                    ...t.messages,
+                    {
+                      role: 'user',
+                      content: promptText,
+                      images: attachments?.images,
+                      videos: attachments?.videos,
+                      files: attachments?.files,
+                      timestamp: new Date().toISOString(),
+                    },
+                  ],
+            };
+          });
+          ws.send(
+            JSON.stringify({
+              action: 'prompt',
+              prompt: promptText,
+              images: attachments?.images,
+              videos: attachments?.videos,
+              files: attachments?.files,
+              model: modelId,
+            })
+          );
+        }
       }
     },
     [activeTabId, updateTab]
@@ -1682,7 +1710,6 @@ export default function App() {
           selectedModel={globalDefaultModel}
           onSelectModel={(mId) => {
             setGlobalDefaultModel(mId);
-            localStorage.setItem('80degrees_selected_model', mId);
           }}
           onRefreshModels={fetchModelsAndHardware}
           prompt={welcomePrompt}
@@ -1724,6 +1751,7 @@ export default function App() {
           providers={providers}
           selectedModel={activeTab.model}
           onSelectModel={handleSelectModel}
+          openModelSelectorRequest={activeTab.openModelSelectorRequest}
           onRefreshModels={fetchModelsAndHardware}
           contextTelemetry={activeTab.contextTelemetry}
           onStopAgent={handleStopAgent}

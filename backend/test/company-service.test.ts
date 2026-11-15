@@ -49,6 +49,9 @@ describe("CompanyService & Template Scaffolding", () => {
 
     const agentIds = company.agents.map((a) => a.id);
     expect(agentIds).toEqual(["ops", "changelog", "qa", "growth", "copywriter", "sales", "support"]);
+    for (const ag of company.agents) {
+      expect(ag.model).toBeUndefined();
+    }
 
     // Verify company/COMPANY.md exists
     const companyMdPath = path.join(tempDir, "company", "COMPANY.md");
@@ -125,6 +128,7 @@ describe("CompanyService & Template Scaffolding", () => {
     expect(opsMeta.initials).toBe("COS");
     expect(opsMeta.workflowId).toBe("11111111-1111-4111-8111-111111111111");
     expect(opsMeta.isCustom).toBe(false);
+    expect(opsMeta.model).toBeUndefined();
 
     const customMeta = workflowRowToAgentMeta(
       {
@@ -140,6 +144,7 @@ describe("CompanyService & Template Scaffolding", () => {
     expect(customMeta.initials).toBe("RGB");
     expect(customMeta.workflowId).toBe("22222222-2222-4222-8222-222222222222");
     expect(customMeta.isCustom).toBe(true);
+    expect(customMeta.model).toBeUndefined();
 
     // Live roster with ONLY ops + custom agent (simulating that other baseline agents were deleted in Agenta)
     const liveList = [opsMeta, customMeta];

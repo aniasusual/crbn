@@ -91,6 +91,7 @@ function getOAuthLlmGatewayRouter(): Promise<AuthGatewayRouter> {
         resolveModel: (modelId, options) => {
           const available = registry.getAvailable();
           const clean = (modelId || "").trim();
+          if (!clean) return undefined;
           const exact = available.find(
             (m) => `${m.provider}/${m.id}` === clean || m.id === clean
           );
@@ -102,17 +103,7 @@ function getOAuthLlmGatewayRouter(): Promise<AuthGatewayRouter> {
             (m) => m.id === bareId && (!options?.accepts || options.accepts(m))
           );
           if (byBare) return byBare;
-          // Prefer google-antigravity or google-gemini-cli if present when falling back
-          const preferredOAuth = available.find(
-            (m) =>
-              (m.provider === "google-antigravity" ||
-                m.provider === "google-gemini-cli" ||
-                m.provider === "anthropic" ||
-                m.provider === "openai-codex") &&
-              (!options?.accepts || options.accepts(m))
-          );
-          if (preferredOAuth) return preferredOAuth;
-          return available.find((m) => !options?.accepts || options.accepts(m));
+          return undefined;
         },
         listModels: () => registry.getAvailable(),
       });
@@ -2329,11 +2320,12 @@ const _server = Bun.serve<WsData>({
               } catch {}
             }
 
-            const project = await projectManager.getOrCreateProject(projectName, data.model as string | undefined);
+            const requestedModel = typeof data.model === "string" && data.model.trim() ? data.model.trim() : undefined;
+            const project = await projectManager.getOrCreateProject(projectName, requestedModel);
             const history = await ChatHistoryManager.loadHistory(project.path);
 
-            // Prefer explicit model > project persisted model > bridge active model
-            const modelName = (data.model as string | undefined) || project.model || bridge.getActiveModel();
+            // Use only an explicitly requested model or active bridge model; do not fall back to default models
+            const modelName = requestedModel || bridge.getActiveModel() || undefined;
             const pendingTimer = projectCleanupTimers.get(projectName);
             if (pendingTimer) {
               clearTimeout(pendingTimer);
@@ -2372,6 +2364,9 @@ const _server = Bun.serve<WsData>({
             const activeCanonicalModel = bridge.getActiveModel();
             if (activeCanonicalModel && project.model !== activeCanonicalModel) {
               project.model = activeCanonicalModel;
+              projectManager.saveMeta(project).catch(() => {});
+            } else if (!activeCanonicalModel && project.model) {
+              project.model = undefined;
               projectManager.saveMeta(project).catch(() => {});
             }
 

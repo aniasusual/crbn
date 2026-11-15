@@ -29,6 +29,7 @@ export default function WorkspaceView({
   providers = [],
   selectedModel,
   onSelectModel,
+  openModelSelectorRequest = null,
   onRefreshModels,
   contextTelemetry,
   onStopAgent,
@@ -141,6 +142,7 @@ export default function WorkspaceView({
             selectedModel={selectedModel}
             hardwareInfo={hardwareInfo}
             onSelectModel={onSelectModel}
+            openModelSelectorRequest={openModelSelectorRequest}
             onRefreshModels={onRefreshModels}
             contextTelemetry={contextTelemetry}
             onStopAgent={onStopAgent}
