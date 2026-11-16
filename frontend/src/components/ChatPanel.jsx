@@ -386,6 +386,10 @@ export default function ChatPanel({
 
   const [isModelSelectorOpen, setIsModelSelectorOpen] = useState(false);
   const [pendingSendAfterModel, setPendingSendAfterModel] = useState(false);
+  const justSelectedModelRef = useRef(selectedModel || null);
+  useEffect(() => {
+    justSelectedModelRef.current = selectedModel || null;
+  }, [selectedModel]);
 
   useEffect(() => {
     if (openModelSelectorRequest) {
@@ -435,15 +439,20 @@ export default function ChatPanel({
   const visibleMessages = allMessages.slice(startIndex);
   const hasEarlierMessages = startIndex > 0;
 
-  const currentModelObj = models.find((m) => m.id === selectedModel || m.canonical_id === selectedModel) || (
-    selectedModel ? { name: selectedModel, compatibility_label: 'Optimal' } : null
-  );
+  const currentModelObj = models.find(
+    (m) =>
+      m.id === selectedModel ||
+      m.canonical_id === selectedModel ||
+      `${m.provider}/${m.id}` === selectedModel
+  ) || (selectedModel ? { name: selectedModel, compatibility_label: 'Optimal' } : null);
   const isModelReady = Boolean(
     selectedModel &&
       (models.length === 0 ||
         models.some(
           (m) =>
-            (m.canonical_id === selectedModel || m.id === selectedModel) &&
+            (m.canonical_id === selectedModel ||
+              `${m.provider}/${m.id}` === selectedModel ||
+              m.id === selectedModel) &&
             Boolean(m.has_auth || m.installed)
         ))
   );
@@ -534,7 +543,19 @@ export default function ChatPanel({
     if (!hasContent || !isConnected) return;
 
     // Guard: ensure a valid authenticated model is selected before sending
-    if (!selectedModel || !isModelReady) {
+    const effectiveModel = selectedModel || justSelectedModelRef.current;
+    const isEffectiveModelReady = Boolean(
+      effectiveModel &&
+        (models.length === 0 ||
+          models.some(
+            (m) =>
+              (m.canonical_id === effectiveModel ||
+                `${m.provider}/${m.id}` === effectiveModel ||
+                m.id === effectiveModel) &&
+              Boolean(m.has_auth || m.installed)
+          ))
+    );
+    if (!effectiveModel || !isEffectiveModelReady) {
       setPendingSendAfterModel(true);
       setIsModelSelectorOpen(true);
       return;
@@ -1346,6 +1367,7 @@ export default function ChatPanel({
         }}
         selectedModel={selectedModel}
         onSelectModel={(mId) => {
+          justSelectedModelRef.current = mId;
           onSelectModel?.(mId);
           if (pendingSendAfterModel) {
             setPendingSendAfterModel(false);

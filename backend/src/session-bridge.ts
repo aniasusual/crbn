@@ -579,12 +579,6 @@ export class SessionBridge {
       this.broadcastSessionsList().catch(() => {});
       if (!resolved) {
         console.log(`[SessionBridge] openProject: No model selected or authenticated for "${requestedModel}". Session paused until model is selected.`);
-        this.send({
-          type: requestedModel ? "auth_required" : "model_required",
-          message: requestedModel
-            ? "No model provider has active credentials for the selected model. Please select or connect a model."
-            : "Please select a model to start or continue this session.",
-        });
         return;
       }
       try {

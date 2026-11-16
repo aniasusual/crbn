@@ -2324,8 +2324,8 @@ const _server = Bun.serve<WsData>({
             const project = await projectManager.getOrCreateProject(projectName, requestedModel);
             const history = await ChatHistoryManager.loadHistory(project.path);
 
-            // Use only an explicitly requested model or active bridge model; do not fall back to default models
-            const modelName = requestedModel || bridge.getActiveModel() || undefined;
+            // Prefer explicit model > project persisted model > bridge active model
+            const modelName = requestedModel || project.model || bridge.getActiveModel() || undefined;
             const pendingTimer = projectCleanupTimers.get(projectName);
             if (pendingTimer) {
               clearTimeout(pendingTimer);
@@ -2364,9 +2364,6 @@ const _server = Bun.serve<WsData>({
             const activeCanonicalModel = bridge.getActiveModel();
             if (activeCanonicalModel && project.model !== activeCanonicalModel) {
               project.model = activeCanonicalModel;
-              projectManager.saveMeta(project).catch(() => {});
-            } else if (!activeCanonicalModel && project.model) {
-              project.model = undefined;
               projectManager.saveMeta(project).catch(() => {});
             }
 

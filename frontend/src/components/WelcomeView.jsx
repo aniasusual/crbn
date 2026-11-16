@@ -1,4 +1,4 @@
-import { useState, useEffect, useId, useMemo, useCallback } from 'react';
+import { useState, useEffect, useId, useMemo, useCallback, useRef } from 'react';
 import ModelSelector from './ModelSelector';
 import ProviderConnectModal from './ProviderConnectModal';
 import ApiKeyConfigModal from './ApiKeyConfigModal';
@@ -155,6 +155,10 @@ export default function WelcomeView({
   const [isGeneratingName, setIsGeneratingName] = useState(false);
   const [isModelSelectorOpen, setIsModelSelectorOpen] = useState(false);
   const [pendingSubmitAfterModel, setPendingSubmitAfterModel] = useState(false);
+  const justSelectedModelRef = useRef(selectedModel || null);
+  useEffect(() => {
+    justSelectedModelRef.current = selectedModel || null;
+  }, [selectedModel]);
   const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
   const [isApiKeyModalOpen, setIsApiKeyModalOpen] = useState(false);
   const [isCustomProviderModalOpen, setIsCustomProviderModalOpen] = useState(false);
@@ -760,7 +764,10 @@ export default function WelcomeView({
   }, [filteredGithubRepos, selectedRepo, handleSelectRepo]);
 
   const currentModelObj = models.find(
-    (m) => m.id === selectedModel || m.canonical_id === selectedModel
+    (m) =>
+      m.id === selectedModel ||
+      m.canonical_id === selectedModel ||
+      `${m.provider}/${m.id}` === selectedModel
   ) || (selectedModel ? { name: selectedModel, compatibility_label: 'Optimal' } : null);
 
   const handleDeleteProject = async (arg1, arg2) => {
@@ -817,15 +824,19 @@ export default function WelcomeView({
     if (!value && attachments.length === 0 && !selectedRepo) return;
 
     // Guard: ensure the user has selected a valid authenticated model before proceeding
+    const effectiveModel = selectedModel || justSelectedModelRef.current;
     const isSelectedModelAuth = Boolean(
-      selectedModel &&
-        models.some(
-          (m) =>
-            (m.canonical_id === selectedModel || m.id === selectedModel) &&
-            Boolean(m.has_auth || m.installed)
-        )
+      effectiveModel &&
+        (models.length === 0 ||
+          models.some(
+            (m) =>
+              (m.canonical_id === effectiveModel ||
+                `${m.provider}/${m.id}` === effectiveModel ||
+                m.id === effectiveModel) &&
+              Boolean(m.has_auth || m.installed)
+          ))
     );
-    if (!selectedModel || !isSelectedModelAuth) {
+    if (!effectiveModel || !isSelectedModelAuth) {
       setPendingSubmitAfterModel(true);
       setIsModelSelectorOpen(true);
       return;
@@ -902,15 +913,19 @@ export default function WelcomeView({
     e.preventDefault();
     const sanitized = sanitizeProjectName(projectName);
     if (!sanitized || nameValidationError) return;
+    const effectiveModel = selectedModel || justSelectedModelRef.current;
     const isSelectedModelAuth = Boolean(
-      selectedModel &&
-        models.some(
-          (m) =>
-            (m.canonical_id === selectedModel || m.id === selectedModel) &&
-            Boolean(m.has_auth || m.installed)
-        )
+      effectiveModel &&
+        (models.length === 0 ||
+          models.some(
+            (m) =>
+              (m.canonical_id === effectiveModel ||
+                `${m.provider}/${m.id}` === effectiveModel ||
+                m.id === effectiveModel) &&
+              Boolean(m.has_auth || m.installed)
+          ))
     );
-    if (!selectedModel || !isSelectedModelAuth) {
+    if (!effectiveModel || !isSelectedModelAuth) {
       setIsModelSelectorOpen(true);
       return;
     }
@@ -1856,6 +1871,7 @@ export default function WelcomeView({
         }}
         selectedModel={selectedModel}
         onSelectModel={(mId) => {
+          justSelectedModelRef.current = mId;
           onSelectModel?.(mId);
           if (pendingSubmitAfterModel) {
             setPendingSubmitAfterModel(false);
