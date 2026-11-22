@@ -3,12 +3,20 @@ import WelcomeView from './components/WelcomeView';
 import WorkspaceView from './components/WorkspaceView';
 import TabBar from './components/TabBar';
 import WorkspacePreparationView from './components/WorkspacePreparationView';
-import AgentaEmbeddedView from './components/AgentaEmbeddedView';
+import ModelSelector from './components/ModelSelector';
 import { normalizeSubagentName, isSubagentTool } from './components/subagentUtils';
 import { API_BASE_URL, WS_BASE_URL } from './config';
+import AuthView from './components/AuthView';
+import {
+  bootstrapAuthSession,
+  onAuthUnauthorized,
+  resolveAuthenticatedWsUrl,
+  signOutSession,
+} from './lib/app-auth';
 import './index.css';
+import './theme-modes.css';
 
-export default function App() {
+function StudioApp({ authUser, onSignOut, theme, setTheme }) {
   const [tabs, setTabs] = useState(() => {
     try {
       const saved = localStorage.getItem('80degrees_open_tabs');
@@ -28,6 +36,7 @@ export default function App() {
 
   const [currentView, setCurrentView] = useState(() => {
     try {
+      localStorage.removeItem('80degrees_active_company');
       const savedTabs = localStorage.getItem('80degrees_open_tabs');
       const parsed = savedTabs ? JSON.parse(savedTabs) : [];
       return parsed.length > 0 ? 'workspace' : 'welcome';
@@ -35,7 +44,9 @@ export default function App() {
       return 'welcome';
     }
   });
-
+  const [dashboardUpdateSignal, setDashboardUpdateSignal] = useState(null);
+  const [runningCompanyDeptsByProject, setRunningCompanyDeptsByProject] = useState({});
+  const [cosNotificationSignal, setCosNotificationSignal] = useState(null);
   const [isTransitioning, setIsTransitioning] = useState(false);
   const [creationProgress, setCreationProgress] = useState(null);
   const [hardwareInfo, setHardwareInfo] = useState(null);
@@ -44,9 +55,20 @@ export default function App() {
   const [globalDefaultModel, setGlobalDefaultModel] = useState(() => {
     return localStorage.getItem('80degrees_selected_model') || null;
   });
+  const [reasoningEffort, setReasoningEffort] = useState(() => {
+    return localStorage.getItem('80degrees_reasoning_effort') || null;
+  });
   const [welcomePrompt, setWelcomePrompt] = useState('');
-  const [activeCompany, setActiveCompany] = useState(null);
-  const [companyReturnView, setCompanyReturnView] = useState('welcome');
+  const [activeCompany, setActiveCompany] = useState(() => {
+    try {
+      const savedCompany = localStorage.getItem('80degrees_active_company');
+      return savedCompany ? JSON.parse(savedCompany) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [isGlobalModelSelectorOpen, setIsGlobalModelSelectorOpen] = useState(false);
+  const socketSeqRef = useRef(new Map());
 
   // Map of tabId -> WebSocket connection
   const socketsRef = useRef(new Map());
@@ -111,12 +133,27 @@ export default function App() {
             );
           };
 
-          const savedModel = localStorage.getItem('80degrees_selected_model');
+          const savedModel = localStorage.getItem('80degrees_selected_model') || data.active_model || null;
           const savedMatch = findAuthModel(savedModel);
           const effectiveModel = savedMatch
             ? (savedMatch.canonical_id || `${savedMatch.provider}/${savedMatch.id}`)
             : null;
 
+          if (effectiveModel && data.active_model !== effectiveModel) {
+            fetch(`${API_BASE_URL}/api/system/selected-model`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ model: effectiveModel }),
+            }).catch(() => {});
+          }
+
+          const savedEffort =
+            localStorage.getItem('80degrees_reasoning_effort') ||
+            data.active_reasoning_effort ||
+            null;
+          if (savedEffort) {
+            setReasoningEffort(savedEffort);
+          }
           setGlobalDefaultModel((prevModel) => {
             const prevMatch = findAuthModel(prevModel);
             if (prevMatch) {
@@ -124,7 +161,6 @@ export default function App() {
             }
             return effectiveModel;
           });
-
           setTabs((prev) =>
             prev.map((t) => {
               const tabMatch = findAuthModel(t.model) || findAuthModel(t.project?.model);
@@ -175,32 +211,39 @@ export default function App() {
         pendingPromptsRef.current.set(tabId, { prompt: initialPrompt || '', attachments: initialAttachments });
       }
 
-      const ws = new WebSocket(WS_BASE_URL);
-      socketsRef.current.set(tabId, ws);
+      const connectSeq = (socketSeqRef.current.get(tabId) || 0) + 1;
+      socketSeqRef.current.set(tabId, connectSeq);
 
-      ws.onopen = () => {
-        updateTab(tabId, { isConnected: true, mode: initialMode });
-        ws.send(
-          JSON.stringify({
-            action: 'open_project',
-            name: projectName,
-            model: modelName,
-            mode: initialMode,
-            refresh: isRefresh,
-            sessionId: targetSessionId,
-          })
-        );
-      };
+      resolveAuthenticatedWsUrl(WS_BASE_URL).then((authedWsUrl) => {
+        if (socketSeqRef.current.get(tabId) !== connectSeq) return;
 
-      ws.onclose = () => {
-        updateTab(tabId, { isConnected: false, agentStatus: null });
-      };
+        const ws = new WebSocket(authedWsUrl);
+        socketsRef.current.set(tabId, ws);
 
-      ws.onerror = () => {
-        updateTab(tabId, { isConnected: false, agentStatus: null });
-      };
+        ws.onopen = () => {
+          updateTab(tabId, { isConnected: true, mode: initialMode });
+          ws.send(
+            JSON.stringify({
+              action: 'open_project',
+              name: projectName,
+              model: modelName,
+              reasoning_effort: localStorage.getItem('80degrees_reasoning_effort') || undefined,
+              mode: initialMode,
+              refresh: isRefresh,
+              sessionId: targetSessionId,
+            })
+          );
+        };
 
-      ws.onmessage = (event) => {
+        ws.onclose = () => {
+          updateTab(tabId, { isConnected: false, agentStatus: null });
+        };
+
+        ws.onerror = () => {
+          updateTab(tabId, { isConnected: false, agentStatus: null });
+        };
+
+        ws.onmessage = (event) => {
         try {
           if (!event || !event.data) return;
           const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
@@ -287,6 +330,30 @@ export default function App() {
 
           if (data.type === 'context_telemetry' && data.telemetry) {
             updateTab(tabId, { contextTelemetry: data.telemetry });
+            return;
+          }
+          if (data.type === 'available_commands' && Array.isArray(data.commands)) {
+            updateTab(tabId, { availableCommands: data.commands });
+            return;
+          }
+
+          if (data.type === 'reasoning_effort_changed' && data.reasoning_effort) {
+            setReasoningEffort(data.reasoning_effort);
+            return;
+          }
+
+          if (data.type === 'command_output' && typeof data.content === 'string') {
+            updateTab(tabId, (t) => ({
+              agentStatus: 'done',
+              messages: [
+                ...(t.messages || []),
+                {
+                  role: 'assistant',
+                  content: data.content,
+                  timestamp: data.timestamp || timestamp,
+                },
+              ],
+            }));
             return;
           }
 
@@ -400,6 +467,46 @@ export default function App() {
 
           if (data.type === 'file_changed') {
             updateTab(tabId, { lastChangeTimestamp: Date.now() });
+            return;
+          }
+          if (data.type === 'company_dashboard_updated') {
+            setDashboardUpdateSignal({
+              project: data.project,
+              department: data.department,
+              dashboard: data.dashboard,
+              timestamp: data.timestamp || Date.now(),
+            });
+            return;
+          }
+          if (data.type === 'company_agent_status' && data.project && data.department) {
+            setRunningCompanyDeptsByProject((prev) => ({
+              ...prev,
+              [data.project]: {
+                ...(prev[data.project] || {}),
+                [data.department]: data.status === 'running',
+              },
+            }));
+            return;
+          }
+          if (data.type === 'cos_notified_from_engineering') {
+            setCosNotificationSignal(data);
+            return;
+          }
+          if (data.type === 'engineering_task_dispatched') {
+            updateTab(tabId, (t) => {
+              if (t.projectName !== data.project) return {};
+              return {
+                agentStatus: 'generating',
+                messages: [
+                  ...(t.messages || []),
+                  {
+                    role: 'user',
+                    content: `[Delegated by Company] ${data.prompt}`,
+                    timestamp: new Date().toISOString(),
+                  },
+                ],
+              };
+            });
             return;
           }
           if (data.type === 'step_checkpoint_created' && data.step_id) {
@@ -817,8 +924,9 @@ export default function App() {
           }));
         } catch (e) {
           console.error(`[Tab ${tabId}] WebSocket message error:`, e);
-        }
-      };
+          }
+        };
+      });
     },
     [updateTab]
   );
@@ -895,6 +1003,9 @@ export default function App() {
         (t) => t.id === tabId || t.projectName === projectName || (projectPath && t.project?.path && t.project.path === projectPath)
       );
       if (existingTab) {
+        if (projectInfo.initialDepartment) {
+          updateTab(existingTab.id, { activeDepartment: projectInfo.initialDepartment });
+        }
         setActiveTabId(existingTab.id);
         setCurrentView('workspace');
         if (initialPrompt || initialAttachments) {
@@ -930,6 +1041,7 @@ export default function App() {
         project: projectInfo,
         model: chosenModel,
         inputText: '',
+        activeDepartment: projectInfo.initialDepartment || 'engineering',
         messages: initialMessages,
         agentStatus: initialPrompt && chosenModel ? 'generating' : null,
         openModelSelectorRequest: null,
@@ -1166,17 +1278,18 @@ export default function App() {
   // Active Tab Derived State
   const activeTab = tabs.find((t) => t.id === activeTabId) || null;
   // Handle Opening Agenta Company Dashboard
-  const handleOpenCompany = useCallback((company) => {
-    setCompanyReturnView(currentView === 'workspace' ? 'workspace' : 'welcome');
-    setActiveCompany(company);
-    setCurrentView('company');
-  }, [currentView]);
-
-  const handleBackFromCompany = useCallback(() => {
-    setActiveCompany(null);
-    setCurrentView(companyReturnView || (activeTab ? 'workspace' : 'welcome'));
-  }, [companyReturnView, activeTab]);
-
+  const handleOpenCompany = useCallback(
+    (company) => {
+      setActiveCompany(null);
+      try {
+        localStorage.removeItem('80degrees_active_company');
+      } catch {}
+      const projName = company?.projectName || company?.name;
+      if (!projName) return;
+      handleOpenProject({ name: projName, initialDepartment: 'hq' });
+    },
+    [handleOpenProject]
+  );
   const handleSendTaskToEngineering = useCallback(
     (projectName, task) => {
       if (!projectName || !task) return;
@@ -1326,6 +1439,7 @@ export default function App() {
         videos: videos.length > 0 ? videos : undefined,
         files: files.length > 0 ? files : undefined,
         model: tab.model || globalDefaultModel || localStorage.getItem('80degrees_selected_model') || undefined,
+        reasoning_effort: reasoningEffort || localStorage.getItem('80degrees_reasoning_effort') || undefined,
       });
 
       if (ws.readyState === WebSocket.OPEN) {
@@ -1334,7 +1448,7 @@ export default function App() {
         ws.addEventListener('open', () => ws.send(payload), { once: true });
       }
     },
-    [activeTabId, tabs, updateTab]
+    [activeTabId, tabs, globalDefaultModel, reasoningEffort, updateTab]
   );
   const handleRemoveQueuedMessage = useCallback(
     (text, queue = 'followUp') => {
@@ -1378,26 +1492,74 @@ export default function App() {
     [activeTabId, updateTab]
   );
 
+  const persistModelSelectionToBackend = useCallback((modelId, projectName, nextEffort) => {
+    fetch(`${API_BASE_URL}/api/system/selected-model`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...(modelId !== undefined ? { model: modelId } : {}),
+        ...(nextEffort !== undefined ? { reasoning_effort: nextEffort } : {}),
+        ...(projectName ? { projectName } : {}),
+      }),
+    }).catch(() => {});
+  }, []);
+
+  const handleSelectReasoningEffort = useCallback(
+    (effort) => {
+      setReasoningEffort(effort);
+      try {
+        if (effort) {
+          localStorage.setItem('80degrees_reasoning_effort', effort);
+        } else {
+          localStorage.removeItem('80degrees_reasoning_effort');
+        }
+      } catch {}
+      const targetProjectName =
+        currentView === 'company' && activeCompany?.projectName
+          ? activeCompany.projectName
+          : tabs.find((t) => t.id === activeTabId)?.projectName ||
+            activeCompany?.projectName ||
+            undefined;
+      persistModelSelectionToBackend(undefined, targetProjectName, effort);
+      for (const [, ws] of socketsRef.current.entries()) {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ action: 'set_reasoning_effort', reasoning_effort: effort }));
+        }
+      }
+    },
+    [activeTabId, currentView, tabs, activeCompany?.projectName, persistModelSelectionToBackend]
+  );
   const handleSelectModel = useCallback(
     (modelId) => {
-      if (!activeTabId) {
-        setGlobalDefaultModel(modelId);
-        localStorage.setItem('80degrees_selected_model', modelId);
-        return;
-      }
-      updateTab(activeTabId, { model: modelId });
+      const targetProjectName =
+        currentView === 'company' && activeCompany?.projectName
+          ? activeCompany.projectName
+          : tabs.find((t) => t.id === activeTabId)?.projectName ||
+            activeCompany?.projectName ||
+            undefined;
+      persistModelSelectionToBackend(modelId, targetProjectName);
+
+      const targetTabId =
+        currentView === 'company' && activeCompany?.projectName
+          ? tabs.find((t) => t.projectName === activeCompany.projectName)?.id || null
+          : activeTabId;
+
       setGlobalDefaultModel(modelId);
       localStorage.setItem('80degrees_selected_model', modelId);
-      const ws = socketsRef.current.get(activeTabId);
+      if (!targetTabId) {
+        return;
+      }
+      updateTab(targetTabId, { model: modelId });
+      const ws = socketsRef.current.get(targetTabId);
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ action: 'set_model', model: modelId }));
 
-        const pending = pendingPromptsRef.current.get(activeTabId);
+        const pending = pendingPromptsRef.current.get(targetTabId);
         if (pending) {
-          pendingPromptsRef.current.delete(activeTabId);
+          pendingPromptsRef.current.delete(targetTabId);
           const promptText = typeof pending === 'string' ? pending : pending.prompt;
           const attachments = typeof pending === 'object' ? pending.attachments : undefined;
-          updateTab(activeTabId, (t) => {
+          updateTab(targetTabId, (t) => {
             const alreadyHasPrompt = t.messages.some(
               (m) => (m.role === 'user' || m.type === 'user') && m.content === promptText
             );
@@ -1431,7 +1593,7 @@ export default function App() {
         }
       }
     },
-    [activeTabId, updateTab]
+    [activeTabId, currentView, tabs, activeCompany?.projectName, persistModelSelectionToBackend, updateTab]
   );
 
   const handleStopAgent = useCallback(() => {
@@ -1719,7 +1881,13 @@ export default function App() {
         }}
         onCloseTab={handleCloseTab}
         onRefreshTab={handleRefreshTab}
-        onNewTab={() => setCurrentView('welcome')}
+        onNewTab={() => {
+          setCurrentView('welcome');
+        }}
+        theme={theme}
+        onSelectTheme={setTheme}
+        user={authUser}
+        onSignOut={onSignOut}
       />
 
       {currentView === 'welcome' && !creationProgress && (
@@ -1735,13 +1903,18 @@ export default function App() {
           models={models}
           providers={providers}
           selectedModel={globalDefaultModel}
+          reasoningEffort={reasoningEffort}
+          onSelectReasoningEffort={handleSelectReasoningEffort}
           onSelectModel={(mId) => {
             setGlobalDefaultModel(mId);
             localStorage.setItem('80degrees_selected_model', mId);
+            persistModelSelectionToBackend(mId, activeCompany?.projectName);
           }}
           onRefreshModels={fetchModelsAndHardware}
           prompt={welcomePrompt}
           onPromptChange={setWelcomePrompt}
+          theme={theme}
+          onSelectTheme={setTheme}
         />
       )}
 
@@ -1779,6 +1952,8 @@ export default function App() {
           providers={providers}
           selectedModel={activeTab.model}
           onSelectModel={handleSelectModel}
+          reasoningEffort={reasoningEffort}
+          onSelectReasoningEffort={handleSelectReasoningEffort}
           openModelSelectorRequest={activeTab.openModelSelectorRequest}
           onRefreshModels={fetchModelsAndHardware}
           contextTelemetry={activeTab.contextTelemetry}
@@ -1809,20 +1984,132 @@ export default function App() {
           onSwitchSession={(sessionId) => handleSwitchSession(activeTab.id, sessionId)}
           onDeleteSession={(sessionId) => handleDeleteSession(activeTab.id, sessionId)}
           onRenameSession={(sessionId, title) => handleRenameSession(activeTab.id, sessionId, title)}
-          onOpenCompany={handleOpenCompany}
-        />
-      )}
-      {currentView === 'company' && activeCompany && !creationProgress && (
-        <AgentaEmbeddedView
-          company={activeCompany}
-          onBack={handleBackFromCompany}
-          onOpenProject={(proj) => {
-            setActiveCompany(null);
-            handleOpenProject(proj);
-          }}
+          availableCommands={activeTab.availableCommands || []}
+          activeDepartment={activeTab.activeDepartment || 'engineering'}
+          onSelectDepartment={(dept) => updateTab(activeTab.id, { activeDepartment: dept })}
+          dashboardUpdateSignal={
+            dashboardUpdateSignal?.project === activeTab.projectName
+              ? dashboardUpdateSignal
+              : null
+          }
+          runningDepartments={runningCompanyDeptsByProject[activeTab.projectName] || {}}
+          cosNotificationSignal={
+            cosNotificationSignal?.project === activeTab.projectName
+              ? cosNotificationSignal
+              : null
+          }
+          onOpenModelSelector={() => setIsGlobalModelSelectorOpen(true)}
           onSendTaskToEngineering={handleSendTaskToEngineering}
         />
       )}
+      <ModelSelector
+        isOpen={isGlobalModelSelectorOpen}
+        onClose={() => setIsGlobalModelSelectorOpen(false)}
+        selectedModel={activeTab?.model || globalDefaultModel}
+        onSelectModel={(mId) => {
+          handleSelectModel(mId);
+          setIsGlobalModelSelectorOpen(false);
+        }}
+        _hardwareInfo={hardwareInfo}
+        models={models}
+        providers={providers}
+        onRefreshModels={fetchModelsAndHardware}
+      />
     </div>
+  );
+}
+
+export default function App() {
+  const [theme, setTheme] = useState(() => {
+    try {
+      const saved = localStorage.getItem('80degrees_theme');
+      if (saved === 'light' || saved === 'evening' || saved === 'dark') return saved;
+    } catch {}
+    return 'light';
+  });
+
+  const [authState, setAuthState] = useState({
+    status: 'checking',
+    authRequired: true,
+    user: null,
+    providers: null,
+    oauthError: null,
+  });
+
+  useEffect(() => {
+    try {
+      const root = document.documentElement;
+      root.setAttribute('data-theme', theme);
+      if (theme === 'dark') root.classList.add('dark');
+      else root.classList.remove('dark');
+      localStorage.setItem('80degrees_theme', theme);
+    } catch {}
+  }, [theme]);
+
+  useEffect(() => {
+    let cancelled = false;
+    bootstrapAuthSession().then((res) => {
+      if (cancelled) return;
+      setAuthState({
+        status: res.authenticated || !res.authRequired ? 'authenticated' : 'unauthenticated',
+        authRequired: res.authRequired,
+        user: res.user || null,
+        providers: res.providers || null,
+        oauthError: res.oauthError || null,
+      });
+    });
+    const unsub = onAuthUnauthorized(() => {
+      setAuthState((prev) =>
+        prev.authRequired
+          ? { ...prev, status: 'unauthenticated', user: null }
+          : prev
+      );
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    await signOutSession();
+    setAuthState((prev) => ({
+      ...prev,
+      status: 'unauthenticated',
+      user: null,
+      oauthError: null,
+    }));
+  }, []);
+
+  if (authState.status === 'checking') {
+    return <div className="app-container" />;
+  }
+
+  if (authState.status === 'unauthenticated' && authState.authRequired) {
+    return (
+      <AuthView
+        providers={authState.providers}
+        initialError={authState.oauthError}
+        theme={theme}
+        onSelectTheme={setTheme}
+        onAuthenticated={(user) =>
+          setAuthState((prev) => ({
+            ...prev,
+            status: 'authenticated',
+            user,
+            oauthError: null,
+          }))
+        }
+      />
+    );
+  }
+
+  return (
+    <StudioApp
+      authUser={authState.user}
+      onSignOut={handleSignOut}
+      theme={theme}
+      setTheme={setTheme}
+    />
   );
 }

@@ -34,11 +34,15 @@ try {
     selectDirectory: () => ipcRenderer.invoke('select-directory'),
     restartApp: () => ipcRenderer.invoke('restart-app'),
     getAgentaSession: () => ipcRenderer.invoke('get-agenta-session'),
+    openExternal: (url) => ipcRenderer.invoke('open-external', url),
+    focusWindow: () => ipcRenderer.invoke('focus-window'),
   });
 } catch {
   window.crbnDesktop = {
     selectDirectory: () => ipcRenderer.invoke('select-directory'),
     restartApp: () => ipcRenderer.invoke('restart-app'),
     getAgentaSession: () => ipcRenderer.invoke('get-agenta-session'),
+    openExternal: (url) => ipcRenderer.invoke('open-external', url),
+    focusWindow: () => ipcRenderer.invoke('focus-window'),
   };
 }

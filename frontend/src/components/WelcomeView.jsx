@@ -1,5 +1,7 @@
 import { useState, useEffect, useId, useMemo, useCallback, useRef } from 'react';
 import ModelSelector from './ModelSelector';
+import { findModelInCatalog } from './ReasoningEffortSelector';
+import ComposerAdvancedMenu from './ComposerAdvancedMenu';
 import ProviderConnectModal from './ProviderConnectModal';
 import ApiKeyConfigModal from './ApiKeyConfigModal';
 import CustomProviderModal from './CustomProviderModal';
@@ -7,13 +9,12 @@ import GitHubConnectModal from './GitHubConnectModal';
 import McpConnectModal from './McpConnectModal';
 import PluginsModal from './PluginsModal';
 import AttachmentRibbon from './AttachmentRibbon';
-import { GrainGradient } from '@/components/ui/grain-gradient';
 import InteractiveListPreview from '@/components/ui/interactive-list-preview';
-import { SilkAurora } from '@/components/ui/silk-aurora';
 import { useMediaAttachments } from '../hooks/useMediaAttachments';
 import { API_BASE_URL, APP_VERSION } from '../config';
 import './WelcomeView.css';
 import ChromeTabBackground from './ui/ChromeTabBackground';
+import MeadowStage3D from './ui/MeadowStage3D';
 import { identifyUser, trackUiEvent } from '../lib/analytics';
 
 import { getAgentaSessionHeaders } from '../lib/agenta-session';
@@ -65,18 +66,6 @@ const CubeIcon = ({ size = 12 }) => (
     <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
     <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
     <line x1="12" y1="22.08" x2="12" y2="12" />
-  </svg>
-);
-const BuildingIcon = ({ size = 13 }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <rect width="16" height="20" x="4" y="2" rx="2" ry="2" />
-    <path d="M9 22v-4h6v4" />
-    <path d="M8 6h.01" />
-    <path d="M16 6h.01" />
-    <path d="M8 10h.01" />
-    <path d="M16 10h.01" />
-    <path d="M8 14h.01" />
-    <path d="M16 14h.01" />
   </svg>
 );
 
@@ -142,9 +131,12 @@ export default function WelcomeView({
   providers = [],
   selectedModel,
   onSelectModel,
+  reasoningEffort = null,
+  onSelectReasoningEffort = null,
   onRefreshModels,
   prompt: controlledPrompt,
   onPromptChange,
+  theme = 'light',
 }) {
   const [localPrompt, setLocalPrompt] = useState('');
   const prompt = controlledPrompt !== undefined ? controlledPrompt : localPrompt;
@@ -196,14 +188,6 @@ export default function WelcomeView({
       placeholder: "Describe the 3D game you want to build (e.g. 3D obstacle course, ball maze, space shooter)...",
       tags: ['game', 'threejs', 'rapier', '3d'],
     },
-    {
-      id: 'python_workflow',
-      name: 'AI Workflow',
-      category: 'workflow',
-      description: 'AI pipelines with Python and FastAPI',
-      icon: 'workflow',
-      comingSoon: true,
-    },
   ]);
   const [selectedTemplate, setSelectedTemplate] = useState('node_react');
   const [templateNotice, setTemplateNotice] = useState(null);
@@ -214,7 +198,10 @@ export default function WelcomeView({
       .then((data) => {
         if (data && Array.isArray(data.templates) && data.templates.length > 0) {
           const primary = data.templates.filter(
-            (t) => t.id !== 'game_godot' && t.id !== 'unreal_engine'
+            (t) =>
+              t.id !== 'game_godot' &&
+              t.id !== 'unreal_engine' &&
+              t.id !== 'python_workflow'
           );
           setTemplates(primary);
         }
@@ -249,14 +236,6 @@ export default function WelcomeView({
     (providers.some((p) => p.id === 'apple' && p.has_auth) ||
       models.some((m) => m.provider === 'apple' && Boolean(m.has_auth || m.installed)));
 
-  const isAnyModalOpen =
-    isModelSelectorOpen ||
-    isConnectModalOpen ||
-    isApiKeyModalOpen ||
-    isCustomProviderModalOpen ||
-    isGitHubConnectModalOpen ||
-    isMcpModalOpen ||
-    isPluginsModalOpen;
   const fetchGlobalMcp = useCallback(() => {
     fetch(`${API_BASE_URL}/api/projects/_global/mcp`)
       .then((res) => (res.ok ? res.json() : null))
@@ -290,13 +269,10 @@ export default function WelcomeView({
   const [githubStatus, setGithubStatus] = useState(null);
   const [githubRepos, setGithubRepos] = useState([]);
   const [isLoadingGithubRepos, setIsLoadingGithubRepos] = useState(false);
-  const [activeWelcomeTab, setActiveWelcomeTab] = useState('timelines'); // 'timelines' | 'github' | 'companies'
+  const [activeWelcomeTab, setActiveWelcomeTab] = useState('timelines'); // 'timelines' | 'github'
   const [companies, setCompanies] = useState([]);
-  const [isLoadingCompanies, setIsLoadingCompanies] = useState(false);
-  const [companySearch, setCompanySearch] = useState('');
 
-  const fetchCompanies = useCallback(async (silent = false) => {
-    if (!silent) setIsLoadingCompanies(true);
+  const fetchCompanies = useCallback(async () => {
     try {
       const sessionHeaders = await getAgentaSessionHeaders();
       const res = await fetch(`${API_BASE_URL}/api/companies`, {
@@ -306,11 +282,7 @@ export default function WelcomeView({
         const data = await res.json();
         setCompanies(Array.isArray(data) ? data : []);
       }
-    } catch (err) {
-      console.error('Failed to fetch companies:', err);
-    } finally {
-      if (!silent) setIsLoadingCompanies(false);
-    }
+    } catch {}
   }, []);
   const [repoSearch, setRepoSearch] = useState('');
   const [repoVisibilityFilter, setRepoVisibilityFilter] = useState('all'); // 'all' | 'public' | 'private'
@@ -343,10 +315,6 @@ export default function WelcomeView({
         return "Describe mobile screens, navigation flow, or app features to build...";
       case 'game_3d':
         return "Describe the 3D game you want to build (e.g. 3D obstacle course, ball maze, space shooter)...";
-      case 'unreal_engine':
-        return "Describe game mechanics, actors, or level logic in Unreal Engine...";
-      case 'python_workflow':
-        return "Describe an AI automation workflow, API endpoints, or data pipeline...";
       case 'node_react':
       default:
         return "Describe a web application, dashboard, or tool you'd like to build...";
@@ -546,16 +514,8 @@ export default function WelcomeView({
   useEffect(() => {
     fetchProjects();
     fetchGithubStatus();
-    fetchCompanies(false);
+    fetchCompanies();
   }, [fetchCompanies]);
-
-  useEffect(() => {
-    if (activeWelcomeTab !== 'companies') return;
-    const interval = setInterval(() => {
-      fetchCompanies(true);
-    }, 8000);
-    return () => clearInterval(interval);
-  }, [activeWelcomeTab, fetchCompanies]);
 
   const totalPendingCompanyApprovals = useMemo(() => {
     return companies.reduce(
@@ -564,75 +524,15 @@ export default function WelcomeView({
     );
   }, [companies]);
 
-  const filteredCompanies = useMemo(() => {
-    if (!companySearch.trim()) return companies;
-    const q = companySearch.toLowerCase().trim();
-    return companies.filter((c) => {
-      const nameMatch = c.name?.toLowerCase().includes(q);
-      const projMatch = c.projectName?.toLowerCase().includes(q);
-      const tagMatch = c.tagline?.toLowerCase().includes(q);
-      return Boolean(nameMatch || projMatch || tagMatch);
-    });
-  }, [companies, companySearch]);
-
-  const companyItems = useMemo(() => {
-    return filteredCompanies.map((c) => {
-      const dateLabel = c.createdAt
-        ? new Date(c.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
-        : 'Recent';
-
-      const agentCount = c.agents?.length || c.templateAgents?.length || 7;
-      const m = c.blackboardMetrics || {};
-      const inProgress = Number(m.inProgressTasks) || 0;
-      const pendingApprovals = Number(m.pendingApprovals) || 0;
-      const blocked = Number(m.blockedTasks) || 0;
-      const done = Number(m.doneTasks) || 0;
-      const totalTasks = Number(m.totalTasks) || 0;
-
-      const opParts = [];
-      if (inProgress > 0) {
-        opParts.push(`${inProgress} ACTIVE ${inProgress === 1 ? 'TASK' : 'TASKS'}`);
+  const companyByProjectName = useMemo(() => {
+    const map = new Map();
+    for (const c of companies) {
+      if (c?.projectName) {
+        map.set(c.projectName.toLowerCase(), c);
       }
-      if (pendingApprovals > 0) {
-        opParts.push(
-          `${pendingApprovals} WAITING ${pendingApprovals === 1 ? 'APPROVAL' : 'APPROVALS'}`
-        );
-      } else if (blocked > 0) {
-        opParts.push(`${blocked} BLOCKED`);
-      } else if (done > 0 && inProgress === 0) {
-        opParts.push(`${done}/${totalTasks} DONE`);
-      }
-      opParts.push(`${agentCount} ${agentCount === 1 ? 'AGENT' : 'AGENTS'}`);
-
-      const platformLabel = opParts.join(' · ');
-      const desc = c.tagline ? `${c.tagline} · ${dateLabel}` : `ACTIVE · ${dateLabel}`;
-
-      return {
-        key: c.id || c.projectName,
-        client: (
-          <div className="degrees-company-row-title">
-            <span>{c.name || c.projectName}</span>
-            {pendingApprovals > 0 ? (
-              <span className="degrees-company-status-pill degrees-company-status-pill--warning">
-                {pendingApprovals} waiting
-              </span>
-            ) : inProgress > 0 ? (
-              <span className="degrees-company-status-pill degrees-company-status-pill--active">
-                {inProgress} active
-              </span>
-            ) : c.status === 'provisioning' ? (
-              <span className="degrees-company-status-pill degrees-company-status-pill--muted">
-                Provisioning
-              </span>
-            ) : null}
-          </div>
-        ),
-        platform: platformLabel,
-        services: desc,
-        data: c,
-      };
-    });
-  }, [filteredCompanies]);
+    }
+    return map;
+  }, [companies]);
 
   const filteredProjects = useMemo(() => {
     if (!timelineSearch.trim()) return projects;
@@ -651,15 +551,59 @@ export default function WelcomeView({
       const dateLabel = p.last_opened
         ? new Date(p.last_opened).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
         : 'Recent';
+      const comp = companyByProjectName.get(String(p.name || '').toLowerCase());
+      const pendingApprovals = Number(comp?.blackboardMetrics?.pendingApprovals || 0);
+      const activeTasks = Number(comp?.blackboardMetrics?.inProgressTasks || 0);
 
       return {
-        client: p.name,
+        key: p.name,
+        client:
+          pendingApprovals > 0 || activeTasks > 0 ? (
+            <div className="degrees-company-row-title">
+              <span>{p.name}</span>
+              {pendingApprovals > 0 ? (
+                <span
+                  role="button"
+                  tabIndex={0}
+                  className="degrees-company-status-pill degrees-company-status-pill--warning"
+                  title="Open Executive HQ to review pending approvals"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenCompany?.(comp || { projectName: p.name });
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.stopPropagation();
+                      onOpenCompany?.(comp || { projectName: p.name });
+                    }
+                  }}
+                >
+                  {pendingApprovals} waiting
+                </span>
+              ) : (
+                <span
+                  role="button"
+                  tabIndex={0}
+                  className="degrees-company-status-pill degrees-company-status-pill--active"
+                  title="Open Executive HQ to inspect active tasks"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenCompany?.(comp || { projectName: p.name });
+                  }}
+                >
+                  {activeTasks} active
+                </span>
+              )}
+            </div>
+          ) : (
+            p.name
+          ),
         platform: modelName.toUpperCase(),
         services: `${statusLabel} · ${dateLabel}`,
         data: p,
       };
     });
-  }, [filteredProjects]);
+  }, [filteredProjects, companyByProjectName, onOpenCompany]);
 
   // Filtered GitHub Repositories
   const filteredGithubRepos = useMemo(() => {
@@ -763,12 +707,9 @@ export default function WelcomeView({
     });
   }, [filteredGithubRepos, selectedRepo, handleSelectRepo]);
 
-  const currentModelObj = models.find(
-    (m) =>
-      m.id === selectedModel ||
-      m.canonical_id === selectedModel ||
-      `${m.provider}/${m.id}` === selectedModel
-  ) || (selectedModel ? { name: selectedModel, compatibility_label: 'Optimal' } : null);
+  const currentModelObj =
+    findModelInCatalog(models, selectedModel) ||
+    (selectedModel ? { name: selectedModel, compatibility_label: 'Optimal' } : null);
 
   const handleDeleteProject = async (arg1, arg2) => {
     const e = (arg1 && typeof arg1 === 'object' && 'stopPropagation' in arg1) ? arg1 : ((arg2 && typeof arg2 === 'object' && 'stopPropagation' in arg2) ? arg2 : null);
@@ -794,25 +735,6 @@ export default function WelcomeView({
       await fetch(`${API_BASE_URL}/api/projects/${encodeURIComponent(name)}/open-in-finder`, { method: 'POST' });
     } catch (err) {
       console.error('Failed to open project in finder', err);
-    }
-  };
-  const handleDeleteCompany = async (nameOrClient, item) => {
-    const comp = (item && item.data) ? item.data : (companies.find((c) => c.name === nameOrClient || c.projectName === nameOrClient || c.id === nameOrClient) || null);
-    const projectName = comp?.projectName || nameOrClient;
-    const displayName = comp?.name || projectName;
-
-    if (!projectName) return;
-    if (!window.confirm(`Delete company workspace "${displayName}"? This will delete the company and its agents from Agenta.`)) return;
-
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/projects/${encodeURIComponent(projectName)}/company`, {
-        method: 'DELETE',
-      });
-      if (res.ok) {
-        fetchCompanies();
-      }
-    } catch (err) {
-      console.error('Failed to delete company', err);
     }
   };
 
@@ -953,128 +875,27 @@ export default function WelcomeView({
   const exiting = isExiting;
 
   return (
-    <div className={`degrees-welcome ${exiting ? 'degrees-welcome--exiting' : ''} ${isNaming ? 'degrees-welcome--naming' : ''}`}>
+    <div className={`degrees-welcome degrees-welcome--${theme} ${exiting ? 'degrees-welcome--exiting' : ''} ${isNaming ? 'degrees-welcome--naming' : ''}`}>
+      {/* Prominent Cloud Sky Layer (Exact asset from theboringblog.ai) */}
+      <div className={`bb-sky bb-sky--${theme}`} aria-hidden="true">
+        <img
+          src="./sky/dawn.png"
+          alt=""
+          className="bb-sky__img bb-sky__img--base"
+          decoding="async"
+        />
+        <img
+          src="./sky/dawn.png"
+          alt=""
+          className="bb-sky__img bb-sky__img--depth"
+          decoding="async"
+        />
+      </div>
+
       {!isNaming ? (
         <>
-          {/* Right 55%: Main Welcome Content */}
           <main className="degrees-welcome__right">
-            <div className="degrees-welcome__right-bg" aria-hidden="true">
-              <GrainGradient
-                colorLight="#fed7aa"
-                colorMid="#ea580c"
-                colorDark="#080402"
-                angle={180}
-                position={0}
-                curve={0.48}
-                softness={0.13}
-                scale={1}
-                grain={0.32}
-                grainSize={1}
-                seed={1}
-                speed={isAnyModalOpen ? 0 : 0.8}
-                className="h-full w-full"
-              />
-            </div>
             <div className="degrees-welcome__right-inner">
-              {/* Top Bar with Logo at Top-Left & GitHub Connect at Top-Right */}
-              <div className="degrees-welcome__top-bar">
-                <div className="degrees-logo-container">
-                  <img
-                    src="./80dark.png"
-                    alt="80degrees"
-                    className="degrees-logo-img"
-                  />
-                </div>
-                {githubStatus?.connected && githubStatus?.user ? (
-                  <button
-                    type="button"
-                    className="degrees-github-pill"
-                    onClick={() => setIsGitHubConnectModalOpen(true)}
-                    title={`Connected as @${githubStatus.user.login} — Click to manage`}
-                  >
-                    <img
-                      src={githubStatus.user.avatar_url}
-                      alt={githubStatus.user.login}
-                      className="degrees-github-avatar"
-                    />
-                    <span className="degrees-github-login">@{githubStatus.user.login}</span>
-                    <span className="degrees-github-dot" />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="degrees-github-connect-btn"
-                    onClick={() => setIsGitHubConnectModalOpen(true)}
-                    title="Connect GitHub account"
-                  >
-                    <GitHubIcon size={14} />
-                    <span>Connect GitHub</span>
-                  </button>
-                )}
-              </div>
-
-              <header className="degrees-welcome__header">
-                <h1 className="degrees-welcome__headline">Vibe build your company</h1>
-                <p className="degrees-welcome__subtitle">
-                  You bring the vision. We build the product, ship the code, run marketing, automate operations, acquire users, and close sales. From first spark to full scale—vibe build your company autonomously.
-                </p>
-              </header>
-
-            {/* Minimalist Borderless Accounts & Providers Banner */}
-            <div
-              className={`degrees-auth-banner ${
-                authHighlight ? 'degrees-auth-banner--attention' : ''
-              } ${justConnectedProvider ? 'degrees-auth-banner--just-connected' : ''}`}
-            >
-              <div className="degrees-auth-banner__status">
-                <span
-                  className={`degrees-auth-banner__dot ${
-                    hasExplicitAuth || justConnectedProvider ? 'degrees-auth-banner__dot--ok' : ''
-                  }`}
-                />
-                <span className="degrees-auth-banner__heading">
-                  {justConnectedProvider
-                    ? `Connected to ${justConnectedProvider.name || justConnectedProvider.id}${
-                        justConnectedProvider.account?.email ? ` (${justConnectedProvider.account.email})` : ''
-                      }`
-                    : authHighlight
-                    ? 'Connect an account or local model first'
-                    : hasExplicitAuth
-                    ? 'OAuth, API keys, or custom models'
-                    : hasAppleOnDeviceOnly
-                    ? 'Apple on-device ready — connect cloud or custom models'
-                    : 'Connect OAuth, an API key, or a custom model'}
-                </span>
-              </div>
-
-              <div className="degrees-auth-banner__actions">
-                <button
-                  type="button"
-                  className="degrees-auth-btn"
-                  onClick={() => setIsConnectModalOpen(true)}
-                  title="Connect Claude, ChatGPT, Copilot, Antigravity via OAuth"
-                >
-                  OAuth
-                </button>
-                <button
-                  type="button"
-                  className="degrees-auth-btn"
-                  onClick={() => setIsApiKeyModalOpen(true)}
-                  title="Save OpenAI, Anthropic, Gemini, or other provider API keys"
-                >
-                  API Key
-                </button>
-                <button
-                  type="button"
-                  className="degrees-auth-btn"
-                  onClick={() => setIsCustomProviderModalOpen(true)}
-                  title="Add custom OpenAI/Anthropic models or self-hosted endpoints"
-                >
-                  Custom
-                </button>
-              </div>
-            </div>
-
             {/* Main Creative Input Box (Timeline Composer) */}
             <form
               className="degrees-welcome__form"
@@ -1096,8 +917,9 @@ export default function WelcomeView({
               />
               {/* Segmented Template Selector (when not building on an existing GitHub repo) */}
               {/* Attached Folder-Tab Template Selector (flush on top of composer) */}
-              {!selectedRepo && (
-                <div className="degrees-template-selection-container">
+              {/* Composer Top Lip: Folder-Tab Template Selector on Left + Provider Auth Dock on Right */}
+              <div className="degrees-template-selection-container">
+                {!selectedRepo ? (
                   <div className="degrees-template-segments-bar">
                     <div className="degrees-template-segments" role="radiogroup" aria-label="Template">
                       {templates.map((tpl) => {
@@ -1136,57 +958,87 @@ export default function WelcomeView({
                       <span className="degrees-template-notice-pill">{templateNotice}</span>
                     )}
                   </div>
+                ) : (
+                  <div />
+                )}
+
+                {/* Provider Connection Dock (OAuth / API Key / Custom) */}
+                <div
+                  className={`degrees-auth-dock ${
+                    !hasExplicitAuth && !justConnectedProvider ? 'degrees-auth-dock--unconnected' : ''
+                  } ${authHighlight ? 'degrees-auth-dock--attention' : ''} ${
+                    justConnectedProvider ? 'degrees-auth-dock--just-connected' : ''
+                  }`}
+                >
+                  <div className="degrees-auth-dock__status">
+                    <span
+                      className={`degrees-auth-dock__dot ${
+                        hasExplicitAuth || justConnectedProvider ? 'degrees-auth-dock__dot--ok' : ''
+                      }`}
+                    />
+                    <span className="degrees-auth-dock__label">
+                      {justConnectedProvider
+                        ? `Connected ${justConnectedProvider.name || justConnectedProvider.id}`
+                        : authHighlight
+                        ? 'Connect provider first'
+                        : hasExplicitAuth
+                        ? 'Providers'
+                        : hasAppleOnDeviceOnly
+                        ? 'Connect cloud model'
+                        : 'Connect provider'}
+                    </span>
+                  </div>
+
+                  <div className="degrees-auth-dock__actions">
+                    <button
+                      type="button"
+                      className={`degrees-auth-dock__btn ${
+                        !hasExplicitAuth && !justConnectedProvider ? 'degrees-auth-dock__btn--primary' : ''
+                      }`}
+                      onClick={() => setIsConnectModalOpen(true)}
+                      title="Connect Claude, ChatGPT, Copilot, Antigravity via OAuth"
+                    >
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+                        <polyline points="10 17 15 12 10 7" />
+                        <line x1="15" y1="12" x2="3" y2="12" />
+                      </svg>
+                      <span>OAuth</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="degrees-auth-dock__btn"
+                      onClick={() => setIsApiKeyModalOpen(true)}
+                      title="Save OpenAI, Anthropic, Gemini, or other provider API keys"
+                    >
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4" />
+                      </svg>
+                      <span>API Key</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="degrees-auth-dock__btn"
+                      onClick={() => setIsCustomProviderModalOpen(true)}
+                      title="Add custom OpenAI/Anthropic models or self-hosted endpoints"
+                    >
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="2" y="2" width="20" height="8" rx="2" ry="2" />
+                        <rect x="2" y="14" width="20" height="8" rx="2" ry="2" />
+                        <line x1="6" y1="6" x2="6.01" y2="6" />
+                        <line x1="6" y1="18" x2="6.01" y2="18" />
+                      </svg>
+                      <span>Custom</span>
+                    </button>
+                  </div>
                 </div>
-              )}
+              </div>
 
               <div
                 className={`degrees-composer ${
                   isDragging ? 'degrees-composer--dragging' : ''
                 } ${selectedRepo ? 'degrees-composer--has-target' : ''}`}
               >
-                {/* Game Engine Sub-selector inside composer top ribbon */}
-                {!selectedRepo && (selectedTemplate === 'game_3d' || selectedTemplate?.startsWith('game_')) && (
-                  <div className="degrees-composer__engine-ribbon">
-                    <span className="degrees-template-subsegments-label">Engine</span>
-                    <div className="degrees-template-subsegments" role="radiogroup" aria-label="Game Engine">
-                      <button
-                        type="button"
-                        className="degrees-template-subseg-btn degrees-template-subseg-btn--active"
-                        onClick={() => setSelectedTemplate('game_3d')}
-                        title="Interactive 3D Web game using React Three Fiber and Rapier physics"
-                      >
-                        <CubeIcon size={12} />
-                        <span className="degrees-template-subseg-name">3D Web (Instant)</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="degrees-template-subseg-btn degrees-template-subseg-btn--disabled"
-                        onClick={() => {
-                          setTemplateNotice('Godot 4 WebAssembly export coming soon');
-                          setTimeout(() => setTemplateNotice(null), 2500);
-                        }}
-                        title="Godot 4 WebAssembly export for indie 2D & 3D games"
-                      >
-                        <GamepadIcon size={12} />
-                        <span className="degrees-template-subseg-name">Godot Engine</span>
-                        <span className="degrees-template-subseg-tag">Soon</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="degrees-template-subseg-btn degrees-template-subseg-btn--disabled"
-                        onClick={() => {
-                          setTemplateNotice('Unreal Engine 5 cloud streaming coming soon');
-                          setTimeout(() => setTemplateNotice(null), 2500);
-                        }}
-                        title="Unreal Engine 5 project skeleton with C++ and Blueprints"
-                      >
-                        <LayersIcon size={12} />
-                        <span className="degrees-template-subseg-name">Unreal Engine</span>
-                        <span className="degrees-template-subseg-tag">Soon</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
                 {/* Selected GitHub Repo Target Ribbon */}
                 {selectedRepo && (
                   <div className="degrees-composer__target-ribbon">
@@ -1317,41 +1169,18 @@ export default function WelcomeView({
                       </svg>
                     </button>
 
-                    <button
-                      type="button"
-                      className={`degrees-mcp-btn ${mcpCount > 0 ? 'degrees-mcp-btn--active' : ''}`}
-                      onClick={() => setIsMcpModalOpen(true)}
-                      title="Connect Model Context Protocol (MCP) servers"
-                      aria-label="Connect MCP servers"
-                    >
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M12 22v-5"/>
-                        <path d="M9 8V2"/>
-                        <path d="M15 8V2"/>
-                        <path d="M18 8v5a6 6 0 0 1-12 0V8z"/>
-                      </svg>
-                      <span>MCP</span>
-                      {mcpCount > 0 && (
-                        <span className="degrees-mcp-badge">{mcpCount}</span>
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      className={`degrees-plugin-btn ${pluginsCount > 0 ? 'degrees-plugin-btn--active' : ''}`}
-                      onClick={() => setIsPluginsModalOpen(true)}
-                      title="Manage Extensions & Plugins"
-                      aria-label="Manage Extensions & Plugins"
-                    >
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/>
-                        <line x1="7" y1="7" x2="7.01" y2="7"/>
-                      </svg>
-                      <span>Plugins</span>
-                      {pluginsCount > 0 && (
-                        <span className="degrees-plugin-badge">{pluginsCount}</span>
-                      )}
-                    </button>
+                    <ComposerAdvancedMenu
+                      variant="welcome"
+                      modelObj={currentModelObj}
+                      models={models}
+                      selectedModel={selectedModel}
+                      selectedEffort={reasoningEffort}
+                      onSelectEffort={onSelectReasoningEffort}
+                      mcpCount={mcpCount}
+                      onOpenMcp={() => setIsMcpModalOpen(true)}
+                      pluginsCount={pluginsCount}
+                      onOpenPlugins={() => setIsPluginsModalOpen(true)}
+                    />
 
                     <div className="degrees-mode-segmented" role="radiogroup" aria-label="Mode">
                       <button
@@ -1406,7 +1235,8 @@ export default function WelcomeView({
             {/* Segmented Section: Recent Timelines vs GitHub Repositories */}
             <section className="degrees-timelines">
               <div className="degrees-timelines__header">
-                {/* Segmented Switcher */}
+                {/* Segmented Switcher + Add Local Folder Button */}
+                <div className="degrees-timelines__header-left">
                 <div className="degrees-welcome-nav-tabs">
                   <button
                     type="button"
@@ -1418,6 +1248,14 @@ export default function WelcomeView({
                     <span>Recent Timelines</span>
                     {projects.length > 0 && (
                       <span className="degrees-welcome-tab-badge">{projects.length}</span>
+                    )}
+                    {totalPendingCompanyApprovals > 0 && (
+                      <span
+                        className="degrees-company-status-pill degrees-company-status-pill--warning"
+                        title={`${totalPendingCompanyApprovals} action(s) waiting for approval`}
+                      >
+                        {totalPendingCompanyApprovals} waiting
+                      </span>
                     )}
                   </button>
 
@@ -1441,43 +1279,49 @@ export default function WelcomeView({
                       <span className="degrees-welcome-tab-badge">{githubRepos.length}</span>
                     )}
                   </button>
-                  <button
-                    type="button"
-                    className={`degrees-welcome-nav-tab ${
-                      activeWelcomeTab === 'companies' ? 'degrees-welcome-nav-tab--active' : ''
-                    }`}
-                    onClick={() => {
-                      setActiveWelcomeTab('companies');
-                      fetchCompanies(false);
-                    }}
-                  >
-                    <BuildingIcon size={13} />
-                    <span>Companies</span>
-                    {companies.length > 0 && (
-                      <span className="degrees-welcome-tab-badge">{companies.length}</span>
-                    )}
-                    {totalPendingCompanyApprovals > 0 && (
-                      <span
-                        className="degrees-company-status-pill degrees-company-status-pill--warning"
-                        title={`${totalPendingCompanyApprovals} action(s) waiting for approval`}
-                      >
-                        {totalPendingCompanyApprovals} waiting
-                      </span>
-                    )}
-                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="degrees-open-folder-btn"
+                  onClick={handleOpenFolder}
+                  title="Open an existing local project folder or cloned repository on your computer"
+                  aria-label="Open local folder"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <line x1="12" y1="5" x2="12" y2="19" />
+                    <line x1="5" y1="12" x2="19" y2="12" />
+                  </svg>
+                </button>
                 </div>
 
-                {/* Search Bar on Right */}
+                {/* GitHub Connection Status + Search Bar on Right */}
                 <div className="degrees-timelines__header-right">
-                  <button
-                    type="button"
-                    className="degrees-open-folder-btn"
-                    onClick={handleOpenFolder}
-                    title="Open an existing local project folder or cloned repository on your computer"
-                  >
-                    <FolderIcon size={13} />
-                    <span>Open Folder</span>
-                  </button>
+                  {githubStatus?.connected && githubStatus?.user ? (
+                    <button
+                      type="button"
+                      className="degrees-github-pill"
+                      onClick={() => setIsGitHubConnectModalOpen(true)}
+                      title={`GitHub connected as @${githubStatus.user.login} — Click to manage`}
+                    >
+                      <img
+                        src={githubStatus.user.avatar_url}
+                        alt={githubStatus.user.login}
+                        className="degrees-github-avatar"
+                      />
+                      <span className="degrees-github-login">@{githubStatus.user.login}</span>
+                      <span className="degrees-github-dot" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="degrees-github-connect-btn"
+                      onClick={() => setIsGitHubConnectModalOpen(true)}
+                      title="Connect GitHub account"
+                    >
+                      <GitHubIcon size={13} />
+                      <span>Connect GitHub</span>
+                    </button>
+                  )}
                   {activeWelcomeTab === 'timelines' ? (
                     <div className="degrees-timelines__search-box">
                       <svg
@@ -1513,7 +1357,7 @@ export default function WelcomeView({
                         </button>
                       )}
                     </div>
-                  ) : activeWelcomeTab === 'github' ? (
+                  ) : (
                     <div className="degrees-github-search-group">
                       {/* Visibility Filters */}
                       <div className="degrees-github-filters">
@@ -1567,41 +1411,6 @@ export default function WelcomeView({
                         )}
                       </div>
                     </div>
-                  ) : (
-                    <div className="degrees-timelines__search-box">
-                      <svg
-                        width="12"
-                        height="12"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        className="degrees-timelines__search-icon"
-                      >
-                        <circle cx="11" cy="11" r="8"></circle>
-                        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-                      </svg>
-                      <input
-                        type="text"
-                        className="degrees-timelines__search-input"
-                        placeholder="Search companies..."
-                        value={companySearch}
-                        onChange={(e) => setCompanySearch(e.target.value)}
-                        spellCheck={false}
-                      />
-                      {companySearch && (
-                        <button
-                          type="button"
-                          className="degrees-timelines__search-clear"
-                          onClick={() => setCompanySearch('')}
-                          title="Clear search"
-                        >
-                          ✕
-                        </button>
-                      )}
-                    </div>
                   )}
                 </div>
               </div>
@@ -1640,8 +1449,7 @@ export default function WelcomeView({
                     )}
                   </div>
                 )
-              ) : activeWelcomeTab === 'github' ? (
-                /* TAB 2: GitHub Repositories View */
+              ) : (
                 /* TAB 2: GitHub Repositories View */
                 !githubStatus?.connected ? (
                   <div className="degrees-github-connect-cta">
@@ -1719,41 +1527,6 @@ export default function WelcomeView({
                     )}
                   </div>
                 )
-              ) : (
-                /* TAB 3: Companies View (Same List Style as Recent Timelines) */
-                isLoadingCompanies ? (
-                  <div className="degrees-timelines__loading">
-                    <div className="degrees-spinner" />
-                    <span>Loading companies...</span>
-                  </div>
-                ) : filteredCompanies.length > 0 ? (
-                  <div className="degrees-timelines__interactive-wrap">
-                    <InteractiveListPreview
-                      items={companyItems}
-                      colWidths={['32%', '24%', '36%', '8%']}
-                      deleteTitle="Delete company"
-                      onItemClick={(item) => onOpenCompany?.(item.data || item)}
-                      onDeleteProject={handleDeleteCompany}
-                    />
-                  </div>
-                ) : (
-                  <div className="degrees-timelines__empty">
-                    {companySearch.trim() ? (
-                      <div className="degrees-timelines__empty-search">
-                        <span>No companies matching &ldquo;{companySearch}&rdquo;</span>
-                        <button
-                          type="button"
-                          className="degrees-timelines__clear-btn"
-                          onClick={() => setCompanySearch('')}
-                        >
-                          Clear search
-                        </button>
-                      </div>
-                    ) : (
-                      <p>No companies created yet. Open any workspace preview and launch your company from the dock.</p>
-                    )}
-                  </div>
-                )
               )}
             </section>
             {/* Studio Footer with App Version */}
@@ -1769,27 +1542,7 @@ export default function WelcomeView({
       ) : (
           /* Naming Step */
           <div className="degrees-naming-screen">
-            <div className="degrees-naming-bg" aria-hidden="true">
-              <SilkAurora
-                title="Maison Lumiere"
-                subtitle="Private Preview"
-                description="Quiet motion, warm sheen, and a velvet base for refined product launches."
-                baseColor="#060505"
-                midColor="#19130f"
-                sheenColor="#ffe2a9"
-                accentColor="#c58d5d"
-                intensity={0.9}
-                speed={0.75}
-              />
-            </div>
             <div className="degrees-naming-card">
-            <div className="degrees-logo-container degrees-logo-container--naming">
-              <img
-                src="./80dark.png"
-                alt="80degrees"
-                className="degrees-logo-img degrees-logo-img--small"
-              />
-            </div>
               <h1 className="degrees-welcome__title">
                 Name your <span className="degrees-welcome__title-serif">workspace</span>
               </h1>
@@ -1861,6 +1614,9 @@ export default function WelcomeView({
             </div>
           </div>
       )}
+
+      {/* Exact Real-Time 3D Three.js Wildflower & Grass Meadow Stage */}
+      <MeadowStage3D theme={theme} />
 
       {/* Model Selector Modal */}
       <ModelSelector

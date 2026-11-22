@@ -1,5 +1,6 @@
-import { useCallback, useRef, useEffect } from 'react';
+import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import ChatPanel from './ChatPanel';
+import CompanyChatPanel from './company/CompanyChatPanel';
 import PreviewPanel from './PreviewPanel';
 import './WorkspaceView.css';
 
@@ -29,6 +30,8 @@ export default function WorkspaceView({
   providers = [],
   selectedModel,
   onSelectModel,
+  reasoningEffort = null,
+  onSelectReasoningEffort = null,
   openModelSelectorRequest = null,
   onRefreshModels,
   contextTelemetry,
@@ -64,8 +67,35 @@ export default function WorkspaceView({
   onSwitchSession = null,
   onDeleteSession = null,
   onRenameSession = null,
-  onOpenCompany = null,
+  availableCommands = [],
+  activeDepartment = 'engineering',
+  onSelectDepartment = null,
+  dashboardUpdateSignal = null,
+  runningDepartments = {},
+  cosNotificationSignal = null,
+  onOpenModelSelector = null,
+  onSendTaskToEngineering = null,
 }) {
+  const [localChatBusy, setLocalChatBusy] = useState({});
+  const handleCompanyChatStatus = useCallback(({ department, busy, hitlCount }) => {
+    setLocalChatBusy((prev) => {
+      const prevEntry = prev[department];
+      if (prevEntry?.busy === busy && prevEntry?.hitlCount === hitlCount) return prev;
+      return { ...prev, [department]: { busy, hitlCount } };
+    });
+  }, []);
+
+  const mergedRunningDepts = useMemo(() => {
+    const next = { ...runningDepartments };
+    for (const [dept, st] of Object.entries(localChatBusy)) {
+      if (st?.busy) next[dept] = true;
+    }
+    return next;
+  }, [runningDepartments, localChatBusy]);
+
+  const isEngRunning = Boolean(
+    isAgentRunning ?? (agentStatus === 'generating' || agentStatus === 'retrying')
+  );
   const isDragging = useRef(false);
   const leftPanelRef = useRef(null);
   const rightPanelRef = useRef(null);
@@ -123,13 +153,29 @@ export default function WorkspaceView({
   return (
     <div className="workspace-container">
       <div className="workspace">
-        <div className="workspace__left" ref={leftPanelRef} style={{ width: '40%' }}>
+        <div
+          className="workspace__left"
+          ref={leftPanelRef}
+          style={{
+            width: isSessionsDrawerOpen && activeDepartment === 'engineering' ? '46%' : '40%',
+            minWidth: isSessionsDrawerOpen && activeDepartment === 'engineering' ? 540 : 360,
+          }}
+        >
+          <div
+            style={{
+              display: activeDepartment === 'engineering' ? 'flex' : 'none',
+              flexDirection: 'column',
+              width: '100%',
+              height: '100%',
+              minHeight: 0,
+            }}
+          >
           <ChatPanel
             messages={messages}
             onSendMessage={onSendMessage}
             onToolResponse={onToolResponse}
             isConnected={isConnected}
-            isAgentRunning={isAgentRunning ?? (agentStatus === 'generating' || agentStatus === 'retrying')}
+            isAgentRunning={isEngRunning}
             agentStatus={agentStatus}
             onClearStatus={onClearStatus}
             onClearContext={onClearContext}
@@ -142,6 +188,8 @@ export default function WorkspaceView({
             selectedModel={selectedModel}
             hardwareInfo={hardwareInfo}
             onSelectModel={onSelectModel}
+            reasoningEffort={reasoningEffort}
+            onSelectReasoningEffort={onSelectReasoningEffort}
             openModelSelectorRequest={openModelSelectorRequest}
             onRefreshModels={onRefreshModels}
             contextTelemetry={contextTelemetry}
@@ -178,7 +226,38 @@ export default function WorkspaceView({
             onSwitchSession={onSwitchSession}
             onDeleteSession={onDeleteSession}
             onRenameSession={onRenameSession}
+            availableCommands={availableCommands}
           />
+          </div>
+          <div
+            style={{
+              display: activeDepartment !== 'engineering' ? 'flex' : 'none',
+              flexDirection: 'column',
+              width: '100%',
+              height: '100%',
+              minHeight: 0,
+            }}
+          >
+            <CompanyChatPanel
+              projectName={projectName || _projectName}
+              activeDepartment={activeDepartment}
+              onSelectDepartment={onSelectDepartment}
+              selectedModel={selectedModel}
+              models={models}
+              reasoningEffort={reasoningEffort}
+              onSelectReasoningEffort={onSelectReasoningEffort}
+              onOpenModelSelector={onOpenModelSelector}
+              isEngineeringRunning={isEngRunning}
+              runningDepartments={mergedRunningDepts}
+              cosNotificationSignal={cosNotificationSignal}
+              onStatusChange={handleCompanyChatStatus}
+              mcpState={mcpState}
+              onReloadMcp={onReloadMcp}
+              pluginsState={pluginsState}
+              onReloadPlugins={onReloadPlugins}
+              contextTelemetry={contextTelemetry}
+            />
+          </div>
         </div>
 
         <div className="workspace__splitter" onMouseDown={handleMouseDown} />
@@ -190,11 +269,20 @@ export default function WorkspaceView({
             onStopPreview={onStopPreview}
             lastChangeTimestamp={lastChangeTimestamp}
             template={template}
-            onOpenCompany={onOpenCompany}
+            isAgentRunning={isEngRunning}
+            runningDepartments={mergedRunningDepts}
+            activeDepartment={activeDepartment}
+            onSelectDepartment={onSelectDepartment}
+            dashboardUpdateSignal={dashboardUpdateSignal}
+            selectedModel={selectedModel}
+            reasoningEffort={reasoningEffort}
+            onSelectReasoningEffort={onSelectReasoningEffort}
+            models={models}
+            onOpenModelSelector={onOpenModelSelector}
+            onSendTaskToEngineering={onSendTaskToEngineering}
           />
         </div>
       </div>
-
     </div>
   );
 }

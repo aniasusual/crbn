@@ -1,0 +1,273 @@
+/* ==========================================================================
+   DepartmentDock — Vertical macOS Sonoma Department Rail
+   Dedicated to the Unified Preview & Department Dashboard Stage
+   ========================================================================== */
+
+.dept-dock-rail {
+  position: relative;
+  width: 68px;
+  flex: 0 0 68px;
+  height: 100%;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 0;
+  background: transparent;
+  border-right: none;
+  overflow: visible;
+  pointer-events: auto;
+}
+
+.dept-dock {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 8px;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.045);
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  border: none;
+  box-shadow: none;
+  user-select: none;
+}
+
+.dept-dock__divider {
+  width: 24px;
+  height: 1px;
+  margin: 2px 0;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.03) 0%,
+    rgba(255, 255, 255, 0.18) 50%,
+    rgba(255, 255, 255, 0.03) 100%
+  );
+  flex-shrink: 0;
+}
+
+.dept-dock-item {
+  position: relative;
+  border: none;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.dept-dock-item:focus-visible .dept-squircle {
+  box-shadow: none;
+}
+
+/* ==========================================================================
+   Apple OS Squircle App Tile
+   ========================================================================== */
+
+.dept-squircle {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 23%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  box-shadow: none;
+  transition: filter 140ms ease;
+}
+
+.dept-dock-item:hover .dept-squircle {
+  filter: brightness(1.08) saturate(1.05);
+  box-shadow: none;
+}
+
+.dept-dock-item--active .dept-squircle {
+  box-shadow: none;
+}
+
+/* Top Apple Gloss Specular Overlay */
+.dept-squircle::before {
+  display: none;
+}
+
+.dept-squircle__glyph {
+  position: relative;
+  z-index: 2;
+  width: 56%;
+  height: 56%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  filter: none;
+}
+
+.dept-squircle__glyph svg {
+  width: 100%;
+  height: 100%;
+}
+
+/* Native macOS Sonoma Palettes per Department */
+.dept-squircle--hq {
+  background: linear-gradient(165deg, #3b82f6 0%, #1d4ed8 52%, #1e1b4b 100%);
+}
+
+.dept-squircle--engineering {
+  background: linear-gradient(165deg, #38bdf8 0%, #0284c7 48%, #0f172a 100%);
+}
+
+.dept-squircle--product {
+  background: linear-gradient(165deg, #c084fc 0%, #9333ea 52%, #4c1d95 100%);
+}
+
+.dept-squircle--growth {
+  background: linear-gradient(165deg, #34d399 0%, #059669 54%, #064e3b 100%);
+}
+
+.dept-squircle--sales {
+  background: linear-gradient(165deg, #fbbf24 0%, #ea580c 56%, #7c2d12 100%);
+}
+
+.dept-squircle--support {
+  background: linear-gradient(165deg, #818cf8 0%, #4f46e5 54%, #312e81 100%);
+}
+
+.dept-squircle--finance {
+  background: linear-gradient(165deg, #94a3b8 0%, #475569 52%, #0f172a 100%);
+}
+
+/* ==========================================================================
+   macOS Left-Edge Active Indicator, Running Pulse & Notification Badge
+   ========================================================================== */
+
+.dept-dock-item__active-dot {
+  position: absolute;
+  left: -5px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: none;
+  pointer-events: none;
+}
+
+.dept-dock-item__running-ring {
+  position: absolute;
+  bottom: -2px;
+  right: -2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #22c55e;
+  border: none;
+  box-shadow: none;
+  z-index: 12;
+  pointer-events: none;
+  animation: deptDockPulse 1.6s ease-in-out infinite;
+}
+
+.dept-dock-item__unread-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #38bdf8;
+  border: none;
+  z-index: 12;
+  pointer-events: none;
+}
+
+.dept-dock-item__badge {
+  position: absolute;
+  top: -4px;
+  right: -5px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #0b0b0e;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  box-shadow: none;
+  z-index: 15;
+  pointer-events: none;
+}
+
+@keyframes deptDockPulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.18);
+    opacity: 0.78;
+  }
+}
+
+/* ==========================================================================
+   Right-Floating macOS Dock Tooltip
+   ========================================================================== */
+
+.dept-dock-tooltip-wrap {
+  position: absolute;
+  left: calc(100% + 13px);
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 120;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+}
+
+.dept-dock-tooltip {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 11px;
+  border-radius: 9px;
+  background: rgba(18, 18, 20, 0.94);
+  border: none;
+  box-shadow: none;
+  white-space: nowrap;
+}
+
+.dept-dock-tooltip__title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #ffffff;
+  letter-spacing: -0.01em;
+}
+
+.dept-dock-tooltip__sub {
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.56);
+}
+
+.dept-dock-tooltip__arrow {
+  position: absolute;
+  left: -4px;
+  top: 50%;
+  transform: translateY(-50%) rotate(45deg);
+  width: 7px;
+  height: 7px;
+  background: rgba(18, 18, 20, 0.94);
+  border: none;
+}

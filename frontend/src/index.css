@@ -1,42 +1,282 @@
-/* ============================================
-   80degrees — Global Design Tokens
-   Notion-style minimalism with Loki palette
-   ============================================ */
+/* ============================================================================
+   80degrees — Global Typography & Three-Atmosphere Design System
+   Light (Day Meadow) · Evening (Golden Dusk) · Dark (Night Meadow)
+   ============================================================================ */
 
+@font-face {
+  font-family: 'Fraunces';
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/6865e74822869db5-s.1t_e7nl3ovll-.woff2') format('woff2');
+  unicode-range: U+102-103, U+110-111, U+128-129, U+168-169, U+1A0-1A1, U+1AF-1B0, U+300-301, U+303-304, U+308-309, U+323, U+329, U+1EA0-1EF9, U+20AB;
+}
+@font-face {
+  font-family: 'Fraunces';
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/0494568ab28b6008-s.421v1u00lnp2a.woff2') format('woff2');
+  unicode-range: U+100-2BA, U+2BD-2C5, U+2C7-2CC, U+2CE-2D7, U+2DD-2FF, U+304, U+308, U+329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Fraunces';
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/66b33cc02d8f8b9d-s.p.3slq8sz4zhb1g.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Fraunces';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/a5a3076f5a3c2968-s.09mqwf_zjnrdf.woff2') format('woff2');
+  unicode-range: U+102-103, U+110-111, U+128-129, U+168-169, U+1A0-1A1, U+1AF-1B0, U+300-301, U+303-304, U+308-309, U+323, U+329, U+1EA0-1EF9, U+20AB;
+}
+@font-face {
+  font-family: 'Fraunces';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/23f1a98b08006014-s.0s5mkn35-hrc5.woff2') format('woff2');
+  unicode-range: U+100-2BA, U+2BD-2C5, U+2C7-2CC, U+2CE-2D7, U+2DD-2FF, U+304, U+308, U+329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Fraunces';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/54fc36028e2bb174-s.p.20jfceqj9zyw9.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'GeistSans';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/Geist_Variable-s.p.0mrjj4bg00-he.woff2') format('woff2');
+}
+
+/* ----------------------------------------------------------------------------
+   1. Light Mode (Default — Sunlit Morning Meadow)
+   Exact palette from https://www.theboringblog.ai/
+   ---------------------------------------------------------------------------- */
+:root,
+:root[data-theme='light'] {
+  --paper: #faf8f2;
+  --ink: #22251e;
+  --ink-2: #4c5243;
+  --ink-3: #6a7060;
+  --ink-soft: #8b9080;
+  --red: #b8431f;
+  --red-hover: #9f3616;
+  --red-subtle: rgba(184, 67, 31, 0.11);
+
+  --app-bg: #faf8f2;
+  --app-surface: rgba(34, 37, 30, 0.048);
+  --app-surface-card: rgba(34, 37, 30, 0.065);
+  --app-surface-elevated: rgba(34, 37, 30, 0.09);
+  --app-surface-hover: rgba(34, 37, 30, 0.105);
+  --app-surface-active: rgba(34, 37, 30, 0.145);
+  --app-popover-bg: rgba(250, 248, 242, 0.96);
+  --app-modal-backdrop: rgba(34, 37, 30, 0.32);
+  --app-composer-bg: rgba(255, 254, 250, 0.72);
+  --app-composer-focus: rgba(255, 255, 255, 0.88);
+  --app-tab-inactive: transparent;
+  --app-tab-active: #e8e4da;
+  --user-bubble-bg: #b8431f;
+  --user-bubble-hover: #a13818;
+  --user-bubble-fg: #faf8f2;
+
+  --app-border: transparent;
+  --app-border-subtle: transparent;
+  --app-border-hover: transparent;
+  --app-border-focus: transparent;
+
+  --app-text: #22251e;
+  --app-text-secondary: #4c5243;
+  --app-text-muted: #6a7060;
+  --app-text-faint: #8b9080;
+
+  --app-cta-bg: #22251e;
+  --app-cta-hover: #151712;
+  --app-cta-fg: #faf8f2;
+
+  --app-accent: #22251e;
+  --app-accent-hover: #33382d;
+  --app-accent-subtle: rgba(34, 37, 30, 0.08);
+  --app-scrollbar: rgba(34, 37, 30, 0.14);
+  --app-scrollbar-hover: rgba(34, 37, 30, 0.25);
+
+  /* Semantic Status Colors (Tuned for Warm Ivory Contrast) */
+  --status-green-fg: #15803d;
+  --status-green-bg: rgba(21, 128, 61, 0.12);
+  --status-amber-fg: #b45309;
+  --status-amber-bg: rgba(180, 83, 9, 0.12);
+  --status-red-fg: #b91c1c;
+  --status-red-bg: rgba(185, 28, 28, 0.12);
+  --status-blue-fg: #1d4ed8;
+  --status-blue-bg: rgba(29, 78, 216, 0.11);
+
+  --night: 0;
+  --gold: 0;
+  color-scheme: light;
+}
+
+/* ----------------------------------------------------------------------------
+   2. Evening Mode (Golden-Hour Dusk Meadow)
+   Exact --paper-dusk / --ink-dusk / --red-dusk from https://www.theboringblog.ai/
+   ---------------------------------------------------------------------------- */
+:root[data-theme='evening'] {
+  --paper: #f6e3c4;
+  --ink: #3b2b1c;
+  --ink-2: #5c4632;
+  --ink-3: #83694c;
+  --ink-soft: #998060;
+  --red: #d4551d;
+  --red-hover: #b84513;
+  --red-subtle: rgba(212, 85, 29, 0.13);
+
+  --app-bg: #f6e3c4;
+  --app-surface: rgba(59, 43, 28, 0.062);
+  --app-surface-card: rgba(59, 43, 28, 0.082);
+  --app-surface-elevated: rgba(59, 43, 28, 0.115);
+  --app-surface-hover: rgba(59, 43, 28, 0.13);
+  --app-surface-active: rgba(59, 43, 28, 0.175);
+  --app-popover-bg: rgba(247, 230, 202, 0.96);
+  --app-modal-backdrop: rgba(45, 31, 18, 0.36);
+  --app-composer-bg: rgba(252, 240, 220, 0.66);
+  --app-composer-focus: rgba(254, 245, 230, 0.84);
+  --app-tab-inactive: transparent;
+  --app-tab-active: #e5cca4;
+  --user-bubble-bg: #d4551d;
+  --user-bubble-hover: #b84513;
+  --user-bubble-fg: #faf8f2;
+
+  --app-text: #3b2b1c;
+  --app-text-secondary: #5c4632;
+  --app-text-muted: #83694c;
+  --app-text-faint: #998060;
+
+  --app-cta-bg: #3b2b1c;
+  --app-cta-hover: #291d12;
+  --app-cta-fg: #f6e3c4;
+
+  --app-accent: #3b2b1c;
+  --app-accent-hover: #4e3a27;
+  --app-accent-subtle: rgba(59, 43, 28, 0.09);
+  --app-scrollbar: rgba(59, 43, 28, 0.16);
+  --app-scrollbar-hover: rgba(59, 43, 28, 0.28);
+
+  --status-green-fg: #166534;
+  --status-green-bg: rgba(22, 101, 52, 0.13);
+  --status-amber-fg: #9a3412;
+  --status-amber-bg: rgba(154, 52, 18, 0.14);
+  --status-red-fg: #991b1b;
+  --status-red-bg: rgba(153, 27, 27, 0.13);
+  --status-blue-fg: #1e40af;
+  --status-blue-bg: rgba(30, 64, 175, 0.12);
+
+  --night: 0.34;
+  --gold: 1;
+  color-scheme: light;
+}
+
+/* ----------------------------------------------------------------------------
+   3. Dark Mode (Moonlit Night Meadow)
+   Exact --paper-night / --ink-night / --red-night from https://www.theboringblog.ai/
+   ---------------------------------------------------------------------------- */
+:root[data-theme='dark'] {
+  --paper: #14181c;
+  --ink: #eceae2;
+  --ink-2: #b9bcb2;
+  --ink-3: #8b9188;
+  --ink-soft: #6b7168;
+  --red: #ef7a52;
+  --red-hover: #f48d6a;
+  --red-subtle: rgba(239, 122, 82, 0.15);
+
+  --app-bg: #14181c;
+  --app-surface: rgba(236, 234, 226, 0.055);
+  --app-surface-card: rgba(236, 234, 226, 0.072);
+  --app-surface-elevated: rgba(236, 234, 226, 0.105);
+  --app-surface-hover: rgba(236, 234, 226, 0.115);
+  --app-surface-active: rgba(236, 234, 226, 0.16);
+  --app-popover-bg: rgba(24, 29, 34, 0.96);
+  --app-modal-backdrop: rgba(8, 10, 12, 0.64);
+  --app-composer-bg: rgba(18, 22, 27, 0.78);
+  --app-composer-focus: rgba(20, 25, 31, 0.88);
+  --app-tab-inactive: transparent;
+  --app-tab-active: #262c33;
+  --user-bubble-bg: #c94e24;
+  --user-bubble-hover: #d85a2e;
+  --user-bubble-fg: #faf8f2;
+
+  --app-text: #eceae2;
+  --app-text-secondary: #b9bcb2;
+  --app-text-muted: #8b9188;
+  --app-text-faint: #6b7168;
+
+  --app-cta-bg: #eceae2;
+  --app-cta-hover: #ffffff;
+  --app-cta-fg: #14181c;
+
+  --app-accent: #eceae2;
+  --app-accent-hover: #ffffff;
+  --app-accent-subtle: rgba(236, 234, 226, 0.09);
+  --app-scrollbar: rgba(236, 234, 226, 0.12);
+  --app-scrollbar-hover: rgba(236, 234, 226, 0.22);
+
+  --status-green-fg: #86efac;
+  --status-green-bg: rgba(34, 197, 94, 0.16);
+  --status-amber-fg: #fcd34d;
+  --status-amber-bg: rgba(245, 158, 11, 0.16);
+  --status-red-fg: #fca5a5;
+  --status-red-bg: rgba(239, 68, 68, 0.16);
+  --status-blue-fg: #93c5fd;
+  --status-blue-bg: rgba(59, 130, 246, 0.16);
+
+  --night: 1;
+  --gold: 0;
+  color-scheme: dark;
+}
+
+/* Shared Typography, Radii & Compatibility Aliases */
 :root {
-  /* 80degrees Design Tokens — Restrained, Museum-Grade Monochrome */
-  --app-bg: #000000;
-  --app-surface: #141416;
-  --app-surface-card: #1c1c20;
-  --app-surface-elevated: #24242a;
-  --app-surface-hover: #1e1e24;
-  --app-border: rgba(255, 255, 255, 0.07);
-  --app-border-subtle: rgba(255, 255, 255, 0.05);
-  --app-border-hover: rgba(255, 255, 255, 0.16);
-  --app-border-focus: rgba(255, 255, 255, 0.28);
-
-  --app-text: #ffffff;
-  --app-text-secondary: rgba(255, 255, 255, 0.65);
-  --app-text-muted: rgba(255, 255, 255, 0.42);
-  --app-text-faint: rgba(255, 255, 255, 0.25);
-
-  --app-accent: #ffffff;
-  --app-accent-hover: #f0f0f4;
-  --app-accent-subtle: rgba(255, 255, 255, 0.08);
-
-  /* Compatibility layer */
   --lk-bg: var(--app-bg);
   --lk-bg-secondary: var(--app-surface);
   --lk-bg-elevated: var(--app-surface-card);
   --lk-bg-hover: var(--app-surface-hover);
-  --lk-bg-active: #2e2e38;
+  --lk-bg-active: var(--app-surface-active);
 
   --lk-accent: var(--app-accent);
   --lk-accent-hover: var(--app-accent-hover);
   --lk-accent-subtle: var(--app-accent-subtle);
 
-  --lk-border: var(--app-border);
-  --lk-border-strong: var(--app-border-hover);
+  /* omp-tool-view custom element compatibility tokens */
+  --fg: var(--ink);
+  --text: var(--ink);
+  --fg-muted: var(--ink-2);
+  --muted: var(--ink-2);
+  --fg-faint: var(--ink-3);
+  --dim: var(--ink-3);
+  --accent: var(--red);
+  --ok: var(--status-green-fg);
+  --success: var(--status-green-fg);
+  --err: var(--status-red-fg);
+  --error: var(--status-red-fg);
+  --warn: var(--status-amber-fg);
+  --warning: var(--status-amber-fg);
+  --border: transparent;
+  --bg-inset: var(--app-surface);
+  --info-bg: var(--app-surface);
+  --bg-raised: var(--app-surface-card);
+  --container-bg: var(--app-surface-card);
+
+  --lk-border: transparent;
+  --lk-border-strong: transparent;
 
   --lk-text: var(--app-text);
   --lk-text-secondary: var(--app-text-secondary);
@@ -44,26 +284,24 @@
 
   --lk-red: #ef4444;
   --lk-green-status: #22c55e;
-  /* Typography */
-  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-serif: 'Instrument Serif', Georgia, serif;
+
+  --font-sans: 'GeistSans', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-display: 'Fraunces', 'Instrument Serif', Georgia, serif;
+  --font-serif: 'Fraunces', 'Instrument Serif', Georgia, serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-  /* Radii — more curves */
+
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;
   --radius-xl: 24px;
 
-  /* Transitions */
   --transition-fast: 120ms ease;
   --transition-normal: 200ms ease;
 
   font-family: var(--font-sans);
-  color-scheme: dark;
 }
 
-/* ---- Reset & Rock Solid Full-Screen Layout ---- */
+/* ---- Reset & Full-Screen Layout ---- */
 *,
 *::before,
 *::after {
@@ -72,7 +310,9 @@
   box-sizing: border-box;
 }
 
-html, body, #root {
+html,
+body,
+#root {
   margin: 0;
   padding: 0;
   width: 100%;
@@ -80,12 +320,13 @@ html, body, #root {
 }
 
 body {
-  color: var(--lk-text);
+  color: var(--app-text);
   font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
-  background: #000000;
+  background: var(--app-bg);
   overflow: hidden;
+  transition: background-color 0.38s cubic-bezier(0.16, 1, 0.3, 1), color 0.3s ease;
 }
 
 .app-container {
@@ -94,7 +335,14 @@ body {
   width: 100vw;
   height: 100vh;
   overflow: hidden;
-  background: #000000;
+  background: var(--app-bg);
+  color: var(--app-text);
+  transition: background-color 0.38s cubic-bezier(0.16, 1, 0.3, 1), color 0.3s ease;
+}
+
+::selection {
+  background: var(--red-subtle);
+  color: var(--app-text);
 }
 
 /* ---- Animations ---- */
@@ -130,6 +378,7 @@ body {
 /* ---- Scrollbar ---- */
 ::-webkit-scrollbar {
   width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
@@ -137,10 +386,10 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--app-scrollbar);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.14);
+  background: var(--app-scrollbar-hover);
 }

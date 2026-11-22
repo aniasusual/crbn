@@ -39,12 +39,12 @@
   max-height: 84vh;
   display: flex;
   flex-direction: column;
-  background: rgba(16, 16, 20, 0.78);
+  background: rgba(16, 16, 18, 0.94);
   backdrop-filter: blur(36px) saturate(190%);
   -webkit-backdrop-filter: blur(36px) saturate(190%);
   border: none;
   border-radius: 20px;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.58);
+  box-shadow: none;
   color: #f4f4f5;
   overflow: hidden;
   transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
@@ -225,7 +225,7 @@
   height: 6px;
   border-radius: 50%;
   background: #4ade80;
-  box-shadow: 0 0 6px #4ade80;
+  box-shadow: none;
   flex-shrink: 0;
 }
 

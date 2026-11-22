@@ -8,7 +8,19 @@
   <title>80degrees</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,100..900;1,9..144,100..900&family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script id="crbn-theme">
+    (function () {
+      try {
+        var t = localStorage.getItem('80degrees_theme');
+        if (t !== 'light' && t !== 'evening' && t !== 'dark') t = 'light';
+        var r = document.documentElement;
+        r.setAttribute('data-theme', t);
+        if (t === 'dark') r.classList.add('dark');
+        else r.classList.remove('dark');
+      } catch (e) {}
+    })();
+  </script>
 </head>
 
 <body>

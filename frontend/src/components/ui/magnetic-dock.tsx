@@ -150,7 +150,7 @@ function DockItem({
       >
         <div
           aria-hidden="true"
-          className="magnetic-dock-icon w-[60%] h-[60%] flex items-center justify-center text-white"
+          className="magnetic-dock-icon w-[60%] h-[60%] flex items-center justify-center"
         >
           {item.icon}
         </div>

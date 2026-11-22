@@ -354,6 +354,25 @@ ipcMain.handle('restart-app', () => {
   app.relaunch();
   app.exit(0);
 });
+ipcMain.handle('open-external', async (_event, targetUrl) => {
+  if (typeof targetUrl === 'string' && (targetUrl.startsWith('http:') || targetUrl.startsWith('https:'))) {
+    await shell.openExternal(targetUrl);
+    return true;
+  }
+  return false;
+});
+ipcMain.handle('focus-window', () => {
+  const win = mainWindow || BrowserWindow.getAllWindows()[0];
+  if (win) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  }
+  if (process.platform === 'darwin') {
+    app.focus({ steal: true });
+  }
+  return true;
+});
 ipcMain.handle('get-agenta-session', async () => {
   try {
     const agentaUrl = process.env.AGENTA_WEB_URL || 'http://localhost';
@@ -492,9 +511,8 @@ function createWindow() {
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('http:') || url.startsWith('https:')) {
       shell.openExternal(url);
-      return { action: 'deny' };
     }
-    return { action: 'allow' };
+    return { action: 'deny' };
   });
 
   // Prevent main window from navigating away from the app

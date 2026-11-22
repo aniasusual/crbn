@@ -8,7 +8,7 @@
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  background: #000000;
+  background: transparent;
   border: none;
   height: 44px;
   min-height: 44px;
@@ -19,17 +19,7 @@
   position: relative;
   z-index: 20;
   box-sizing: border-box;
-  --chrome-tab-fill: rgba(255, 255, 255, 0.055);
-}
-
-.tab-bar__left {
-  display: flex;
-  align-items: flex-end;
-  gap: 4px;
-  height: 100%;
-  flex: 1;
-  min-width: 0;
-  overflow: visible;
+  --chrome-tab-fill: var(--app-tab-active);
 }
 
 .tab-bar__left {
@@ -39,9 +29,8 @@
   height: 100%;
   flex: 1;
   min-width: 0;
-  overflow: visible;
+  overflow: hidden;
 }
-
 
 /* Scrollable container for project tabs */
 .tab-bar__tabs-scroll {
@@ -71,13 +60,13 @@
   height: 36px;
   margin: 0;
   margin-bottom: -1px;
-  background: rgba(14, 14, 18, 0.28);
-  backdrop-filter: blur(24px) saturate(160%);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   border: none;
   border-radius: 10px 10px 0 0;
-  color: rgba(255, 255, 255, 0.55);
-  font-family: var(--font-sans, 'Plus Jakarta Sans', -apple-system, sans-serif);
+  color: var(--app-text-muted);
+  font-family: var(--font-sans);
   font-size: 12px;
   font-weight: 500;
   letter-spacing: -0.01em;
@@ -93,18 +82,18 @@
 }
 
 .tab-bar__tab:hover {
-  background: rgba(255, 255, 255, 0.04);
-  color: rgba(255, 255, 255, 0.9);
+  background: var(--app-surface);
+  color: var(--app-text);
 }
 
 .tab-bar__tab--active {
-  background: rgba(255, 255, 255, 0.055) !important;
-  backdrop-filter: blur(36px) saturate(190%) !important;
-  -webkit-backdrop-filter: blur(36px) saturate(190%) !important;
+  background: var(--app-tab-active) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   border: none !important;
   border-radius: 10px 10px 0 0 !important;
   box-shadow: none !important;
-  color: #ffffff !important;
+  color: var(--app-text) !important;
   font-weight: 600 !important;
   transform: none !important;
   animation: none !important;
@@ -112,8 +101,8 @@
 }
 
 .tab-bar__tab--active:hover {
-  background: rgba(255, 255, 255, 0.055) !important;
-  color: #ffffff !important;
+  background: var(--app-tab-active) !important;
+  color: var(--app-text) !important;
 }
 
 .tab-bar__tab-inner {
@@ -136,8 +125,8 @@
 }
 
 .tab-bar__tab--home:hover {
-  background: rgba(255, 255, 255, 0.04);
-  color: #ffffff;
+  background: var(--app-surface);
+  color: var(--app-text);
 }
 
 .tab-bar__tab-icon {
@@ -145,7 +134,7 @@
   height: 14px;
   min-width: 14px;
   min-height: 14px;
-  color: rgba(255, 255, 255, 0.45);
+  color: var(--app-text-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -163,9 +152,12 @@
   display: block !important;
 }
 
-.tab-bar__tab:hover .tab-bar__tab-icon,
+.tab-bar__tab:hover .tab-bar__tab-icon {
+  color: var(--app-text);
+}
+
 .tab-bar__tab--active .tab-bar__tab-icon {
-  color: #ffffff;
+  color: var(--red);
 }
 
 .tab-bar__tab-name {
@@ -194,19 +186,19 @@
 
 .tab-bar__status-dot--generating {
   background-color: #22c55e;
-  box-shadow: 0 0 8px rgba(34, 197, 94, 0.7);
+  box-shadow: none;
   animation: tab-pulse 1.4s infinite ease-in-out;
 }
 
 .tab-bar__status-dot--awaiting {
   background-color: #f59e0b;
-  box-shadow: 0 0 8px rgba(245, 158, 11, 0.7);
+  box-shadow: none;
   animation: tab-pulse 1.4s infinite ease-in-out;
 }
 
 .tab-bar__status-dot--offline {
   background-color: #ef4444;
-  box-shadow: 0 0 6px rgba(239, 68, 68, 0.6);
+  box-shadow: none;
 }
 @keyframes tab-pulse {
   0%, 100% {
@@ -245,7 +237,7 @@
   border-radius: 4px;
   background: transparent;
   border: none;
-  color: rgba(255, 255, 255, 0.45);
+  color: var(--app-text-muted);
   cursor: pointer;
   padding: 0;
   transition: all 0.12s ease;
@@ -264,8 +256,8 @@
 }
 
 .tab-bar__tab-refresh:hover {
-  background: rgba(255, 255, 255, 0.14) !important;
-  color: #ffffff !important;
+  background: var(--app-surface-hover) !important;
+  color: var(--app-text) !important;
   opacity: 1 !important;
   transform: scale(1.06);
 }
@@ -299,7 +291,7 @@
   border-radius: 4px;
   background: transparent;
   border: none;
-  color: rgba(255, 255, 255, 0.4);
+  color: var(--app-text-muted);
   cursor: pointer;
   padding: 0;
   transition: all 0.12s ease;
@@ -318,8 +310,8 @@
 }
 
 .tab-bar__tab-close:hover {
-  background: rgba(255, 255, 255, 0.14) !important;
-  color: #ffffff !important;
+  background: var(--app-surface-hover) !important;
+  color: var(--app-text) !important;
   opacity: 1 !important;
   transform: scale(1.06);
 }
@@ -336,10 +328,10 @@
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--app-surface);
   border: none;
   box-shadow: none;
-  color: rgba(255, 255, 255, 0.45);
+  color: var(--app-text-muted);
   cursor: pointer;
   padding: 0;
   transition: all 0.14s cubic-bezier(0.16, 1, 0.3, 1);
@@ -350,10 +342,10 @@
 }
 
 .tab-bar__new-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--app-surface-hover);
   border: none;
   box-shadow: none;
-  color: #ffffff;
+  color: var(--app-text);
   transform: translateY(-1px);
 }
 
@@ -372,18 +364,55 @@
   flex-shrink: 0;
 }
 
+/* Company / Studio Top-Right Mode Switcher */
+/* Global Single-Button 3-Atmosphere Cycle Toggle (Light → Evening → Dark) */
+.tab-bar__theme-toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 9999px;
+  background: var(--app-surface);
+  color: var(--red);
+  box-shadow: none;
+  cursor: pointer;
+  outline: none;
+  overflow: hidden;
+  transition: background-color 0.16s ease, color 0.16s ease, transform 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.tab-bar__theme-toggle:hover {
+  background: var(--app-surface-hover);
+  transform: translateY(-0.5px);
+}
+
+.tab-bar__theme-toggle:active {
+  transform: scale(0.92);
+}
+
+.tab-bar__theme-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+}
+
 .tab-bar__update-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 26px;
   padding: 0 11px;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--app-surface-card);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
-  color: rgba(255, 255, 255, 0.88);
+  border: none;
+  box-shadow: none;
+  color: var(--app-text);
   font-size: 0.6875rem;
   font-weight: 550;
   letter-spacing: -0.01em;
@@ -396,9 +425,8 @@
 }
 
 .tab-bar__update-btn:hover {
-  background: rgba(255, 255, 255, 0.12);
-  border-color: rgba(255, 255, 255, 0.24);
-  color: #ffffff;
+  background: var(--app-surface-hover);
+  color: var(--app-text);
   transform: translateY(-0.5px);
 }
 
@@ -413,7 +441,7 @@
   height: 5px;
   border-radius: 50%;
   background: #38bdf8;
-  box-shadow: 0 0 8px rgba(56, 189, 248, 0.9);
+  box-shadow: none;
   flex-shrink: 0;
   animation: updatePulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
@@ -431,8 +459,7 @@
 
 /* Updating State */
 .tab-bar__update-btn--updating {
-  background: rgba(56, 189, 248, 0.08) !important;
-  border-color: rgba(56, 189, 248, 0.3) !important;
+  background: rgba(56, 189, 248, 0.12) !important;
   color: #bae6fd !important;
 }
 
@@ -454,27 +481,129 @@
 /* Ready to Restart State */
 .tab-bar__update-btn--ready,
 .tab-bar__update-btn--success {
-  background: rgba(34, 197, 94, 0.12) !important;
-  border-color: rgba(34, 197, 94, 0.38) !important;
+  background: rgba(34, 197, 94, 0.14) !important;
   color: #86efac !important;
 }
 
 .tab-bar__update-btn--ready:hover,
 .tab-bar__update-btn--success:hover {
   background: rgba(34, 197, 94, 0.22) !important;
-  border-color: rgba(34, 197, 94, 0.55) !important;
   color: #ffffff !important;
 }
 
 /* Error State */
 .tab-bar__update-btn--error {
-  background: rgba(239, 68, 68, 0.12) !important;
-  border-color: rgba(239, 68, 68, 0.32) !important;
+  background: rgba(239, 68, 68, 0.14) !important;
   color: #fca5a5 !important;
 }
 
 .tab-bar__update-btn--error:hover {
-  background: rgba(239, 68, 68, 0.2) !important;
-  border-color: rgba(239, 68, 68, 0.48) !important;
+  background: rgba(239, 68, 68, 0.22) !important;
   color: #ffffff !important;
+}
+
+/* User Account Pill & Borderless Sign-Out Popover */
+.tab-bar__user-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.tab-bar__user-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  box-shadow: none;
+  border-radius: 9999px;
+  background: var(--app-surface);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 650;
+  cursor: pointer;
+  overflow: hidden;
+  transition: background 0.14s ease, transform 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.tab-bar__user-btn:hover {
+  background: var(--app-surface-hover);
+  transform: translateY(-0.5px);
+}
+
+.tab-bar__user-avatar {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 9999px;
+}
+
+.tab-bar__user-initial {
+  line-height: 1;
+}
+
+.tab-bar__user-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  min-width: 210px;
+  max-width: 260px;
+  padding: 8px;
+  border-radius: 14px;
+  border: none;
+  box-shadow: none;
+  background: var(--app-popover-bg);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tab-bar__user-info {
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tab-bar__user-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-bar__user-email {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-bar__signout-btn {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 9px;
+  background: var(--app-surface-card);
+  color: var(--status-red-fg);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.tab-bar__signout-btn:hover {
+  background: var(--status-red-bg);
 }

@@ -25,11 +25,71 @@ import { UpdateService } from "./update-service";
 import { telemetry } from "./telemetry-service";
 import { logCompany } from "./company/logger";
 import { companyService } from "./company/company-service";
+import {
+  getProjectAgentaVaultSlugs,
+  handleAgentaCompanyRoute,
+  invalidateAgentaVaultCache,
+  resolveAgentaCatalogAuth,
+} from "./company/agenta-company-routes";
 import { buildProjectContextBundle } from "./company/project-context";
+import {
+  buildCompleteAgentaModelCatalog,
+  fetchLiveAgentaHarnesses,
+} from "./company/agenta-model-catalog";
 import { createAuthGatewayRouter, type AuthGatewayRouter } from "../../pi-harness/packages/ai/src/auth-gateway/index";
+import {
+  prepareStudioParityGatewayRequest,
+  resolveDynamicRegistryModel,
+} from "../../gateway/src/tenant-manager";
+import {
+  ensureProjectCrbnGatewaySynced,
+  getLocalProxyBearerToken,
+  syncAllProvisionedCompanies,
+} from "./company/crbn-gateway-sync";
+import {
+  autocompleteEngineeringAtToken,
+  listEngineeringSlashCommands,
+} from "./engineering-commands";
+import {
+  AuthHttpError,
+  AuthService,
+  OAUTH_BIND_COOKIE_NAME,
+  buildCorsHeadersForRequest,
+  enforceOriginSafety,
+  parseCookies,
+  timingSafeStringEqual,
+  validateOAuthRedirectOrigin,
+  type AuthenticatedUser,
+  type VerifiedSession,
+} from "./auth-service";
+
+// Load workspace-root .env automatically even when started from `backend/` or Electron
+try {
+  const rootEnvPath = path.resolve(import.meta.dir, "../../.env");
+  if (fs.existsSync(rootEnvPath)) {
+    const lines = fs.readFileSync(rootEnvPath, "utf8").split(/\r?\n/);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#")) continue;
+      const eqIdx = line.indexOf("=");
+      if (eqIdx <= 0) continue;
+      const key = line.slice(0, eqIdx).trim();
+      let val = line.slice(eqIdx + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1);
+      }
+      if (key && val && (process.env[key] === undefined || process.env[key] === "")) {
+        process.env[key] = val;
+      }
+    }
+  }
+} catch {}
 const requestedPort = process.env.BACKEND_PORT || process.env.PORT;
 const PORT = requestedPort !== undefined ? Number(requestedPort) : 8000;
-const HOST = process.env.BACKEND_HOST || "0.0.0.0";
+const HOST = process.env.BACKEND_HOST || process.env.HOST || "127.0.0.1";
 applyAugmentedPath();
 
 // Automatically verify and provision prerequisites in the background on startup (e.g. factory-reset PCs)
@@ -68,15 +128,67 @@ const devServerManager = new DevServerManager();
 devServerManager.sweepOrphanedPorts().catch(() => {});
 const projectManager = new ProjectManager({ devServerManager });
 const modelsService = new ModelsService();
+companyService.bindModelsService(modelsService);
 const githubService = new GithubService(projectManager);
 const pluginsService = new PluginsService();
 const updateService = new UpdateService();
+const authService = new AuthService();
+const requestAuthSessions = new WeakMap<Request, VerifiedSession>();
+const authSessionSockets = new Map<string, Set<{ close: () => void }>>();
+
+function isAuthEnforced(): boolean {
+  return !(process.env.NODE_ENV === "test" && process.env.CRBN_AUTH_REQUIRED !== "1");
+}
+
 const CORS_HEADERS: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Agenta-Auth-State, X-Agenta-Uid, X-Agenta-Session-Handle, X-Agenta-Access-Token, *",
+  "Access-Control-Allow-Headers":
+    "Content-Type, Authorization, X-CSRF-Token, X-Requested-With, X-Agenta-Auth-State, X-Agenta-Uid, X-Agenta-Session-Handle, X-Agenta-Access-Token",
   "Access-Control-Allow-Private-Network": "true",
 };
+
+function applySecureResponseHeaders(req: Request, res: Response): Response {
+  const dynamicCors = buildCorsHeadersForRequest(req);
+  const headers = new Headers(res.headers);
+  headers.delete("Access-Control-Allow-Origin");
+  headers.delete("Access-Control-Allow-Credentials");
+  for (const [k, v] of Object.entries(dynamicCors)) {
+    headers.set(k, v);
+  }
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  });
+}
+
+function resolveClientIp(req: Request, srv: { requestIP?: (r: Request) => { address?: string } | null }): string {
+  if (process.env.CRBN_TRUST_PROXY === "1") {
+    const xff = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+    if (xff) return xff;
+  }
+  try {
+    return srv.requestIP?.(req)?.address || "127.0.0.1";
+  } catch {
+    return "127.0.0.1";
+  }
+}
+
+function verifyInternalLlmProxyAuth(req: Request, pathname: string): boolean {
+  if (pathname !== "/api/llm-proxy/v1" && !pathname.startsWith("/api/llm-proxy/v1/")) {
+    return false;
+  }
+  if (req.headers.get("origin")) {
+    return false;
+  }
+  const authHeader = req.headers.get("authorization") || "";
+  if (!authHeader.toLowerCase().startsWith("bearer ")) {
+    return false;
+  }
+  const providedToken = authHeader.slice(7).trim();
+  if (!providedToken) return false;
+  return timingSafeStringEqual(providedToken, getLocalProxyBearerToken());
+}
 
 let oauthLlmGatewayRouterPromise: Promise<AuthGatewayRouter> | null = null;
 function getOAuthLlmGatewayRouter(): Promise<AuthGatewayRouter> {
@@ -88,24 +200,8 @@ function getOAuthLlmGatewayRouter(): Promise<AuthGatewayRouter> {
       ]);
       return createAuthGatewayRouter({
         storage,
-        resolveModel: (modelId, options) => {
-          const available = registry.getAvailable();
-          const clean = (modelId || "").trim();
-          if (!clean) return undefined;
-          const exact = available.find(
-            (m) => `${m.provider}/${m.id}` === clean || m.id === clean
-          );
-          if (exact && (!options?.accepts || options.accepts(exact))) {
-            return exact;
-          }
-          const bareId = clean.includes("/") ? clean.split("/").slice(1).join("/") : clean;
-          const byBare = available.find(
-            (m) => m.id === bareId && (!options?.accepts || options.accepts(m))
-          );
-          if (byBare) return byBare;
-          return undefined;
-        },
-        listModels: () => registry.getAvailable(),
+        resolveModel: (modelId, options) => resolveDynamicRegistryModel(registry, modelId, options),
+        listModels: () => registry.getAvailable("all"),
       });
     })();
   }
@@ -119,13 +215,24 @@ function extractAgentaSessionHint(req: Request): {
   accessToken?: string;
 } | undefined {
   const authStateRaw = req.headers.get("x-agenta-auth-state")?.trim();
-  const uid = req.headers.get("x-agenta-uid")?.trim() || undefined;
+  let uid = req.headers.get("x-agenta-uid")?.trim() || undefined;
   const sessionHandle = req.headers.get("x-agenta-session-handle")?.trim() || undefined;
-  const accessToken = req.headers.get("x-agenta-access-token")?.trim() || undefined;
-  const authState =
+  let accessToken = req.headers.get("x-agenta-access-token")?.trim() || undefined;
+  let authState =
     authStateRaw === "authenticated" || authStateRaw === "logged-out"
       ? authStateRaw
       : undefined;
+
+  const verified = requestAuthSessions.get(req);
+  if (verified && !uid && verified.agentaUid) {
+    uid = verified.agentaUid;
+    authState = authState || "authenticated";
+  }
+  if (verified && !accessToken && verified.agentaAccessToken) {
+    accessToken = verified.agentaAccessToken;
+    authState = authState || "authenticated";
+  }
+
   if (!authState && !uid && !sessionHandle && !accessToken) {
     return undefined;
   }
@@ -139,12 +246,33 @@ interface WsData {
   messageQueue?: Promise<void>;
   send?: (msg: Record<string, unknown>) => void;
   isExplicitClose?: boolean;
+  authenticatedUser?: AuthenticatedUser;
+  authSessionId?: string;
 }
 
 const activeSockets = new Set<(msg: Record<string, unknown>) => void>();
 const activeBridges = new Map<string, SessionBridge>();
 const liveSessionBridges = new Set<SessionBridge>();
 
+companyService.bindUiBroadcaster((payload) => {
+  for (const send of activeSockets) {
+    send(payload);
+  }
+});
+companyService.bindEngineeringDispatcher(async ({ projectName, promptText }) => {
+  const bridge = activeBridges.get(projectName);
+  if (!bridge) {
+    return {
+      dispatched: false,
+      reason: `Project "${projectName}" does not have an active local Studio session open`,
+    };
+  }
+  const wasRunning = bridge.isRunning;
+  void bridge.prompt(promptText).catch((err) => {
+    console.error(`[Company->Engineering] Prompt execution error for ${projectName}:`, err);
+  });
+  return { dispatched: true, queued: wasRunning };
+});
 async function notifyBridgesOfProviderChange(providerId: string): Promise<void> {
   await Promise.allSettled([...liveSessionBridges].map((b) => b.refreshProviderIfActive(providerId)));
 }
@@ -155,6 +283,9 @@ modelsService.oauthManager.onSessionUpdate((session) => {
   const payload = { type: "oauth_update", session };
   for (const send of activeSockets) {
     send(payload);
+  }
+  if (session.status === "completed") {
+    void syncAllProvisionedCompanies({ projectManager, modelsService });
   }
 });
 
@@ -168,41 +299,377 @@ updateService.onStatusUpdate((status) => {
 const _server = Bun.serve<WsData>({
   port: PORT,
   hostname: HOST,
-
+  idleTimeout: 255,
   async fetch(req, srv): Promise<Response | undefined> {
     const url = new URL(req.url);
+    const forwardedProto =
+      process.env.CRBN_TRUST_PROXY === "1"
+        ? req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim()
+        : undefined;
+    const publicBackendUrl = process.env.CRBN_PUBLIC_BACKEND_URL?.trim().replace(/\/$/, "");
+    const isSecure =
+      url.protocol === "https:" ||
+      forwardedProto === "https" ||
+      Boolean(publicBackendUrl?.startsWith("https://"));
+    const backendOrigin = publicBackendUrl || `${forwardedProto || url.protocol.replace(":", "")}://${url.host}`;
 
-    // Handle CORS preflight
+    // Handle CORS preflight with strict Origin validation
     if (req.method === "OPTIONS") {
-      const requestHeaders = req.headers.get("access-control-request-headers");
-      return new Response(null, {
-        headers: {
-          ...CORS_HEADERS,
-          "Access-Control-Allow-Headers": requestHeaders || CORS_HEADERS["Access-Control-Allow-Headers"],
-        },
-      });
+      const cors = buildCorsHeadersForRequest(req);
+      return new Response(null, { status: 204, headers: cors });
     }
 
-    // Liveness & health check for desktop process handshake
-    if (url.pathname === "/healthz" || url.pathname === "/api/healthz") {
-      return Response.json(
-        {
-          status: "ok",
-          port: srv.port,
-          uptime: process.uptime(),
-          pid: process.pid,
-        },
-        { headers: CORS_HEADERS }
+    // WebSocket upgrade (must run before wrapping Response because upgrade returns `undefined`)
+    if (url.pathname === "/ws") {
+      let authenticatedUser: AuthenticatedUser | undefined;
+      let authSessionId: string | undefined;
+      if (isAuthEnforced()) {
+        try {
+          const wsSession = authService.authenticateWebSocketUpgrade(req, url);
+          authenticatedUser = wsSession.user;
+          authSessionId = wsSession.sessionId;
+        } catch (err) {
+          const status = err instanceof AuthHttpError ? err.status : 401;
+          const message = err instanceof Error ? err.message : "Unauthorized";
+          return applySecureResponseHeaders(
+            req,
+            Response.json({ error: message }, { status })
+          );
+        }
+      }
+      const upgraded = srv.upgrade(req, { data: { authenticatedUser, authSessionId } });
+      if (upgraded) return undefined;
+      return applySecureResponseHeaders(
+        req,
+        new Response("WebSocket upgrade failed", { status: 400 })
       );
     }
 
-    // WebSocket upgrade
-    if (url.pathname === "/ws") {
-      const upgraded = srv.upgrade(req, { data: {} });
-      if (upgraded) return undefined;
-      return new Response("WebSocket upgrade failed", { status: 400 });
-    }
+    const handleHttp = async (): Promise<Response> => {
+      // Liveness & health check for desktop process handshake (minimal non-sensitive payload)
+      if (url.pathname === "/healthz" || url.pathname === "/api/healthz") {
+        return Response.json({
+          status: "ok",
+          port: srv.port,
+        });
+      }
 
+      // ──────────────────────────────────────────────
+      // Authentication & OAuth 2.0 PKCE Endpoints (/api/auth/*)
+      // ──────────────────────────────────────────────
+      if (url.pathname === "/api/auth/config" && req.method === "GET") {
+        return Response.json({
+          authRequired: isAuthEnforced(),
+          providers: authService.getPublicAuthConfig(backendOrigin),
+        });
+      }
+
+      if (url.pathname === "/api/auth/session" && req.method === "GET") {
+        const { token } = authService.extractRawTokenFromRequest(req);
+        const verified = token ? authService.verifySessionToken(token) : null;
+        if (!verified) {
+          return Response.json({
+            authenticated: false,
+            authRequired: isAuthEnforced(),
+          });
+        }
+        return Response.json({
+          authenticated: true,
+          authRequired: isAuthEnforced(),
+          user: verified.user,
+          csrfToken: verified.csrfToken,
+          expiresAt: verified.expiresAt,
+        });
+      }
+
+      if (url.pathname === "/api/auth/signup" && req.method === "POST") {
+        enforceOriginSafety(req, false);
+        const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+        if (!body || typeof body !== "object") {
+          throw new AuthHttpError(400, "Invalid JSON request body.", "invalid_body");
+        }
+        const { token: priorToken } = authService.extractRawTokenFromRequest(req);
+        const created = await authService.signUpWithPassword({
+          email: body.email,
+          password: body.password,
+          name: body.name,
+          ip: resolveClientIp(req, srv),
+          userAgent: req.headers.get("user-agent") || undefined,
+          priorSessionToken: priorToken,
+        });
+        return Response.json(
+          {
+            status: "OK",
+            user: created.session.user,
+            sessionToken: created.rawToken,
+            csrfToken: created.csrfToken,
+            expiresAt: created.session.expiresAt,
+          },
+          {
+            headers: {
+              "Set-Cookie": authService.buildSessionCookieHeader(created.rawToken, isSecure),
+              "Cache-Control": "no-store",
+            },
+          }
+        );
+      }
+
+      if (url.pathname === "/api/auth/signin" && req.method === "POST") {
+        enforceOriginSafety(req, false);
+        const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+        if (!body || typeof body !== "object") {
+          throw new AuthHttpError(400, "Invalid JSON request body.", "invalid_body");
+        }
+        const { token: priorToken } = authService.extractRawTokenFromRequest(req);
+        const signedIn = await authService.signInWithPassword({
+          email: body.email,
+          password: body.password,
+          ip: resolveClientIp(req, srv),
+          userAgent: req.headers.get("user-agent") || undefined,
+          priorSessionToken: priorToken,
+        });
+        return Response.json(
+          {
+            status: "OK",
+            user: signedIn.session.user,
+            sessionToken: signedIn.rawToken,
+            csrfToken: signedIn.csrfToken,
+            expiresAt: signedIn.session.expiresAt,
+          },
+          {
+            headers: {
+              "Set-Cookie": authService.buildSessionCookieHeader(signedIn.rawToken, isSecure),
+              "Cache-Control": "no-store",
+            },
+          }
+        );
+      }
+
+      if (url.pathname === "/api/auth/signout" && req.method === "POST") {
+        enforceOriginSafety(req, false);
+        const { token, via } = authService.extractRawTokenFromRequest(req);
+        if (token && via === "cookie") {
+          const verified = authService.verifySessionToken(token);
+          const csrfHeader = req.headers.get("x-csrf-token") || "";
+          if (verified && !timingSafeStringEqual(csrfHeader, verified.csrfToken)) {
+            throw new AuthHttpError(403, "Invalid CSRF token.", "csrf_invalid");
+          }
+        }
+        const revokedSessionId = authService.revokeSessionToken(token);
+        if (revokedSessionId) {
+          const liveWsSet = authSessionSockets.get(revokedSessionId);
+          if (liveWsSet) {
+            for (const sock of liveWsSet) {
+              try {
+                sock.close();
+              } catch {}
+            }
+            authSessionSockets.delete(revokedSessionId);
+          }
+        }
+        return Response.json(
+          { status: "OK" },
+          {
+            headers: {
+              "Set-Cookie": authService.buildClearSessionCookieHeader(isSecure),
+              "Cache-Control": "no-store",
+            },
+          }
+        );
+      }
+
+      if (url.pathname === "/api/auth/ws-ticket" && req.method === "POST") {
+        const verified = authService.authenticateHttpRequest(req);
+        const ticket = authService.issueWebSocketTicket(verified.sessionId);
+        return Response.json(
+          { ticket },
+          { headers: { "Cache-Control": "no-store" } }
+        );
+      }
+
+      if (url.pathname === "/api/auth/oauth/exchange" && req.method === "POST") {
+        enforceOriginSafety(req, false);
+        const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+        const exchanged = authService.exchangeOAuthCode(body?.code, body?.clientNonce);
+        return Response.json(
+          {
+            status: "OK",
+            user: exchanged.session.user,
+            sessionToken: exchanged.rawToken,
+            csrfToken: exchanged.csrfToken,
+            expiresAt: exchanged.session.expiresAt,
+          },
+          {
+            headers: {
+              "Set-Cookie": authService.buildSessionCookieHeader(exchanged.rawToken, isSecure),
+              "Cache-Control": "no-store",
+            },
+          }
+        );
+      }
+
+      const desktopStartMatch = url.pathname.match(
+        /^\/api\/auth\/oauth\/(google|github)\/desktop-start$/
+      );
+      if (desktopStartMatch && req.method === "POST") {
+        enforceOriginSafety(req, false);
+        const provider = desktopStartMatch[1] as "google" | "github";
+        const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+        const started = await authService.startDesktopOAuthFlow({
+          provider,
+          backendOrigin,
+          clientNonce: typeof body?.clientNonce === "string" ? body.clientNonce : "",
+        });
+        return Response.json(started, { headers: { "Cache-Control": "no-store" } });
+      }
+
+      if (url.pathname === "/api/auth/oauth/desktop-poll" && req.method === "POST") {
+        enforceOriginSafety(req, false);
+        const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+        const polled = authService.pollDesktopOAuthResult(body?.pollToken, body?.clientNonce);
+        if (polled.status !== "OK") {
+          return Response.json(
+            { status: polled.status },
+            { headers: { "Cache-Control": "no-store" } }
+          );
+        }
+        return Response.json(
+          {
+            status: "OK",
+            user: polled.session.user,
+            sessionToken: polled.rawToken,
+            csrfToken: polled.csrfToken,
+            expiresAt: polled.session.expiresAt,
+          },
+          {
+            headers: {
+              "Set-Cookie": authService.buildSessionCookieHeader(polled.rawToken, isSecure),
+              "Cache-Control": "no-store",
+            },
+          }
+        );
+      }
+
+      const oauthStartMatch = url.pathname.match(/^\/api\/auth\/oauth\/(google|github)\/start$/);
+      if (oauthStartMatch && req.method === "GET") {
+        const provider = oauthStartMatch[1] as "google" | "github";
+        const redirectOrigin = validateOAuthRedirectOrigin(
+          url.searchParams.get("redirect_origin"),
+          url
+        );
+        const started = await authService.startOAuthFlow({
+          provider,
+          backendOrigin,
+          redirectOrigin,
+          clientNonce: url.searchParams.get("client_nonce"),
+        });
+        const bindCookie = authService.buildOAuthBindCookieHeader(
+          started.browserBindingCookieValue,
+          isSecure
+        );
+        if (url.searchParams.get("format") === "json") {
+          return Response.json(
+            { authorizeUrl: started.authorizeUrl },
+            {
+              headers: {
+                "Set-Cookie": bindCookie,
+                "Cache-Control": "no-store",
+              },
+            }
+          );
+        }
+        return new Response(null, {
+          status: 302,
+          headers: {
+            Location: started.authorizeUrl,
+            "Set-Cookie": bindCookie,
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+
+      const oauthCallbackMatch = url.pathname.match(
+        /^\/api\/auth\/oauth\/(google|github)\/callback$/
+      );
+      if (oauthCallbackMatch && req.method === "GET") {
+        const provider = oauthCallbackMatch[1] as "google" | "github";
+        const cookies = parseCookies(req.headers.get("cookie"));
+        const { token: priorToken } = authService.extractRawTokenFromRequest(req);
+        try {
+          const completed = await authService.completeOAuthCallback({
+            provider,
+            code: url.searchParams.get("code"),
+            state: url.searchParams.get("state"),
+            providerError: url.searchParams.get("error"),
+            browserBindingCookie: cookies[OAUTH_BIND_COOKIE_NAME],
+            backendOrigin,
+            ip: resolveClientIp(req, srv),
+            userAgent: req.headers.get("user-agent") || undefined,
+            priorSessionToken: priorToken,
+          });
+          if (completed.isDesktopFlow) {
+            const html = `<!doctype html><html><head><meta charset="utf-8"><title>80degrees — Signed In</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#faf8f2;color:#22251e;font-family:-apple-system,BlinkMacSystemFont,sans-serif}.card{max-width:380px;padding:32px;border-radius:20px;background:#eae6dc;text-align:center}h1{margin:0 0 8px;font-size:22px;font-weight:600}p{margin:0;font-size:14px;color:#4c5243;line-height:1.5}</style></head><body><div class="card"><h1>Signed in to 80degrees</h1><p>Authentication succeeded. You can close this browser tab and return to the 80degrees desktop app.</p></div></body></html>`;
+            return new Response(html, {
+              status: 200,
+              headers: {
+                "Content-Type": "text/html; charset=utf-8",
+                "Cache-Control": "no-store",
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+              },
+            });
+          }
+          const redirectTarget = new URL(completed.redirectOrigin);
+          redirectTarget.searchParams.set("auth_code", completed.oneTimeExchangeCode);
+          const resHeaders = new Headers();
+          resHeaders.set("Location", redirectTarget.toString());
+          resHeaders.set("Cache-Control", "no-store");
+          resHeaders.append(
+            "Set-Cookie",
+            authService.buildSessionCookieHeader(completed.rawSessionToken, isSecure)
+          );
+          resHeaders.append(
+            "Set-Cookie",
+            authService.buildClearOAuthBindCookieHeader(isSecure)
+          );
+          return new Response(null, { status: 302, headers: resHeaders });
+        } catch (err) {
+          if (!cookies[OAUTH_BIND_COOKIE_NAME]) {
+            const msg = err instanceof Error ? err.message : "OAuth sign-in failed.";
+            const safeMsg = msg.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] || c));
+            const errHtml = `<!doctype html><html><head><meta charset="utf-8"><title>80degrees — Sign-In Failed</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#faf8f2;color:#22251e;font-family:-apple-system,BlinkMacSystemFont,sans-serif}.card{max-width:400px;padding:32px;border-radius:20px;background:#eae6dc;text-align:center}h1{margin:0 0 8px;font-size:20px;color:#b91c1c}p{margin:0;font-size:14px;color:#4c5243;line-height:1.5}</style></head><body><div class="card"><h1>Sign-in could not be completed</h1><p>${safeMsg}</p></div></body></html>`;
+            return new Response(errHtml, {
+              status: 400,
+              headers: {
+                "Content-Type": "text/html; charset=utf-8",
+                "Cache-Control": "no-store",
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+              },
+            });
+          }
+          const fallbackOrigin = validateOAuthRedirectOrigin(null, url);
+          const redirectErrTarget = new URL(fallbackOrigin);
+          const errCode = err instanceof AuthHttpError ? err.code : "oauth_failed";
+          redirectErrTarget.searchParams.set("auth_error", errCode);
+          const resHeaders = new Headers();
+          resHeaders.set("Location", redirectErrTarget.toString());
+          resHeaders.set("Cache-Control", "no-store");
+          resHeaders.append(
+            "Set-Cookie",
+            authService.buildClearOAuthBindCookieHeader(isSecure)
+          );
+          return new Response(null, { status: 302, headers: resHeaders });
+        }
+      }
+
+      // ──────────────────────────────────────────────
+      // Mandatory Server-Side Authentication Gate
+      // ──────────────────────────────────────────────
+      const isAuthorizedInternalLlmProxy = verifyInternalLlmProxyAuth(req, url.pathname);
+
+      if (isAuthEnforced() && !isAuthorizedInternalLlmProxy) {
+        const verifiedSession = authService.authenticateHttpRequest(req);
+        requestAuthSessions.set(req, verifiedSession);
+      }
     // ──────────────────────────────────────────────
     // REST API Routes
     // ──────────────────────────────────────────────
@@ -217,11 +684,118 @@ const _server = Bun.serve<WsData>({
           providers: catalog.providers,
           models: catalog.models,
           active_model: catalog.active_model,
+          active_reasoning_effort: catalog.active_reasoning_effort ?? null,
           total_models: catalog.total_models,
           ollama_running: catalog.ollama_running,
         },
         { headers: CORS_HEADERS },
       );
+    }
+
+    // System: Authoritative Selected Model & Reasoning Effort (shared across Studio & Company)
+    if (url.pathname === "/api/system/selected-model" && req.method === "GET") {
+      const [selectedModel, effectiveModel] = await Promise.all([
+        modelsService.getSelectedModel(),
+        modelsService.resolveEffectiveModel(),
+      ]);
+      const [selectedEffort, effectiveEffort, isLocalOnly] = await Promise.all([
+        modelsService.getSelectedReasoningEffort(),
+        modelsService.resolveEffectiveReasoningEffort(effectiveModel),
+        modelsService.isLocalOnlyModel(effectiveModel),
+      ]);
+      return Response.json(
+        {
+          selected_model: selectedModel,
+          effective_model: effectiveModel,
+          selected_reasoning_effort: selectedEffort,
+          effective_reasoning_effort: effectiveEffort,
+          is_local_only: isLocalOnly,
+        },
+        { headers: CORS_HEADERS }
+      );
+    }
+
+    if (url.pathname === "/api/system/selected-model" && req.method === "POST") {
+      try {
+        const body = (await req.json().catch(() => ({}))) as {
+          model?: string | null;
+          reasoning_effort?: string | null;
+          projectName?: string;
+        };
+        const saved =
+          body.model !== undefined
+            ? await modelsService.setSelectedModel(body.model)
+            : await modelsService.getSelectedModel();
+        if (body.reasoning_effort !== undefined) {
+          await modelsService.setSelectedReasoningEffort(body.reasoning_effort);
+        }
+        const effective = await modelsService.resolveEffectiveModel(saved);
+        const effectiveEffort = await modelsService.resolveEffectiveReasoningEffort(
+          effective,
+          body.reasoning_effort ?? undefined
+        );
+        const isLocalOnly = await modelsService.isLocalOnlyModel(effective);
+        if (body.projectName && typeof body.projectName === "string" && body.projectName.trim()) {
+          const projName = body.projectName.trim();
+          await projectManager
+            .updateMeta(projName, {
+              ...(effective || saved ? { model: effective || saved || undefined } : {}),
+              ...(effectiveEffort ? { reasoning_effort: effectiveEffort } : {}),
+            })
+            .catch(() => {});
+          const activeBridge = activeBridges.get(projName);
+          if (activeBridge && effectiveEffort) {
+            await activeBridge.setReasoningEffort(effectiveEffort).catch(() => {});
+          }
+          const proj = await projectManager.getProject(projName).catch(() => null);
+          if (proj) {
+            void ensureProjectCrbnGatewaySynced({
+              projectPath: proj.path,
+              projectName: proj.name,
+              modelsService,
+              preferredModel: effective || saved,
+              preferredReasoningEffort: effectiveEffort,
+              force: true,
+            });
+          }
+        }
+        void syncAllProvisionedCompanies({ projectManager, modelsService });
+        return Response.json(
+          {
+            success: true,
+            selected_model: saved,
+            effective_model: effective,
+            effective_reasoning_effort: effectiveEffort,
+            is_local_only: isLocalOnly,
+          },
+          { headers: CORS_HEADERS }
+        );
+      } catch (err) {
+        return Response.json(
+          { detail: err instanceof Error ? err.message : String(err) },
+          { status: 400, headers: CORS_HEADERS }
+        );
+      }
+    }
+
+    // Company: Complete Agenta Model & Provider Catalog (harnesses, all providers, and all models)
+    if (url.pathname === "/api/company/agenta-model-catalog" && req.method === "GET") {
+      const hw = detectHardware();
+      const catalog = await modelsService.getModelCatalog(hw);
+      const projName = url.searchParams.get("project")?.trim() || "";
+      const proj = projName
+        ? await projectManager.getProject(projName).catch(() => null)
+        : null;
+      const [catalogAuth, vaultSlugs] = await Promise.all([
+        resolveAgentaCatalogAuth(proj?.path, proj?.name),
+        proj ? getProjectAgentaVaultSlugs(proj.path, modelsService) : Promise.resolve(undefined),
+      ]);
+      const liveHarnesses = await fetchLiveAgentaHarnesses(
+        catalogAuth.apiUrl,
+        catalogAuth.authHeader
+      );
+      const agentaCatalog = buildCompleteAgentaModelCatalog(catalog, vaultSlugs, liveHarnesses);
+      return Response.json(agentaCatalog, { headers: CORS_HEADERS });
     }
     // System: Git status check
     if (url.pathname === "/api/system/git-status" && req.method === "GET") {
@@ -306,6 +880,8 @@ const _server = Bun.serve<WsData>({
           );
         }
         await modelsService.saveApiKey(body.provider, body.api_key);
+        invalidateAgentaVaultCache();
+        void syncAllProvisionedCompanies({ projectManager, modelsService });
         return Response.json({ status: "ok", provider: body.provider }, { headers: CORS_HEADERS });
       } catch (err) {
         return Response.json(
@@ -320,6 +896,12 @@ const _server = Bun.serve<WsData>({
       const provider = decodeURIComponent(url.pathname.replace("/api/auth/api-key/", ""));
       try {
         await modelsService.removeApiKey(provider);
+        invalidateAgentaVaultCache();
+        void syncAllProvisionedCompanies({
+          projectManager,
+          modelsService,
+          replaceProviders: [provider],
+        });
         return Response.json({ status: "deleted", provider }, { headers: CORS_HEADERS });
       } catch (err) {
         return Response.json(
@@ -365,6 +947,7 @@ const _server = Bun.serve<WsData>({
           apiKey: body.api_key || body.apiKey,
         });
         await notifyBridgesOfProviderChange(result.provider);
+        void syncAllProvisionedCompanies({ projectManager, modelsService });
 
         return Response.json(result, { headers: CORS_HEADERS });
       } catch (err) {
@@ -380,6 +963,11 @@ const _server = Bun.serve<WsData>({
       try {
         await modelsService.removeGatewayProvider(provider);
         await notifyBridgesOfProviderChange(provider);
+        void syncAllProvisionedCompanies({
+          projectManager,
+          modelsService,
+          replaceProviders: [provider],
+        });
         return Response.json({ success: true, provider }, { headers: CORS_HEADERS });
       } catch (err) {
         return Response.json(
@@ -535,6 +1123,7 @@ const _server = Bun.serve<WsData>({
           isEdit: body.isEdit,
         });
         await notifyBridgesOfProviderChange(result.provider);
+        void syncAllProvisionedCompanies({ projectManager, modelsService });
         return Response.json(result, { headers: CORS_HEADERS });
       } catch (err) {
         return Response.json(
@@ -550,6 +1139,11 @@ const _server = Bun.serve<WsData>({
       try {
         await modelsService.removeCustomProvider(provider);
         await notifyBridgesOfProviderChange(provider);
+        void syncAllProvisionedCompanies({
+          projectManager,
+          modelsService,
+          replaceProviders: [provider],
+        });
         return Response.json({ success: true, provider }, { headers: CORS_HEADERS });
       } catch (err) {
         return Response.json(
@@ -673,6 +1267,11 @@ const _server = Bun.serve<WsData>({
       try {
         await modelsService.oauthManager.logout(provider);
         await modelsService.removeApiKey(provider);
+        void syncAllProvisionedCompanies({
+          projectManager,
+          modelsService,
+          replaceProviders: [provider],
+        });
         return Response.json({ status: "logged_out", provider }, { headers: CORS_HEADERS });
       } catch (err) {
         return Response.json(
@@ -1224,6 +1823,343 @@ const _server = Bun.serve<WsData>({
         );
       }
     }
+    // Projects: Get or Update Agent Spec Configuration (/api/projects/:name/company/agents/:agentId/spec)
+    if (url.pathname.match(/^\/api\/projects\/[^/]+\/company\/agents\/[^/]+\/spec$/)) {
+      const parts = url.pathname.split("/");
+      const projectName = decodeURIComponent(parts[3]);
+      const agentId = decodeURIComponent(parts[6]);
+      try {
+        const project = await projectManager.getProject(projectName);
+        if (req.method === "GET") {
+          const spec = await companyService.getAgentSpec(project.path, project.name, agentId);
+          return Response.json({ success: true, spec }, { headers: CORS_HEADERS });
+        }
+        if (req.method === "PUT" || req.method === "POST") {
+          const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+          const spec = await companyService.updateAgentSpec(
+            project.path,
+            project.name,
+            agentId,
+            body
+          );
+          return Response.json({ success: true, spec }, { headers: CORS_HEADERS });
+        }
+      } catch (err) {
+        return Response.json(
+          { detail: err instanceof Error ? err.message : String(err) },
+          { status: 500, headers: CORS_HEADERS }
+        );
+      }
+    }
+    // Projects: Agenta Agent Invoke, Durable Sessions, SSE Watch & Agent CRUD
+    if (url.pathname.startsWith("/api/projects/") && url.pathname.includes("/company/")) {
+      const companyRouteRes = await handleAgentaCompanyRoute({
+        req,
+        url,
+        projectManager,
+        modelsService,
+        corsHeaders: CORS_HEADERS,
+      });
+      if (companyRouteRes) {
+        return companyRouteRes;
+      }
+    }
+    // Projects: Agenta Gateway Tools & Connections Proxy (/api/projects/:name/company/tools/*)
+    if (url.pathname.match(/^\/api\/projects\/[^/]+\/company\/tools(\/.*)?$/)) {
+      const parts = url.pathname.split("/");
+      const projectName = decodeURIComponent(parts[3]);
+      const subPath = "/" + parts.slice(6).join("/") + (url.search || "");
+      try {
+        const project = await projectManager.getProject(projectName);
+        const body =
+          req.method !== "GET" && req.method !== "HEAD"
+            ? await req.json().catch(() => undefined)
+            : undefined;
+        const result = await companyService.proxyToolsRequest(
+          project.path,
+          project.name,
+          subPath,
+          req.method,
+          body
+        );
+        if (result.status === 204) {
+          return new Response(null, { status: 204, headers: CORS_HEADERS });
+        }
+        return Response.json(result.data, {
+          status: result.status,
+          headers: CORS_HEADERS,
+        });
+      } catch (err) {
+        return Response.json(
+          { detail: err instanceof Error ? err.message : String(err) },
+          { status: 500, headers: CORS_HEADERS }
+        );
+      }
+    }
+    // Projects: Agenta MCP Gateway & Vault Proxy (/api/projects/:name/company/mcp/*)
+    if (url.pathname.match(/^\/api\/projects\/[^/]+\/company\/mcp(\/.*)?$/)) {
+      const parts = url.pathname.split("/");
+      const projectName = decodeURIComponent(parts[3]);
+      const subPath = "/" + parts.slice(6).join("/") + (url.search || "");
+      try {
+        const project = await projectManager.getProject(projectName);
+        const body =
+          req.method !== "GET" && req.method !== "HEAD"
+            ? await req.json().catch(() => undefined)
+            : undefined;
+        const result = await companyService.proxyMcpRequest(
+          project.path,
+          project.name,
+          subPath,
+          req.method,
+          body
+        );
+        if (result.status === 204) {
+          return new Response(null, { status: 204, headers: CORS_HEADERS });
+        }
+        return Response.json(result.data, {
+          status: result.status,
+          headers: CORS_HEADERS,
+        });
+      } catch (err) {
+        return Response.json(
+          { detail: err instanceof Error ? err.message : String(err) },
+          { status: 500, headers: CORS_HEADERS }
+        );
+      }
+    }
+    // Projects: Agenta Skills Registry & Source Import Proxy (/api/projects/:name/company/skills/*)
+    if (url.pathname.match(/^\/api\/projects\/[^/]+\/company\/skills(\/.*)?$/)) {
+      const parts = url.pathname.split("/");
+      const projectName = decodeURIComponent(parts[3]);
+      const subPath = "/" + parts.slice(6).join("/") + (url.search || "");
+      try {
+        const project = await projectManager.getProject(projectName);
+        const body =
+          req.method !== "GET" && req.method !== "HEAD"
+            ? await req.json().catch(() => undefined)
+            : undefined;
+        const result = await companyService.proxySkillsRequest(
+          project.path,
+          project.name,
+          subPath,
+          req.method,
+          body
+        );
+        if (result.status === 204) {
+          return new Response(null, { status: 204, headers: CORS_HEADERS });
+        }
+        return Response.json(result.data, {
+          status: result.status,
+          headers: CORS_HEADERS,
+        });
+      } catch (err) {
+        return Response.json(
+          { detail: err instanceof Error ? err.message : String(err) },
+          { status: 500, headers: CORS_HEADERS }
+        );
+      }
+    }
+    // Projects: Agenta Triggers & Automations Proxy (/api/projects/:name/company/triggers/*)
+    if (url.pathname.match(/^\/api\/projects\/[^/]+\/company\/triggers(\/.*)?$/)) {
+      const parts = url.pathname.split("/");
+      const projectName = decodeURIComponent(parts[3]);
+      const subPath = "/" + parts.slice(6).join("/") + (url.search || "");
+      try {
+        const project = await projectManager.getProject(projectName);
+        const body =
+          req.method !== "GET" && req.method !== "HEAD"
+            ? await req.json().catch(() => undefined)
+            : undefined;
+        const result = await companyService.proxyTriggersRequest(
+          project.path,
+          project.name,
+          subPath,
+          req.method,
+          body
+        );
+        if (result.status === 204) {
+          return new Response(null, { status: 204, headers: CORS_HEADERS });
+        }
+        return Response.json(result.data, {
+          status: result.status,
+          headers: CORS_HEADERS,
+        });
+      } catch (err) {
+        return Response.json(
+          { detail: err instanceof Error ? err.message : String(err) },
+          { status: 500, headers: CORS_HEADERS }
+        );
+      }
+    }
+    // Projects: Agenta Drive & Mounts Proxy (/api/projects/:name/company/mounts/*)
+    if (url.pathname.match(/^\/api\/projects\/[^/]+\/company\/mounts(\/.*)?$/)) {
+      const parts = url.pathname.split("/");
+      const projectName = decodeURIComponent(parts[3]);
+      const subPath = "/" + parts.slice(6).join("/") + (url.search || "");
+      try {
+        const project = await projectManager.getProject(projectName);
+        const body =
+          req.method !== "GET" && req.method !== "HEAD"
+            ? await req.json().catch(() => undefined)
+            : undefined;
+        const result = await companyService.proxyMountsRequest(
+          project.path,
+          project.name,
+          subPath,
+          req.method,
+          body
+        );
+        if (result.rawBody !== undefined) {
+          return new Response(result.rawBody, {
+            status: result.status,
+            headers: {
+              ...CORS_HEADERS,
+              ...(result.headers || {}),
+            },
+          });
+        }
+        return Response.json(result.data, {
+          status: result.status,
+          headers: CORS_HEADERS,
+        });
+      } catch (err) {
+        return Response.json(
+          { detail: err instanceof Error ? err.message : String(err) },
+          { status: 500, headers: CORS_HEADERS }
+        );
+      }
+    }
+    // Projects: Agenta-Native Department Dashboards (/api/projects/:name/company/dashboards[/:dept])
+    const dashboardsMatch = url.pathname.match(
+      /^\/api\/projects\/([^/]+)\/company\/dashboards(?:\/([^/]+))?\/?$/
+    );
+    if (dashboardsMatch) {
+      const projectName = decodeURIComponent(dashboardsMatch[1]);
+      const targetDept = dashboardsMatch[2] ? decodeURIComponent(dashboardsMatch[2]) : "";
+      const sessionHint = extractAgentaSessionHint(req);
+      try {
+        const project = await projectManager.getProject(projectName);
+        if (!targetDept && req.method === "GET") {
+          const dashboards = await companyService.listDepartmentDashboards(
+            project.path,
+            project.name,
+            sessionHint
+          );
+          return Response.json({ dashboards }, { headers: CORS_HEADERS });
+        }
+        if (targetDept && req.method === "GET") {
+          const result = await companyService.getDepartmentDashboard(
+            project.path,
+            project.name,
+            targetDept,
+            sessionHint
+          );
+          return Response.json(result, { headers: CORS_HEADERS });
+        }
+        if (targetDept && (req.method === "PUT" || req.method === "POST")) {
+          const body = await req.json().catch(() => ({}));
+          const payload =
+            body && typeof body === "object" && "dashboard" in body
+              ? (body as Record<string, unknown>).dashboard
+              : body;
+          const saved = await companyService.saveDepartmentDashboard(
+            project.path,
+            project.name,
+            targetDept,
+            payload,
+            sessionHint
+          );
+          const wsPayload = {
+            type: "company_dashboard_updated",
+            project: project.name,
+            department: saved.dashboard.department,
+            dashboard: saved.dashboard,
+            timestamp: Date.now(),
+          };
+          for (const send of activeSockets) {
+            send(wsPayload);
+          }
+          return Response.json(saved, { headers: CORS_HEADERS });
+        }
+        return Response.json(
+          { detail: "Method not allowed" },
+          { status: 405, headers: CORS_HEADERS }
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const status = msg.startsWith("Unknown dashboard department") ? 400 : 500;
+        return Response.json({ detail: msg }, { status, headers: CORS_HEADERS });
+      }
+    }
+    // Projects: Read Linked Department Artifact (/api/projects/:name/company/dashboard-artifact?dept=...&path=...)
+    if (
+      url.pathname.match(/^\/api\/projects\/[^/]+\/company\/dashboard-artifact\/?$/) &&
+      req.method === "GET"
+    ) {
+      const parts = url.pathname.split("/");
+      const projectName = decodeURIComponent(parts[3]);
+      const dept = url.searchParams.get("dept") || "hq";
+      const artifactPath = url.searchParams.get("path") || "";
+      const sessionHint = extractAgentaSessionHint(req);
+      try {
+        const project = await projectManager.getProject(projectName);
+        const result = await companyService.getDepartmentArtifact(
+          project.path,
+          project.name,
+          dept,
+          artifactPath,
+          sessionHint
+        );
+        if (!result.found) {
+          return Response.json(
+            { detail: `Artifact not found: ${artifactPath}` },
+            { status: 404, headers: CORS_HEADERS }
+          );
+        }
+        return Response.json(result, { headers: CORS_HEADERS });
+      } catch (err) {
+        return Response.json(
+          { detail: err instanceof Error ? err.message : String(err) },
+          { status: 500, headers: CORS_HEADERS }
+        );
+      }
+    }
+    // Projects: Dispatch Task to Local Engineering Agent (POST /api/projects/:name/company/dispatch-engineering)
+    if (
+      url.pathname.match(/^\/api\/projects\/[^/]+\/company\/dispatch-engineering\/?$/) &&
+      req.method === "POST"
+    ) {
+      const parts = url.pathname.split("/");
+      const projectName = decodeURIComponent(parts[3]);
+      try {
+        const project = await projectManager.getProject(projectName);
+        const body = (await req.json().catch(() => ({}))) as {
+          prompt?: string;
+          description?: string;
+          title?: string;
+          taskId?: string;
+        };
+        const promptText =
+          (typeof body.prompt === "string" && body.prompt.trim()) ||
+          [body.title, body.description].filter(Boolean).join("\n\n").trim();
+        const result = await companyService.dispatchTaskToEngineering({
+          projectPath: project.path,
+          projectName: project.name,
+          promptText,
+          taskId: typeof body.taskId === "string" ? body.taskId : undefined,
+        });
+        return Response.json(result, {
+          status: result.dispatched ? 200 : 409,
+          headers: CORS_HEADERS,
+        });
+      } catch (err) {
+        return Response.json(
+          { detail: err instanceof Error ? err.message : String(err) },
+          { status: 500, headers: CORS_HEADERS }
+        );
+      }
+    }
     // Projects: Multi-Agent Blackboard Proxy (/api/projects/:name/company/blackboard/*)
     if (url.pathname.match(/^\/api\/projects\/[^/]+\/company\/blackboard(\/.*)?$/)) {
       const parts = url.pathname.split("/");
@@ -1257,7 +2193,11 @@ const _server = Bun.serve<WsData>({
     // OAuth-to-Agenta LLM Gateway Proxy (/api/llm-proxy/v1/* -> pi-harness AuthGatewayRouter /v1/*)
     if (url.pathname.startsWith("/api/llm-proxy/v1")) {
       try {
-        const router = await getOAuthLlmGatewayRouter();
+        const [router, registry, configuredEffort] = await Promise.all([
+          getOAuthLlmGatewayRouter(),
+          modelsService.getRegistry(),
+          modelsService.getSelectedReasoningEffort(),
+        ]);
         const rewrittenPath = url.pathname.slice("/api/llm-proxy".length) || "/v1/models";
         const rewrittenUrl = new URL(rewrittenPath + (url.search || ""), url.origin);
         const forwardedReq = new Request(rewrittenUrl.toString(), {
@@ -1266,7 +2206,12 @@ const _server = Bun.serve<WsData>({
           body: req.method !== "GET" && req.method !== "HEAD" ? req.body : undefined,
           signal: req.signal,
         });
-        return await router.route(forwardedReq, "agenta-runner");
+        const preparedReq = await prepareStudioParityGatewayRequest(
+          forwardedReq,
+          registry,
+          configuredEffort
+        );
+        return await router.route(preparedReq, "agenta-runner");
       } catch (err) {
         return Response.json(
           { error: { message: err instanceof Error ? err.message : String(err), type: "server_error" } },
@@ -1305,6 +2250,50 @@ const _server = Bun.serve<WsData>({
       } catch (err) {
         return Response.json(
           { detail: err instanceof Error ? err.message : String(err) },
+          { status: 404, headers: CORS_HEADERS },
+        );
+      }
+    }
+
+    // Projects: Engineering Composer Slash Commands & Skills Discovery
+    if (url.pathname.match(/^\/api\/projects\/[^/]+\/engineering-commands$/) && req.method === "GET") {
+      const parts = url.pathname.split("/");
+      const projectName = decodeURIComponent(parts[3]);
+      try {
+        const project = await projectManager.getProject(projectName);
+        const bridge = activeBridges.get(projectName);
+        const commands = await listEngineeringSlashCommands({
+          session: bridge?.getAgentSession() ?? null,
+          projectPath: project.path,
+        });
+        return Response.json({ commands }, { headers: CORS_HEADERS });
+      } catch (err) {
+        return Response.json(
+          { detail: err instanceof Error ? err.message : String(err), commands: [] },
+          { status: 404, headers: CORS_HEADERS },
+        );
+      }
+    }
+
+    // Projects: Engineering Composer `@` File, Folder & Internal URI Autocomplete
+    if (url.pathname.match(/^\/api\/projects\/[^/]+\/engineering-autocomplete$/) && req.method === "GET") {
+      const parts = url.pathname.split("/");
+      const projectName = decodeURIComponent(parts[3]);
+      const query = url.searchParams.get("q") || "";
+      const limit = Math.min(80, Math.max(5, Number(url.searchParams.get("limit") || 40)));
+      try {
+        const project = await projectManager.getProject(projectName);
+        const bridge = activeBridges.get(projectName);
+        const items = await autocompleteEngineeringAtToken({
+          projectPath: project.path,
+          query,
+          session: bridge?.getAgentSession() ?? null,
+          limit,
+        });
+        return Response.json({ items }, { headers: CORS_HEADERS });
+      } catch (err) {
+        return Response.json(
+          { detail: err instanceof Error ? err.message : String(err), items: [] },
           { status: 404, headers: CORS_HEADERS },
         );
       }
@@ -2049,7 +3038,32 @@ const _server = Bun.serve<WsData>({
       }
     }
 
-    return new Response("Not Found", { status: 404, headers: CORS_HEADERS });
+      return new Response("Not Found", { status: 404, headers: CORS_HEADERS });
+    };
+
+    try {
+      const res = await handleHttp();
+      return applySecureResponseHeaders(req, res);
+    } catch (err) {
+      if (err instanceof AuthHttpError) {
+        const extraHeaders: Record<string, string> = { "Cache-Control": "no-store" };
+        if (err.retryAfterSec) {
+          extraHeaders["Retry-After"] = String(err.retryAfterSec);
+        }
+        return applySecureResponseHeaders(
+          req,
+          Response.json(
+            { error: err.message, code: err.code },
+            { status: err.status, headers: extraHeaders }
+          )
+        );
+      }
+      console.error("[HTTP] Unhandled request error:", err);
+      return applySecureResponseHeaders(
+        req,
+        Response.json({ error: "Internal server error" }, { status: 500 })
+      );
+    }
   },
   websocket: {
     maxPayloadLength: 256 * 1024 * 1024,
@@ -2067,6 +3081,14 @@ const _server = Bun.serve<WsData>({
 
       ws.data.send = send;
       activeSockets.add(send);
+      if (ws.data.authSessionId) {
+        let set = authSessionSockets.get(ws.data.authSessionId);
+        if (!set) {
+          set = new Set();
+          authSessionSockets.set(ws.data.authSessionId, set);
+        }
+        set.add(ws);
+      }
       const bridge = new SessionBridge(send, modelsService, devServerManager);
       ws.data.bridge = bridge;
       liveSessionBridges.add(bridge);
@@ -2357,16 +3379,32 @@ const _server = Bun.serve<WsData>({
               projectManager.saveMeta(project).catch(() => {});
             }
             // 2. Open project session (now devServerManager.getServerInfo has the real port & url)
+            const requestedEffort =
+              (typeof data.reasoning_effort === "string" && data.reasoning_effort.trim()) ||
+              project.reasoning_effort ||
+              (await modelsService.getSelectedReasoningEffort()) ||
+              undefined;
+            if (requestedEffort) {
+              await bridge.setReasoningEffort(requestedEffort);
+            }
             await bridge.openProject(project.path, modelName, targetSessionId);
             if (data.mode === "plan") {
               await bridge.setMode("plan");
             }
             const activeCanonicalModel = bridge.getActiveModel();
-            if (activeCanonicalModel && project.model !== activeCanonicalModel) {
-              project.model = activeCanonicalModel;
-              projectManager.saveMeta(project).catch(() => {});
+            if (activeCanonicalModel) {
+              if (project.model !== activeCanonicalModel) {
+                project.model = activeCanonicalModel;
+                projectManager.saveMeta(project).catch(() => {});
+              }
+              void modelsService.setSelectedModel(activeCanonicalModel).catch(() => {});
+              void ensureProjectCrbnGatewaySynced({
+                projectPath: project.path,
+                projectName: project.name,
+                modelsService,
+                preferredModel: activeCanonicalModel,
+              });
             }
-
             ws.send(JSON.stringify({
               type: "project_opened",
               project,
@@ -2514,12 +3552,67 @@ const _server = Bun.serve<WsData>({
         }
         if (action === "set_model") {
           const model = data.model as string | undefined;
+          const effort = data.reasoning_effort as string | undefined;
+          if (effort !== undefined) {
+            await bridge.setReasoningEffort(effort);
+            await modelsService.setSelectedReasoningEffort(effort).catch(() => {});
+          }
           if (model) {
             await bridge.setModel(model);
+            const resolvedActive = bridge.getActiveModel() || model;
+            await modelsService.setSelectedModel(resolvedActive).catch(() => {});
+            const effectiveEffort = await modelsService.resolveEffectiveReasoningEffort(
+              resolvedActive,
+              effort ?? bridge.getActiveReasoningEffort()
+            );
+            if (effectiveEffort) {
+              await bridge.setReasoningEffort(effectiveEffort);
+            }
             if (ws.data.activeProjectName) {
-              projectManager.updateMeta(ws.data.activeProjectName, { model }).catch(() => {});
+              projectManager
+                .updateMeta(ws.data.activeProjectName, {
+                  model: resolvedActive,
+                  ...(effectiveEffort ? { reasoning_effort: effectiveEffort } : {}),
+                })
+                .catch(() => {});
+              const proj = await projectManager.getProject(ws.data.activeProjectName).catch(() => null);
+              if (proj) {
+                void ensureProjectCrbnGatewaySynced({
+                  projectPath: proj.path,
+                  projectName: proj.name,
+                  modelsService,
+                  preferredModel: resolvedActive,
+                  preferredReasoningEffort: effectiveEffort,
+                  force: true,
+                });
+              }
+            }
+            void syncAllProvisionedCompanies({ projectManager, modelsService });
+          }
+          return;
+        }
+        if (action === "set_reasoning_effort") {
+          const effort = data.reasoning_effort as string | undefined;
+          await bridge.setReasoningEffort(effort ?? null);
+          await modelsService.setSelectedReasoningEffort(effort ?? null).catch(() => {});
+          if (ws.data.activeProjectName) {
+            projectManager
+              .updateMeta(ws.data.activeProjectName, {
+                reasoning_effort: effort || undefined,
+              })
+              .catch(() => {});
+            const proj = await projectManager.getProject(ws.data.activeProjectName).catch(() => null);
+            if (proj) {
+              void ensureProjectCrbnGatewaySynced({
+                projectPath: proj.path,
+                projectName: proj.name,
+                modelsService,
+                preferredReasoningEffort: effort ?? null,
+                force: true,
+              });
             }
           }
+          void syncAllProvisionedCompanies({ projectManager, modelsService });
           return;
         }
 
@@ -2638,6 +3731,17 @@ const _server = Bun.serve<WsData>({
           if (modelName) {
             await bridge.setModel(modelName);
           }
+          const explicitPromptEffort =
+            typeof data.reasoning_effort === "string" && data.reasoning_effort.trim()
+              ? data.reasoning_effort.trim()
+              : undefined;
+          const effectivePromptEffort = await modelsService.resolveEffectiveReasoningEffort(
+            modelName || bridge.getActiveModel(),
+            explicitPromptEffort
+          );
+          if (effectivePromptEffort) {
+            await bridge.setReasoningEffort(effectivePromptEffort);
+          }
           await bridge.prompt(promptText, {
             images: images.length > 0 ? images : undefined,
             videos: videos.length > 0 ? videos : undefined,
@@ -2668,6 +3772,13 @@ const _server = Bun.serve<WsData>({
       ws.data.unsubscribeDevServer?.();
       if (ws.data.send) {
         activeSockets.delete(ws.data.send);
+      }
+      if (ws.data.authSessionId) {
+        const set = authSessionSockets.get(ws.data.authSessionId);
+        if (set) {
+          set.delete(ws);
+          if (set.size === 0) authSessionSockets.delete(ws.data.authSessionId);
+        }
       }
       const closingProject = ws.data.activeProjectName;
       if (closingProject) {

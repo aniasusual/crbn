@@ -656,7 +656,7 @@ export default function PluginsModal({
               <button
                 type="button"
                 onClick={() => setErrorMsg(null)}
-                style={{ background: 'none', border: 'none', color: '#fca5a5', cursor: 'pointer', padding: 0 }}
+                style={{ background: 'none', border: 'none', color: 'var(--status-red-fg)', cursor: 'pointer', padding: 0 }}
               >
                 ✕
               </button>
@@ -1188,12 +1188,12 @@ export default function PluginsModal({
                             justifyContent: 'space-between',
                             padding: '0.55rem 0.75rem',
                             borderRadius: '10px',
-                            background: 'rgba(255, 255, 255, 0.03)',
+                            background: 'var(--app-surface)',
                           }}
                         >
                           <div>
-                            <div style={{ fontWeight: 600, fontSize: '0.875rem', color: '#ffffff' }}>{m.name}</div>
-                            <div style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.5)', fontFamily: 'ui-monospace, monospace' }}>
+                            <div style={{ fontWeight: 600, fontSize: '0.875rem', color: 'var(--ink)' }}>{m.name}</div>
+                            <div style={{ fontSize: '0.75rem', color: 'var(--ink-3)', fontFamily: 'ui-monospace, monospace' }}>
                               {m.sourceUri} ({m.pluginCount} available)
                             </div>
                           </div>

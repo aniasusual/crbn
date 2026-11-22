@@ -16,6 +16,11 @@ import {
   type AuthStorage,
 } from "../../pi-harness/packages/coding-agent/src/index";
 import { OAuthManager, type OAuthProviderMetadata, type PendingOAuthSession } from "./oauth-manager";
+import type { AuthCredential } from "../../pi-harness/packages/ai/src/auth-storage";
+import {
+  deriveModelThinkingMetadata,
+  resolveDynamicRegistryModel,
+} from "../../gateway/src/tenant-manager";
 
 export interface HardwareInfo {
   os: string;
@@ -53,6 +58,9 @@ export interface ModelCatalogEntry {
   context_length: string;
   context_tokens: number;
   supports_thinking: boolean;
+  thinking_efforts?: string[];
+  default_thinking_effort?: string | null;
+  requires_thinking_effort?: boolean;
   supports_vision: boolean;
   has_auth: boolean;
   auth_type?: "oauth" | "api_key" | "local" | "custom" | "none";
@@ -71,6 +79,7 @@ export interface ModelCatalogResponse {
   providers: ProviderMetadata[];
   models: ModelCatalogEntry[];
   active_model: string | null;
+  active_reasoning_effort?: string | null;
   total_models: number;
   ollama_running: boolean;
 }
@@ -363,13 +372,31 @@ const DEAD_ANTIGRAVITY_MODELS: Record<string, true> = {
   "gemini-3-flash": true,
 };
 
+export interface ModelsServiceOptions {
+  settingsDir?: string;
+  authStorage?: AuthStorage;
+  registry?: ModelRegistry;
+}
+
 export class ModelsService {
   private registryPromise: Promise<ModelRegistry> | null = null;
   private authStoragePromise: Promise<AuthStorage> | null = null;
   private lastLocalRefreshAt = 0;
+  private readonly settingsFilePath: string;
   readonly oauthManager: OAuthManager;
 
-  constructor() {
+  constructor(options: ModelsServiceOptions = {}) {
+    const settingsDir =
+      options.settingsDir ||
+      process.env.CRBN_SETTINGS_DIR ||
+      path.join(os.homedir(), ".80degrees");
+    this.settingsFilePath = path.join(settingsDir, "settings.json");
+    if (options.authStorage) {
+      this.authStoragePromise = Promise.resolve(options.authStorage);
+    }
+    if (options.registry) {
+      this.registryPromise = Promise.resolve(options.registry);
+    }
     this.oauthManager = new OAuthManager(
       () => this.getAuthStorage(),
       () => this.getRegistry(),
@@ -720,6 +747,8 @@ export class ModelsService {
         const isVision = Array.isArray(m.input) && m.input.includes("image");
         const contextTokens = m.contextWindow || 128_000;
         const formattedContext = formatContext(m.contextWindow);
+        const kdlModel = regModelsForP.find((rm) => rm.id === m.id) ?? m;
+        const thinkingMeta = deriveModelThinkingMetadata(kdlModel);
 
         modelList.push({
           id: m.id,
@@ -736,7 +765,10 @@ export class ModelsService {
           provider_label: label,
           context_length: formattedContext,
           context_tokens: contextTokens,
-          supports_thinking: Boolean(m.reasoning),
+          supports_thinking: thinkingMeta.supportsThinking,
+          thinking_efforts: thinkingMeta.thinkingEfforts,
+          default_thinking_effort: thinkingMeta.defaultEffort,
+          requires_thinking_effort: thinkingMeta.requiresEffort,
           supports_vision: isVision,
           has_auth: hasAuth,
           auth_type: authType,
@@ -769,6 +801,7 @@ export class ModelsService {
         const extraTags: string[] = [];
         if (isLocalEndpoint || authType === "local") extraTags.push("local");
         if (isCustomGateway) extraTags.push("gateway", "custom");
+        const rmThinkingMeta = deriveModelThinkingMetadata(rm);
         modelList.push({
           id: rm.id,
           canonical_id: canonicalId,
@@ -777,7 +810,10 @@ export class ModelsService {
           provider_label: label,
           context_length: formattedContext,
           context_tokens: contextTokens,
-          supports_thinking: Boolean(rm.reasoning),
+          supports_thinking: rmThinkingMeta.supportsThinking,
+          thinking_efforts: rmThinkingMeta.thinkingEfforts,
+          default_thinking_effort: rmThinkingMeta.defaultEffort,
+          requires_thinking_effort: rmThinkingMeta.requiresEffort,
           supports_vision: isVision,
           has_auth: hasAuth,
           auth_type: authType,
@@ -814,6 +850,13 @@ export class ModelsService {
           providerModelCount++;
           const isVision = Array.isArray(gm.input) && gm.input.includes("image");
           const contextTokens = gm.contextWindow || 128_000;
+          const gmThinkingMeta = deriveModelThinkingMetadata({
+            id: gm.id,
+            reasoning: Boolean(gm.reasoning),
+            ...(gm.reasoning
+              ? { thinking: { efforts: ["low", "medium", "high"] as never[] } }
+              : {}),
+          });
           modelList.unshift({
             id: gm.id,
             canonical_id: canonicalId,
@@ -822,7 +865,10 @@ export class ModelsService {
             provider_label: label,
             context_length: formatContext(contextTokens),
             context_tokens: contextTokens,
-            supports_thinking: Boolean(gm.reasoning),
+            supports_thinking: gmThinkingMeta.supportsThinking,
+            thinking_efforts: gmThinkingMeta.thinkingEfforts,
+            default_thinking_effort: gmThinkingMeta.defaultEffort,
+            requires_thinking_effort: gmThinkingMeta.requiresEffort,
             supports_vision: isVision,
             has_auth: hasAuth,
             auth_type: authType,
@@ -852,11 +898,15 @@ export class ModelsService {
       return a.label.localeCompare(b.label);
     });
 
+    const effectiveActiveModel = await this.resolveEffectiveModel();
+    const effectiveReasoningEffort = await this.resolveEffectiveReasoningEffort(effectiveActiveModel);
+
     return {
       hardware: hw ?? detectHardware(),
       providers: providerList,
       models: modelList,
-      active_model: null,
+      active_model: effectiveActiveModel,
+      active_reasoning_effort: effectiveReasoningEffort,
       total_models: modelList.length,
       ollama_running: ollamaRunning,
     };
@@ -1584,5 +1634,222 @@ export class ModelsService {
       modelCount: match.modelCount,
       models: match.models.map((m) => ({ id: m.id, name: m.name })),
     };
+  }
+
+  async getSelectedModel(): Promise<string | null> {
+    try {
+      const raw = await fs.readFile(this.settingsFilePath, "utf-8");
+      const parsed = JSON.parse(raw) as { selectedModel?: unknown };
+      if (typeof parsed?.selectedModel === "string" && parsed.selectedModel.trim()) {
+        return parsed.selectedModel.trim();
+      }
+    } catch {}
+    return null;
+  }
+
+  async setSelectedModel(modelId: string | null): Promise<string | null> {
+    const cleaned = typeof modelId === "string" && modelId.trim() ? modelId.trim() : null;
+    let current: Record<string, unknown> = {};
+    try {
+      const raw = await fs.readFile(this.settingsFilePath, "utf-8");
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        current = parsed as Record<string, unknown>;
+      }
+    } catch {}
+    const next = {
+      ...current,
+      selectedModel: cleaned,
+      updatedAt: new Date().toISOString(),
+    };
+    await fs.mkdir(path.dirname(this.settingsFilePath), { recursive: true });
+    await fs.writeFile(this.settingsFilePath, JSON.stringify(next, null, 2), "utf-8");
+    return cleaned;
+  }
+
+  async getSelectedReasoningEffort(): Promise<string | null> {
+    try {
+      const raw = await fs.readFile(this.settingsFilePath, "utf-8");
+      const parsed = JSON.parse(raw) as { selectedReasoningEffort?: unknown };
+      if (
+        typeof parsed?.selectedReasoningEffort === "string" &&
+        parsed.selectedReasoningEffort.trim()
+      ) {
+        return parsed.selectedReasoningEffort.trim().toLowerCase();
+      }
+    } catch {}
+    return null;
+  }
+
+  async setSelectedReasoningEffort(effort: string | null): Promise<string | null> {
+    const cleaned =
+      typeof effort === "string" && effort.trim() ? effort.trim().toLowerCase() : null;
+    let current: Record<string, unknown> = {};
+    try {
+      const raw = await fs.readFile(this.settingsFilePath, "utf-8");
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        current = parsed as Record<string, unknown>;
+      }
+    } catch {}
+    const next = {
+      ...current,
+      selectedReasoningEffort: cleaned,
+      updatedAt: new Date().toISOString(),
+    };
+    await fs.mkdir(path.dirname(this.settingsFilePath), { recursive: true });
+    await fs.writeFile(this.settingsFilePath, JSON.stringify(next, null, 2), "utf-8");
+    return cleaned;
+  }
+
+  async resolveEffectiveReasoningEffort(
+    modelId?: string | null,
+    preferredEffort?: string | null
+  ): Promise<string | null> {
+    const savedEffort = await this.getSelectedReasoningEffort();
+    const candidateEffort = (preferredEffort ?? savedEffort ?? "").trim().toLowerCase() || null;
+    const targetModelId = modelId ?? (await this.resolveEffectiveModel());
+    if (!targetModelId) return candidateEffort;
+
+    const registry = await this.getRegistry();
+    const resolvedModel = resolveDynamicRegistryModel(registry, targetModelId);
+    if (!resolvedModel) return candidateEffort;
+
+    const meta = deriveModelThinkingMetadata(resolvedModel);
+    if (!meta.supportsThinking || meta.thinkingEfforts.length === 0) return null;
+
+    if (candidateEffort && meta.thinkingEfforts.includes(candidateEffort)) {
+      return candidateEffort;
+    }
+    if (candidateEffort === "off" && meta.requiresEffort) {
+      return meta.defaultEffort;
+    }
+    if (candidateEffort) {
+      const ordered = ["minimal", "low", "medium", "high", "xhigh", "max"];
+      const reqIdx = ordered.indexOf(candidateEffort);
+      if (reqIdx >= 0) {
+        const nonOff = meta.thinkingEfforts.filter((e) => e !== "off");
+        let best = nonOff[0] ?? meta.defaultEffort;
+        let bestDist = Infinity;
+        for (const opt of nonOff) {
+          const dist = Math.abs(ordered.indexOf(opt) - reqIdx);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = opt;
+          }
+        }
+        return best;
+      }
+    }
+    return meta.defaultEffort;
+  }
+
+  /**
+   * Resolves the active model dynamically against `ModelRegistry` (`preferredModel` -> persisted
+   * `selectedModel`), verifying concrete authentication without ever inventing a fallback model.
+   */
+  async resolveEffectiveModel(preferredModel?: string | null): Promise<string | null> {
+    const registry = await this.getRegistry();
+    const savedGlobal = await this.getSelectedModel();
+    const candidates = [preferredModel, savedGlobal]
+      .map((c) => (typeof c === "string" ? c.trim() : ""))
+      .filter(Boolean);
+
+    if (candidates.length === 0) return null;
+
+    const available = registry.getAvailable("chat");
+    for (const cand of candidates) {
+      const slashIdx = cand.indexOf("/");
+      if (slashIdx > 0) {
+        const prov = cand.slice(0, slashIdx);
+        const bare = cand.slice(slashIdx + 1);
+        if (registry.hasConcreteAuth(prov)) {
+          const exactReg = registry.find(prov, bare);
+          if (exactReg) return `${exactReg.provider}/${exactReg.id}`;
+        }
+      }
+      const match = available.find((m) => {
+        const canonical =
+          "canonical_id" in m && typeof m.canonical_id === "string" ? m.canonical_id : undefined;
+        return `${m.provider}/${m.id}` === cand || canonical === cand || m.id === cand;
+      });
+      if (match) {
+        return `${match.provider}/${match.id}`;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Returns true when `modelId` belongs to a machine-local inference engine (e.g. Ollama,
+   * LM Studio, llama.cpp, Apple Foundation Models, or a loopback custom endpoint) that cannot
+   * execute 24/7 cloud schedules while the laptop is powered off.
+   */
+  async isLocalOnlyModel(modelId?: string | null): Promise<boolean> {
+    const clean = (modelId || "").trim();
+    if (!clean) return false;
+    const provider = clean.includes("/") ? clean.slice(0, clean.indexOf("/")) : "";
+    if (!provider) return false;
+    if (IMPLICIT_LOCAL_PROVIDERS[provider]) return true;
+    const { providers } = await this.readModelsYml();
+    const ymlEntry = providers[provider];
+    if (ymlEntry && isLoopbackOrLanUrl(ymlEntry.baseUrl)) {
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Exports a strictly read-only snapshot of all authenticated credentials, non-loopback
+   * custom providers (`models.yml`), and available `<provider>/<id>` models for syncing to
+   * `crbn-gateway` without mutating `~/.omp/agent`.
+   */
+  async exportSyncableCredentialsSnapshot(): Promise<{
+    credentials: Array<{ provider: string; credential: AuthCredential }>;
+    customProviders: Record<string, Record<string, unknown>>;
+    availableModels: string[];
+  }> {
+    const [authStorage, registry, { providers: ymlProviders }] = await Promise.all([
+      this.getAuthStorage(),
+      this.getRegistry(),
+      this.readModelsYml(),
+    ]);
+
+    const credentials: Array<{ provider: string; credential: AuthCredential }> = [];
+    const seenProvidersWithCred = new Set<string>();
+
+    for (const row of authStorage.credentials.list()) {
+      if (row.disabledCause) continue;
+      credentials.push({ provider: row.provider, credential: row.credential });
+      seenProvidersWithCred.add(row.provider);
+    }
+
+    // Also include providers authenticated via runtime or environment variables (e.g. GEMINI_API_KEY)
+    const available = registry.getAvailable("chat");
+    const availableProviders = new Set(available.map((m) => m.provider));
+    for (const pid of availableProviders) {
+      if (seenProvidersWithCred.has(pid) || IMPLICIT_LOCAL_PROVIDERS[pid]) continue;
+      const src = authStorage.keys.source(pid);
+      if (src?.concrete && (src.kind === "env" || src.kind === "runtime")) {
+        const keyVal = await authStorage.keys.get(pid).catch(() => undefined);
+        if (typeof keyVal === "string" && keyVal.trim()) {
+          credentials.push({
+            provider: pid,
+            credential: { type: "api_key", key: keyVal.trim(), source: "login" },
+          });
+          seenProvidersWithCred.add(pid);
+        }
+      }
+    }
+
+    const customProviders: Record<string, Record<string, unknown>> = {};
+    for (const [provId, cfg] of Object.entries(ymlProviders)) {
+      if (!cfg || typeof cfg !== "object") continue;
+      if (isLoopbackOrLanUrl(cfg.baseUrl)) continue;
+      customProviders[provId] = { ...cfg };
+    }
+
+    const availableModels = Array.from(new Set(available.map((m) => `${m.provider}/${m.id}`)));
+    return { credentials, customProviders, availableModels };
   }
 }

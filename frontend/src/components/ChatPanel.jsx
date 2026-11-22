@@ -1,5 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
-import BranchSelector from './BranchSelector';
+import ChatHeaderActionsMenu from './ChatHeaderActionsMenu';
 import BranchTreeModal from './BranchTreeModal';
 import GitHubSyncModal from './GitHubSyncModal';
 import ChatMessage from './ChatMessage';
@@ -8,6 +8,8 @@ import AskQuestionCard from './AskQuestionCard';
 import TodoCard from './TodoCard';
 import QueuedMessagesCard from './QueuedMessagesCard';
 import ModelSelector from './ModelSelector';
+import { findModelInCatalog } from './ReasoningEffortSelector';
+import ComposerAdvancedMenu from './ComposerAdvancedMenu';
 import McpConnectModal from './McpConnectModal';
 import PluginsModal from './PluginsModal';
 import SubagentPanel from './SubagentPanel';
@@ -19,6 +21,11 @@ import { API_BASE_URL } from '../config';
 import './ChatPanel.css';
 import PlanProposalCard from './PlanProposalCard';
 import SessionsDrawer from './SessionsDrawer';
+import EngineeringComposerAutocomplete, {
+  DEFAULT_ENGINEERING_COMMANDS,
+  buildTriggerSuggestions,
+  detectEngineeringTrigger,
+} from './EngineeringComposerAutocomplete';
 const SendIcon = () => (
   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <line x1="12" y1="19" x2="12" y2="5"></line>
@@ -29,24 +36,6 @@ const SendIcon = () => (
 const StopIcon = () => (
   <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor">
     <rect x="5" y="5" width="14" height="14" rx="2" ry="2"></rect>
-  </svg>
-);
-
-const ClearIcon = ({ size = 12, className = '' }) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    className={className}
-  >
-    <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
-    <path d="M22 21H7" />
-    <path d="m5 11 9 9" />
   </svg>
 );
 
@@ -253,6 +242,8 @@ export default function ChatPanel({
   selectedModel,
   hardwareInfo,
   onSelectModel,
+  reasoningEffort = null,
+  onSelectReasoningEffort = null,
   openModelSelectorRequest = null,
   onRefreshModels,
   contextTelemetry,
@@ -290,14 +281,103 @@ export default function ChatPanel({
   onSwitchSession = null,
   onDeleteSession = null,
   onRenameSession = null,
+  availableCommands = [],
 }) {
   const textareaRef = useRef(null);
-  const [isClearPopoverOpen, setIsClearPopoverOpen] = useState(false);
   const [undoToast, setUndoToast] = useState(null);
-  const clearPopoverRef = useRef(null);
   const undoToastTimerRef = useRef(null);
   const input = controlledInput !== undefined ? controlledInput : localInput;
   const setInput = onInputChange || setLocalInput;
+  const effectiveProjectName = projectName || _projectName;
+  const [cursorPos, setCursorPos] = useState(0);
+  const [acSelectedIndex, setAcSelectedIndex] = useState(0);
+  const [dismissedTriggerKey, setDismissedTriggerKey] = useState(null);
+  const [fetchedCommands, setFetchedCommands] = useState([]);
+  const [atItems, setAtItems] = useState([]);
+
+  useEffect(() => {
+    if (!effectiveProjectName) return;
+    let cancelled = false;
+    fetch(`${API_BASE_URL}/api/projects/${encodeURIComponent(effectiveProjectName)}/engineering-commands`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && Array.isArray(data?.commands) && data.commands.length > 0) {
+          setFetchedCommands(data.commands);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveProjectName]);
+
+  const effectiveCommands = useMemo(() => {
+    if (Array.isArray(availableCommands) && availableCommands.length > 0) {
+      return availableCommands;
+    }
+    if (fetchedCommands.length > 0) {
+      return fetchedCommands;
+    }
+    return DEFAULT_ENGINEERING_COMMANDS;
+  }, [availableCommands, fetchedCommands]);
+
+  const rawTrigger = useMemo(
+    () => detectEngineeringTrigger(input, cursorPos),
+    [input, cursorPos]
+  );
+  const triggerKey = rawTrigger
+    ? `${rawTrigger.type}:${rawTrigger.start}:${rawTrigger.query || ''}:${rawTrigger.commandName || ''}`
+    : null;
+  const activeTrigger =
+    rawTrigger && triggerKey !== dismissedTriggerKey ? rawTrigger : null;
+
+  useEffect(() => {
+    if (!activeTrigger || activeTrigger.type !== 'at' || !effectiveProjectName) {
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      fetch(
+        `${API_BASE_URL}/api/projects/${encodeURIComponent(effectiveProjectName)}/engineering-autocomplete?q=${encodeURIComponent(activeTrigger.query || '')}`,
+        { signal: controller.signal }
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (Array.isArray(data?.items)) {
+            setAtItems(data.items);
+          }
+        })
+        .catch(() => {});
+    }, activeTrigger.query ? 35 : 0);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [activeTrigger?.type, activeTrigger?.query, effectiveProjectName]);
+
+  const acItems = useMemo(
+    () =>
+      buildTriggerSuggestions({
+        trigger: activeTrigger,
+        commands: effectiveCommands,
+        atItems,
+        models,
+      }),
+    [activeTrigger, effectiveCommands, atItems, models]
+  );
+
+  useEffect(() => {
+    setAcSelectedIndex(0);
+  }, [triggerKey]);
+
+  const activeShellSigil = useMemo(() => {
+    const t = (input || '').trimStart();
+    if (t.startsWith('!!')) return '!! Shell (no-context)';
+    if (t.startsWith('!')) return '! Shell';
+    if (/^\$\$\s/.test(t)) return '$$ Python (no-context)';
+    if (/^\$\s/.test(t)) return '$ Python';
+    return null;
+  }, [input]);
   const queuedItems = useMemo(() => {
     if (!queuedMessages) return [];
     const items = [];
@@ -439,12 +519,9 @@ export default function ChatPanel({
   const visibleMessages = allMessages.slice(startIndex);
   const hasEarlierMessages = startIndex > 0;
 
-  const currentModelObj = models.find(
-    (m) =>
-      m.id === selectedModel ||
-      m.canonical_id === selectedModel ||
-      `${m.provider}/${m.id}` === selectedModel
-  ) || (selectedModel ? { name: selectedModel, compatibility_label: 'Optimal' } : null);
+  const currentModelObj =
+    findModelInCatalog(models, selectedModel) ||
+    (selectedModel ? { name: selectedModel, compatibility_label: 'Optimal' } : null);
   const isModelReady = Boolean(
     selectedModel &&
       (models.length === 0 ||
@@ -537,12 +614,142 @@ export default function ChatPanel({
     scrollToBottom();
   }, [messages]);
 
-  const handleSubmit = (e) => {
-    e?.preventDefault();
-    const hasContent = input.trim() || attachments.length > 0;
-    if (!hasContent || !isConnected) return;
+  const executeLocalStudioSlashCommand = (rawText) => {
+    const trimmed = (rawText || '').trim();
+    if (!trimmed.startsWith('/')) return false;
+    const match = /^\/([a-zA-Z0-9:._-]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+    if (!match) return false;
+    const cmd = match[1].toLowerCase();
+    const args = (match[2] || '').trim();
 
-    // Guard: ensure a valid authenticated model is selected before sending
+    if (cmd === 'clear') {
+      setInput('');
+      clearAttachments();
+      handleExecuteClear();
+      return true;
+    }
+    if (cmd === 'new') {
+      setInput('');
+      clearAttachments();
+      onCreateSession?.();
+      return true;
+    }
+    if (cmd === 'sessions') {
+      setInput('');
+      onToggleSessionsDrawer?.();
+      return true;
+    }
+    if (cmd === 'tree' || cmd === 'branches') {
+      setInput('');
+      setIsTreeModalOpen(true);
+      return true;
+    }
+    if (cmd === 'push' || cmd === 'sync' || cmd === 'github') {
+      setInput('');
+      setIsSyncModalOpen(true);
+      return true;
+    }
+    if (cmd === 'mcp' && !args) {
+      setInput('');
+      setIsMcpModalOpen(true);
+      return true;
+    }
+    if ((cmd === 'plugins' || cmd === 'marketplace') && !args) {
+      setInput('');
+      setIsPluginsModalOpen(true);
+      return true;
+    }
+    if (cmd === 'model' || cmd === 'models' || cmd === 'switch') {
+      if (!args) {
+        setInput('');
+        setIsModelSelectorOpen(true);
+        return true;
+      }
+      const q = args.toLowerCase();
+      const exactOrPartial =
+        models.find(
+          (m) =>
+            (m.canonical_id && m.canonical_id.toLowerCase() === q) ||
+            `${m.provider}/${m.id}`.toLowerCase() === q ||
+            (m.id && m.id.toLowerCase() === q)
+        ) ||
+        models.find(
+          (m) =>
+            Boolean(m.has_auth || m.installed) &&
+            ((m.canonical_id && m.canonical_id.toLowerCase().includes(q)) ||
+              (m.name && m.name.toLowerCase().includes(q)))
+        );
+      if (exactOrPartial) {
+        const nextId = exactOrPartial.canonical_id || `${exactOrPartial.provider}/${exactOrPartial.id}`;
+        justSelectedModelRef.current = nextId;
+        onSelectModel?.(nextId);
+        setInput('');
+        return true;
+      }
+      setInput('');
+      setIsModelSelectorOpen(true);
+      return true;
+    }
+    if (cmd === 'effort' && args) {
+      const lvl = args.toLowerCase();
+      if (['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(lvl)) {
+        onSelectReasoningEffort?.(lvl === 'off' ? null : lvl);
+        setInput('');
+        return true;
+      }
+    }
+    if (cmd === 'plan' && !args) {
+      onToggleMode?.('plan');
+      setInput('');
+      return true;
+    }
+    if ((cmd === 'build' || cmd === 'code') && !args) {
+      onToggleMode?.('build');
+      setInput('');
+      return true;
+    }
+    if (cmd === 'branch' || cmd === 'fork') {
+      if (!args) {
+        setInput('');
+        setIsTreeModalOpen(true);
+        return true;
+      }
+      const existing = (branches || []).find((b) => (typeof b === 'string' ? b : b.name) === args);
+      if (existing) {
+        onSelectBranch?.(args);
+      } else {
+        const latestStepId = checkpointTimeline?.[checkpointTimeline.length - 1]?.id;
+        if (latestStepId && onCreateBranch) {
+          onCreateBranch(args, latestStepId, activeBranch);
+        } else {
+          setIsTreeModalOpen(true);
+        }
+      }
+      setInput('');
+      return true;
+    }
+    return false;
+  };
+
+  const dispatchSubmittedText = (textToSubmit) => {
+    const raw = typeof textToSubmit === 'string' ? textToSubmit : input;
+    const trimmed = raw.trim();
+    const hasContent = trimmed || attachments.length > 0;
+    if (!hasContent) return;
+
+    if (attachments.length === 0 && executeLocalStudioSlashCommand(trimmed)) {
+      return;
+    }
+    if (!isConnected) return;
+
+    if (/^\/plan\s+\S/i.test(trimmed)) {
+      onToggleMode?.('plan');
+    } else if (/^\/(build|code)\s+\S/i.test(trimmed)) {
+      onToggleMode?.('build');
+    }
+
+    const isModelFreeSigil =
+      trimmed.startsWith('!') || /^\$\$?\s+\S/.test(trimmed);
     const effectiveModel = selectedModel || justSelectedModelRef.current;
     const isEffectiveModelReady = Boolean(
       effectiveModel &&
@@ -555,11 +762,12 @@ export default function ChatPanel({
               Boolean(m.has_auth || m.installed)
           ))
     );
-    if (!effectiveModel || !isEffectiveModelReady) {
+    if (!isModelFreeSigil && (!effectiveModel || !isEffectiveModelReady)) {
       setPendingSendAfterModel(true);
       setIsModelSelectorOpen(true);
       return;
     }
+
     const images = attachments
       .filter((a) => a.type === 'image')
       .map((a) => ({ data: a.data || a.base64, mimeType: a.mimeType, name: a.name }));
@@ -583,24 +791,19 @@ export default function ChatPanel({
         mimeType: a.mimeType,
       }));
 
-    if (typeof input === 'string' && input.trim() === '/clear') {
-      setInput('');
-      clearAttachments();
-      if (onClearContext) {
-        onClearContext();
-      } else {
-        onSendMessage('/clear');
-      }
-      return;
-    }
-
-    onSendMessage(input, { images, videos, files });
+    onSendMessage(raw, { images, videos, files });
     setInput('');
+    setCursorPos(0);
     clearAttachments();
     isUserScrolledRef.current = false;
     setTimeout(() => {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }, 50);
+  };
+
+  const handleSubmit = (e) => {
+    e?.preventDefault();
+    dispatchSubmittedText(input);
   };
 
   useEffect(() => {
@@ -634,20 +837,8 @@ export default function ChatPanel({
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
   }, [isAgentRunning, onStopAgent, isModelSelectorOpen, selectedSubagentMsg, isSearchOpen]);
 
-  useEffect(() => {
-    const handleOutsideClick = (e) => {
-      if (clearPopoverRef.current && !clearPopoverRef.current.contains(e.target)) {
-        setIsClearPopoverOpen(false);
-      }
-    };
-    if (isClearPopoverOpen) {
-      document.addEventListener('mousedown', handleOutsideClick);
-    }
-    return () => document.removeEventListener('mousedown', handleOutsideClick);
-  }, [isClearPopoverOpen]);
 
   const handleExecuteClear = () => {
-    setIsClearPopoverOpen(false);
     onClearContext?.();
     setUndoToast({ visible: true });
     clearTimeout(undoToastTimerRef.current);
@@ -655,7 +846,101 @@ export default function ChatPanel({
       setUndoToast(null);
     }, 8000);
   };
+  const applyAutocompleteSelection = (item, method = 'tab') => {
+    if (!activeTrigger || !item) return;
+    const before = input.slice(0, activeTrigger.start);
+    const after = input.slice(activeTrigger.end);
+
+    // Directory or URI scheme completion (`@src/components/`, `@skill://`) -> keep open with no trailing space
+    if (activeTrigger.type === 'at' || activeTrigger.type === 'caret') {
+      const suffix = item.isDirectory ? '' : ' ';
+      const nextText = `${before}${item.insertText}${suffix}${after.replace(/^\s+/, suffix ? '' : after)}`;
+      const nextCursor = before.length + item.insertText.length + suffix.length;
+      setInput(nextText);
+      setCursorPos(nextCursor);
+      setDismissedTriggerKey(null);
+      requestAnimationFrame(() => {
+        if (textareaRef.current) {
+          textareaRef.current.focus();
+          textareaRef.current.setSelectionRange(nextCursor, nextCursor);
+        }
+      });
+      return;
+    }
+
+    if (activeTrigger.type === 'slash_arg') {
+      const fullCmd = `${before}${item.insertText}`;
+      if (method !== 'tab' && !item.hasRequiredArgs && !after.trim()) {
+        dispatchSubmittedText(fullCmd);
+        return;
+      }
+      const nextText = `${fullCmd} ${after.replace(/^\s+/, '')}`;
+      const nextCursor = fullCmd.length + 1;
+      setInput(nextText);
+      setCursorPos(nextCursor);
+      requestAnimationFrame(() => {
+        if (textareaRef.current) {
+          textareaRef.current.focus();
+          textareaRef.current.setSelectionRange(nextCursor, nextCursor);
+        }
+      });
+      return;
+    }
+
+    // Leading or inline `/` command completion
+    const alreadyExact = input.trim() === item.insertText;
+    const shouldCompleteOnly =
+      method === 'tab' ||
+      activeTrigger.start > 0 ||
+      item.hasRequiredArgs ||
+      (item.isSkill && !alreadyExact);
+
+    if (shouldCompleteOnly) {
+      const nextText = `${before}${item.insertText} ${after.replace(/^\s+/, '')}`;
+      const nextCursor = before.length + item.insertText.length + 1;
+      setInput(nextText);
+      setCursorPos(nextCursor);
+      requestAnimationFrame(() => {
+        if (textareaRef.current) {
+          textareaRef.current.focus();
+          textareaRef.current.setSelectionRange(nextCursor, nextCursor);
+        }
+      });
+      return;
+    }
+
+    dispatchSubmittedText(item.insertText);
+  };
+
   const handleKeyDown = (e) => {
+    if (activeTrigger && acItems.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setAcSelectedIndex((prev) => (prev + 1) % acItems.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setAcSelectedIndex((prev) => (prev - 1 + acItems.length) % acItems.length);
+        return;
+      }
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        applyAutocompleteSelection(acItems[acSelectedIndex] || acItems[0], 'tab');
+        return;
+      }
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        applyAutocompleteSelection(acItems[acSelectedIndex] || acItems[0], 'enter');
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setDismissedTriggerKey(triggerKey);
+        return;
+      }
+    }
     if (e.key === 'Escape' && isAgentRunning && onStopAgent) {
       e.preventDefault();
       onStopAgent();
@@ -695,19 +980,10 @@ export default function ChatPanel({
       <div className="chat-panel__content-area">
         <div className="chat-panel__header">
           <div className="chat-panel__header-left">
-            <button
-              type="button"
-              className={`chat-panel__sidebar-toggle-btn ${isSessionsDrawerOpen ? 'chat-panel__sidebar-toggle-btn--active' : ''}`}
-              onClick={onToggleSessionsDrawer}
-              title={isSessionsDrawerOpen ? 'Collapse sessions sidebar' : 'Show sessions sidebar'}
-              aria-label="Toggle sessions sidebar"
-            >
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-                <line x1="9" y1="3" x2="9" y2="21" />
-              </svg>
-            </button>
-            <span className="chat-panel__project-title">{projectName || _projectName || 'Workspace'}</span>
+            <span className="chat-panel__dept-chip">
+              <span className={`chat-panel__dept-dot ${isConnected ? 'is-online' : ''}`} />
+              <span>Engineering</span>
+            </span>
           </div>
           <div className="chat-panel__header-right">
             <button
@@ -730,84 +1006,21 @@ export default function ChatPanel({
               title="Find in chat (Cmd+F)"
               aria-label="Find in chat"
             >
-              <SearchIcon size={12} />
+              <SearchIcon size={13} />
             </button>
-            <button
-              type="button"
-              className="chat-panel__header-new-session-btn"
-              onClick={() => onCreateSession?.()}
-              disabled={Boolean(isAgentRunning)}
-              title="Create a new conversation session in this project"
-            >
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
-              <span>New Session</span>
-            </button>
-            <div className="chat-panel__clear-wrap" ref={clearPopoverRef}>
-              <button
-                type="button"
-                className={`chat-panel__clear-btn ${isClearPopoverOpen ? 'chat-panel__clear-btn--active' : ''}`}
-                onClick={() => setIsClearPopoverOpen((prev) => !prev)}
-                disabled={Boolean(isAgentRunning)}
-                title={
-                  isAgentRunning
-                    ? "Cannot clear context while agent is generating"
-                    : "Clear conversation context in place — drops message history from model memory while keeping workspace files, checkpoints, and git branches intact."
-                }
-                aria-label="Clear conversation context"
-                aria-expanded={isClearPopoverOpen}
-              >
-                <ClearIcon size={12} />
-                <span>Clear</span>
-              </button>
-              {isClearPopoverOpen && (
-                <div className="chat-panel__clear-popover">
-                  <div className="chat-panel__clear-popover-title">Reset Conversation Context?</div>
-                  <div className="chat-panel__clear-popover-desc">
-                    AI memory will be dropped. Your workspace files, git commits, and checkpoints remain safe.
-                  </div>
-                  <div className="chat-panel__clear-popover-actions">
-                    <button
-                      type="button"
-                      className="chat-panel__clear-popover-cancel"
-                      onClick={() => setIsClearPopoverOpen(false)}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      className="chat-panel__clear-popover-confirm"
-                      onClick={handleExecuteClear}
-                    >
-                      Clear Context
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          <button
-            type="button"
-            className="chat-panel__gh-btn"
-            onClick={() => setIsSyncModalOpen(true)}
-            title="Push changes to GitHub or publish repository"
-          >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
-              <path fillRule="evenodd" clipRule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" />
-            </svg>
-            <span>Push</span>
-          </button>
-          <BranchSelector
-            activeBranch={activeBranch}
-            branches={branches}
-            onSelectBranch={onSelectBranch}
-            onDeleteBranch={onDeleteBranch}
-            onOpenTreeView={() => setIsTreeModalOpen(true)}
-            disabled={Boolean(isAgentRunning)}
-          />
-        </div>
+            <ChatHeaderActionsMenu
+              activeBranch={activeBranch}
+              branches={branches}
+              onSelectBranch={onSelectBranch}
+              onDeleteBranch={onDeleteBranch}
+              onOpenTreeView={() => setIsTreeModalOpen(true)}
+              onOpenPush={() => setIsSyncModalOpen(true)}
+              onExecuteClear={handleExecuteClear}
+              isAgentRunning={Boolean(isAgentRunning)}
+            />
+          </div>
       </div>
+        <div className="chat-panel__window">
       {/* Floating Apple-style Glassmorphic Chat Search Bar */}
       {isSearchOpen && (
         <div className="chat-panel__search-bar">
@@ -1181,14 +1394,29 @@ export default function ChatPanel({
             isDragging ? 'chat-panel__input-wrapper--dragging' : ''
           }`}
         >
+          <EngineeringComposerAutocomplete
+            trigger={activeTrigger}
+            items={acItems}
+            selectedIndex={acSelectedIndex}
+            onHoverIndex={setAcSelectedIndex}
+            onSelectItem={(item, method) => applyAutocompleteSelection(item, method)}
+          />
           <textarea
             ref={textareaRef}
             className="chat-panel__input"
             value={input}
             onChange={(e) => {
               setInput(e.target.value);
+              setCursorPos(e.target.selectionStart ?? e.target.value.length);
+              setDismissedTriggerKey(null);
               if (agentStatus === 'done') {
                 onClearStatus?.();
+              }
+            }}
+            onClick={(e) => setCursorPos(e.currentTarget.selectionStart ?? input.length)}
+            onKeyUp={(e) => {
+              if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
+                setCursorPos(e.currentTarget.selectionStart ?? input.length);
               }
             }}
             onKeyDown={handleKeyDown}
@@ -1196,12 +1424,12 @@ export default function ChatPanel({
               !isConnected
                 ? 'Connecting...'
                 : isAgentRunning
-                ? 'Type a message to queue for next turn...'
+                ? 'Queue a message, /command, or @file...'
                 : agentStatus === 'awaiting_human'
-                ? 'Answer in the card above, or type here to chat instead...'
+                ? 'Answer in the card above, or type / or @ here...'
                 : mode === 'plan'
-                ? 'Describe what you want to plan (working tree is read-only)...'
-                : 'Describe a change...'
+                ? 'Describe what to plan, or type / for commands, @ for files...'
+                : 'Describe a change, or type / for commands, @ for files...'
             }
             disabled={!isConnected}
           />
@@ -1209,6 +1437,11 @@ export default function ChatPanel({
           {/* Bottom footer containing Model Selector & Context Gauge chips on left, and send button on right */}
           <div className="chat-panel__input-footer">
             <div className="chat-panel__input-footer-left">
+              {activeShellSigil && (
+                <span className="eng-sigil-pill" title="Direct local execution (omp terminal sigil)">
+                  {activeShellSigil}
+                </span>
+              )}
               <button
                 type="button"
                 className="chat-panel__attach-btn"
@@ -1236,44 +1469,18 @@ export default function ChatPanel({
                 </svg>
               </button>
 
-              <button
-                type="button"
-                className={`chat-panel__mcp-btn ${connectedMcpCount > 0 ? 'chat-panel__mcp-btn--active' : ''}`}
-                onClick={() => setIsMcpModalOpen(true)}
-                title="Connect Model Context Protocol (MCP) servers"
-                aria-label="Connect MCP servers"
-              >
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M12 22v-5"/>
-                  <path d="M9 8V2"/>
-                  <path d="M15 8V2"/>
-                  <path d="M18 8v5a6 6 0 0 1-12 0V8z"/>
-                </svg>
-                <span>MCP</span>
-                {connectedMcpCount > 0 && (
-                  <span className="chat-panel__mcp-badge">{connectedMcpCount}</span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                className={`chat-panel__plugin-btn ${activePluginsCount > 0 ? 'chat-panel__plugin-btn--active' : ''}`}
-                onClick={() => setIsPluginsModalOpen(true)}
-                title="Manage Extensions & Plugins"
-                aria-label="Manage Extensions & Plugins"
-              >
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/>
-                  <line x1="7" y1="7" x2="7.01" y2="7"/>
-                </svg>
-                <span>Plugins</span>
-                {activePluginsCount > 0 && (
-                  <span className="chat-panel__plugin-badge">{activePluginsCount}</span>
-                )}
-              </button>
-
-
-              <ContextGauge telemetry={contextTelemetry} />
+              <ComposerAdvancedMenu
+                variant="chat"
+                modelObj={currentModelObj}
+                models={models}
+                selectedModel={selectedModel}
+                selectedEffort={reasoningEffort}
+                onSelectEffort={onSelectReasoningEffort}
+                mcpCount={connectedMcpCount}
+                onOpenMcp={() => setIsMcpModalOpen(true)}
+                pluginsCount={activePluginsCount}
+                onOpenPlugins={() => setIsPluginsModalOpen(true)}
+              />
 
               <div className="chat-panel__mode-segmented" role="radiogroup" aria-label="Mode">
                 <button
@@ -1356,7 +1563,10 @@ export default function ChatPanel({
             </div>
           </div>
         </div>
+
+        <ContextGauge telemetry={contextTelemetry} />
       </form>
+        </div>
 
       {/* Model Selector Modal */}
       <ModelSelector

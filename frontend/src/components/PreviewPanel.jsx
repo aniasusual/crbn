@@ -2,6 +2,8 @@ import { API_BASE_URL } from '../config';
 import { getAgentaSessionHeaders } from '../lib/agenta-session';
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import CodeExplorerView from './CodeExplorerView';
+import DepartmentDock from './company/DepartmentDock';
+import DepartmentDashboardView from './company/DepartmentDashboardView';
 import {
   MagneticDock,
   DockIconEye,
@@ -35,7 +37,24 @@ const BASE_PRESETS = [
 
 const IPHONE_PRESET = { id: 'mobile', label: 'iPhone 16 Pro', width: 393, height: 852, canRotate: true };
 
-export default function PreviewPanel({ projectName, previewData, _onStopPreview, lastChangeTimestamp, template, onOpenCompany }) {
+export default function PreviewPanel({
+  projectName,
+  previewData,
+  _onStopPreview,
+  lastChangeTimestamp,
+  template,
+  isAgentRunning = false,
+  runningDepartments = {},
+  activeDepartment: controlledDepartment,
+  onSelectDepartment: onSelectControlledDepartment,
+  dashboardUpdateSignal = null,
+  selectedModel = null,
+  reasoningEffort = null,
+  onSelectReasoningEffort = null,
+  models = [],
+  onOpenModelSelector = null,
+  onSendTaskToEngineering = null,
+}) {
   const isMobileApp = template === 'mobile_expo' || template?.includes('mobile');
   const [frameKey, setFrameKey] = useState(0);
   const [isServerReady, setIsServerReady] = useState(false);
@@ -43,8 +62,24 @@ export default function PreviewPanel({ projectName, previewData, _onStopPreview,
   const [isReloading, setIsReloading] = useState(false);
   const [isLandscape, _setIsLandscape] = useState(false);
   const [companyData, setCompanyData] = useState(null);
-  const [isCreatingCompany, setIsCreatingCompany] = useState(false);
+  const [blackboardMetrics, setBlackboardMetrics] = useState(null);
+  const [unreadDepts, setUnreadDepts] = useState({});
+  const [internalDepartment, setInternalDepartment] = useState('engineering');
 
+  const activeDepartment = controlledDepartment || internalDepartment;
+  const handleSelectDepartment = useCallback(
+    (deptId) => {
+      setInternalDepartment(deptId);
+      onSelectControlledDepartment?.(deptId);
+      setUnreadDepts((prev) => {
+        if (!prev[deptId]) return prev;
+        const next = { ...prev };
+        delete next[deptId];
+        return next;
+      });
+    },
+    [onSelectControlledDepartment]
+  );
   const canvasRef = useRef(null);
   const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
 
@@ -68,22 +103,55 @@ export default function PreviewPanel({ projectName, previewData, _onStopPreview,
       setViewportMode('desktop');
     }
   }, [isMobileApp, projectName]);
-  // Fetch company status for current project
+  // Fetch or background-initialize company workspace for current project
   useEffect(() => {
     if (!projectName) {
       setCompanyData(null);
+      setBlackboardMetrics(null);
       return;
     }
     let isMounted = true;
     (async () => {
       try {
         const sessionHeaders = await getAgentaSessionHeaders();
-        const res = await fetch(`${API_BASE_URL}/api/projects/${encodeURIComponent(projectName)}/company`, {
-          headers: sessionHeaders,
-        });
+        const res = await fetch(
+          `${API_BASE_URL}/api/projects/${encodeURIComponent(projectName)}/company`,
+          { headers: sessionHeaders }
+        );
         const data = res.ok ? await res.json() : { exists: false };
-        if (isMounted) {
-          setCompanyData(data.exists ? data.company : null);
+        if (data.exists && data.company) {
+          if (isMounted) {
+            setCompanyData(data.company);
+            if (data.company.blackboardMetrics) {
+              setBlackboardMetrics(data.company.blackboardMetrics);
+            }
+          }
+          return;
+        }
+
+        const formattedName = projectName
+          .split(/[-_]+/)
+          .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+          .join(' ');
+        const initRes = await fetch(
+          `${API_BASE_URL}/api/projects/${encodeURIComponent(projectName)}/company`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...sessionHeaders,
+            },
+            body: JSON.stringify({
+              name: formattedName,
+              tagline: `Autonomous business for ${formattedName}`,
+            }),
+          }
+        );
+        if (initRes.ok && isMounted) {
+          const initData = await initRes.json();
+          if (initData?.company) {
+            setCompanyData(initData.company);
+          }
         }
       } catch {
         if (isMounted) setCompanyData(null);
@@ -94,67 +162,56 @@ export default function PreviewPanel({ projectName, previewData, _onStopPreview,
     };
   }, [projectName]);
 
-  const handleStartOrOpenCompany = useCallback(async () => {
-    if (companyData?.status === 'active' && companyData?.agentaProjectId && companyData?.agentaUrl?.includes('/p/')) {
-      onOpenCompany?.(companyData);
-      return;
-    }
-    if (!projectName || isCreatingCompany) return;
-    setIsCreatingCompany(true);
-    try {
-      const formattedName = projectName
-        .split(/[-_]+/)
-        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-        .join(' ');
+  // Mark unread dot on department squircle when live update arrives while viewing another stage
+  useEffect(() => {
+    const updatedDept = dashboardUpdateSignal?.department;
+    if (!updatedDept || updatedDept === activeDepartment) return;
+    setUnreadDepts((prev) => ({ ...prev, [updatedDept]: true }));
+  }, [dashboardUpdateSignal, activeDepartment]);
 
-      const optimisticCompany = {
-        projectName,
-        name: formattedName,
-        status: 'provisioning',
-        isInitialCreate: true,
-        agentaUrl: 'http://localhost/m',
-      };
-      onOpenCompany?.(optimisticCompany);
-
-      const sessionHeaders = await getAgentaSessionHeaders();
-      const res = await fetch(`${API_BASE_URL}/api/projects/${encodeURIComponent(projectName)}/company`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...sessionHeaders,
-        },
-        body: JSON.stringify({
-          name: formattedName,
-          tagline: `Autonomous business for ${formattedName}`,
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.company) {
-          setCompanyData(data.company);
-          onOpenCompany?.(data.company);
-        }
-      } else {
-        onOpenCompany?.({
-          projectName,
-          name: formattedName,
-          status: 'provisioning',
-          agentaUrl: 'http://localhost/m',
-        });
-      }
-    } catch (err) {
-      console.error('[Company-Dock]', 'Failed to create company:', err);
-      onOpenCompany?.({
-        projectName,
-        name: projectName,
-        status: 'provisioning',
-        agentaUrl: 'http://localhost/m',
-      });
-    } finally {
-      setIsCreatingCompany(false);
-    }
-  }, [companyData, projectName, isCreatingCompany, onOpenCompany]);
-
+  const departmentStates = useMemo(() => {
+    const pendingApprovals = Number(
+      blackboardMetrics?.pendingApprovals ??
+        companyData?.blackboardMetrics?.pendingApprovals ??
+        0
+    );
+    return {
+      hq: {
+        badge: pendingApprovals,
+        isRunning: Boolean(runningDepartments.hq),
+        hasUnread: Boolean(unreadDepts.hq),
+      },
+      engineering: {
+        isRunning: Boolean(isAgentRunning || runningDepartments.engineering),
+      },
+      product: {
+        isRunning: Boolean(runningDepartments.product),
+        hasUnread: Boolean(unreadDepts.product),
+      },
+      growth: {
+        isRunning: Boolean(runningDepartments.growth),
+        hasUnread: Boolean(unreadDepts.growth),
+      },
+      sales: {
+        isRunning: Boolean(runningDepartments.sales),
+        hasUnread: Boolean(unreadDepts.sales),
+      },
+      support: {
+        isRunning: Boolean(runningDepartments.support),
+        hasUnread: Boolean(unreadDepts.support),
+      },
+      finance: {
+        isRunning: Boolean(runningDepartments.finance),
+        hasUnread: Boolean(unreadDepts.finance),
+      },
+    };
+  }, [
+    blackboardMetrics,
+    companyData?.blackboardMetrics,
+    unreadDepts,
+    isAgentRunning,
+    runningDepartments,
+  ]);
 
   // Track canvas size for smooth device fitting
   useEffect(() => {
@@ -417,14 +474,6 @@ export default function PreviewPanel({ projectName, previewData, _onStopPreview,
         tooltip: 'Open in External Browser',
         icon: <DockIconExternal />,
         onClick: handleOpenExternal,
-      },
-      {
-        id: 'company',
-        label: isCreatingCompany ? 'Starting Company...' : (companyData?.status === 'active' && companyData?.agentaProjectId) ? 'Company' : 'Start a Company',
-        tooltip: isCreatingCompany ? 'Setting up Company Workspace...' : (companyData?.status === 'active' && companyData?.agentaProjectId) ? 'Company Dashboard' : 'Start a Company',
-        icon: <DockIconDeploy />,
-        onClick: handleStartOrOpenCompany,
-        isActive: Boolean(companyData?.status === 'active' && companyData?.agentaProjectId),
       }
     );
 
@@ -438,9 +487,6 @@ export default function PreviewPanel({ projectName, previewData, _onStopPreview,
     handleCycleViewport,
     handleManualReload,
     handleOpenExternal,
-    companyData,
-    isCreatingCompany,
-    handleStartOrOpenCompany,
   ]);
 
   // Clean empty state with sanctuary card
@@ -464,38 +510,98 @@ export default function PreviewPanel({ projectName, previewData, _onStopPreview,
 
   return (
     <div className="preview-sooth">
-      {/* Top Subtle Status Pill */}
-      {previewData && (
-        <div className="preview-sooth__top-badge">
-          <div
-            className="preview-sooth__badge-pill"
-            title={
-              `${isServerReady ? `Frontend active on :${previewData.port}` : `Connecting frontend on :${previewData.port}...`}` +
-              (previewData.backend_port
-                ? ` • ${isBackendReady ? `API server active on :${previewData.backend_port}` : `Connecting to API server on :${previewData.backend_port}...`}`
-                : '')
-            }
-          >
-            <span
-              className={`preview-sooth__badge-dot ${!isServerReady ? 'preview-sooth__badge-dot--booting' : ''}`}
-              title={isServerReady ? `Frontend running on :${previewData.port}` : `Starting frontend on :${previewData.port}...`}
-            />
-            <span className="preview-sooth__badge-port">:{previewData.port}</span>
-            {previewData.backend_port && (
-              <span
-                className="preview-sooth__badge-port-sub"
-                title={isBackendReady ? `API Server online on :${previewData.backend_port}` : `API Server connecting on :${previewData.backend_port}...`}
-              >
-                <span
-                  className={`preview-sooth__badge-dot preview-sooth__badge-dot--sub ${!isBackendReady ? 'preview-sooth__badge-dot--booting' : ''}`}
-                />
-                api :{previewData.backend_port}
-              </span>
-            )}
-          </div>
-        </div>
+      {/* Dedicated Vertical Apple OS Department Dock (HQ Parent + 6 Departments) */}
+      {projectName && (
+        <DepartmentDock
+          activeDepartment={activeDepartment}
+          onSelectDepartment={handleSelectDepartment}
+          departmentStates={departmentStates}
+        />
       )}
 
+      <div className="preview-sooth__stage-shell">
+      {activeDepartment !== 'engineering' ? (
+        <DepartmentDashboardView
+          projectName={projectName}
+          department={activeDepartment}
+          companyData={companyData}
+          dashboardUpdateSignal={dashboardUpdateSignal}
+          selectedModel={selectedModel}
+          reasoningEffort={reasoningEffort}
+          onSelectReasoningEffort={onSelectReasoningEffort}
+          models={models}
+          onOpenModelSelector={onOpenModelSelector}
+          onSelectDepartment={handleSelectDepartment}
+          onBlackboardMetricsUpdate={setBlackboardMetrics}
+          onSendTaskToEngineering={onSendTaskToEngineering}
+        />
+      ) : (
+        <>
+      <div className="preview-sooth__top-bar">
+        <div className="preview-sooth__top-bar-left">
+          {previewData ? (
+            <div
+              className="preview-sooth__badge-pill"
+              title={
+                `${isServerReady ? `Frontend active on :${previewData.port}` : `Connecting frontend on :${previewData.port}...`}` +
+                (previewData.backend_port
+                  ? ` • ${isBackendReady ? `API server active on :${previewData.backend_port}` : `Connecting to API server on :${previewData.backend_port}...`}`
+                  : '')
+              }
+            >
+              <span
+                className={`preview-sooth__badge-dot ${!isServerReady ? 'preview-sooth__badge-dot--booting' : ''}`}
+                title={isServerReady ? `Frontend running on :${previewData.port}` : `Starting frontend on :${previewData.port}...`}
+              />
+              <span className="preview-sooth__badge-port">:{previewData.port}</span>
+              {previewData.backend_port && (
+                <span
+                  className="preview-sooth__badge-port-sub"
+                  title={isBackendReady ? `API Server online on :${previewData.backend_port}` : `API Server connecting on :${previewData.backend_port}...`}
+                >
+                  <span
+                    className={`preview-sooth__badge-dot preview-sooth__badge-dot--sub ${!isBackendReady ? 'preview-sooth__badge-dot--booting' : ''}`}
+                  />
+                  api :{previewData.backend_port}
+                </span>
+              )}
+            </div>
+          ) : (
+            <div className="preview-sooth__badge-pill">
+              <span className="preview-sooth__badge-dot preview-sooth__badge-dot--offline" />
+              <span className="preview-sooth__badge-port">Dev server offline</span>
+            </div>
+          )}
+          <span className="preview-sooth__meta-chip">
+            {viewMode === 'code' ? 'Code Inspector' : 'Live Preview'}
+          </span>
+          {viewMode === 'preview' && (
+            <span className="preview-sooth__meta-chip preview-sooth__meta-chip--dim">
+              {isMobileApp ? 'iPhone 16 Pro' : currentConfig.label}
+            </span>
+          )}
+        </div>
+        {previewData?.url && (
+          <div className="preview-sooth__top-bar-right">
+            <button
+              type="button"
+              className="preview-sooth__top-chip-btn"
+              onClick={handleManualReload}
+              title="Reload Preview"
+            >
+              Reload
+            </button>
+            <button
+              type="button"
+              className="preview-sooth__top-chip-btn"
+              onClick={handleOpenExternal}
+              title="Open in External Browser"
+            >
+              Open ↗
+            </button>
+          </div>
+        )}
+      </div>
       {/* Main Sanctuary: Viewport / Code Inspector */}
       <div className="preview-sooth__viewport">
         {viewMode === 'code' ? (
@@ -610,6 +716,9 @@ export default function PreviewPanel({ projectName, previewData, _onStopPreview,
           magneticDistance={120}
           showLabels={true}
         />
+      </div>
+        </>
+      )}
       </div>
     </div>
   );

@@ -39,14 +39,12 @@
   max-height: 84vh;
   display: flex;
   flex-direction: column;
-  background: rgba(10, 10, 14, 0.94);
+  background: rgba(16, 16, 18, 0.94);
   backdrop-filter: blur(48px) saturate(200%);
   -webkit-backdrop-filter: blur(48px) saturate(200%);
   border: none;
   border-radius: 20px;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    0 32px 84px rgba(0, 0, 0, 0.85);
+  box-shadow: none;
   color: #f4f4f5;
   overflow: hidden;
   user-select: none;
@@ -263,8 +261,8 @@
 }
 
 .branch-tree__node--active {
-  background: rgba(255, 255, 255, 0.09) !important;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2) !important;
+  background: rgba(255, 255, 255, 0.12) !important;
+  box-shadow: none !important;
 }
 
 /* Ports */
@@ -304,8 +302,8 @@
   font-size: 0.625rem;
   font-weight: 600;
   color: #60a5fa;
-  background: rgba(96, 165, 250, 0.12);
-  border: 1px solid rgba(96, 165, 250, 0.25);
+  background: rgba(96, 165, 250, 0.14);
+  border: none;
   border-radius: 9999px;
   padding: 1px 7px;
   margin-top: 6px;
@@ -436,7 +434,7 @@
   flex-direction: column;
   justify-content: space-between;
   gap: 0.375rem;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  box-shadow: none;
 }
 
 .branch-tree__inline-input {
@@ -520,13 +518,11 @@
   display: flex;
   align-items: center;
   gap: 0.375rem;
-  background: rgba(14, 14, 18, 0.75);
+  background: rgba(16, 16, 18, 0.85);
   backdrop-filter: blur(32px);
   -webkit-backdrop-filter: blur(32px);
   border: none;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 12px 36px rgba(0, 0, 0, 0.5);
+  box-shadow: none;
   padding: 0.3125rem 0.5rem;
   border-radius: 9999px;
   z-index: 50;

@@ -1,0 +1,3021 @@
+/* ============================================================================
+   80degrees — App-Wide Three-Atmosphere Adaptation Layer
+   Ensures complete consistency, crisp contrast, zero borders & zero shadows
+   across Light (Day), Evening (Dusk), and Dark (Night) in every view & modal.
+   ============================================================================ */
+
+/* ----------------------------------------------------------------------------
+   1. Workspace Splitter & Sessions Drawer
+   ---------------------------------------------------------------------------- */
+.workspace__splitter::after {
+  background: var(--app-surface-active);
+}
+
+.workspace__splitter:hover::after,
+.workspace__splitter:active::after {
+  background: var(--red);
+}
+
+.sessions-drawer__title {
+  color: var(--ink-3);
+}
+
+.sessions-drawer__count,
+.sessions-drawer__collapsed-badge {
+  color: var(--ink-2);
+  background: var(--app-surface-card);
+}
+
+.sessions-drawer__new-btn,
+.sessions-drawer__collapsed-new-btn {
+  background: var(--app-surface-card);
+  color: var(--ink);
+}
+
+.sessions-drawer__new-btn:hover:not(:disabled),
+.sessions-drawer__collapsed-new-btn:hover:not(:disabled) {
+  background: var(--app-cta-bg);
+  color: var(--app-cta-fg);
+}
+
+.sessions-drawer__toggle-btn,
+.sessions-drawer__expand-btn,
+.sessions-drawer__action-btn {
+  color: var(--ink-3);
+}
+
+.sessions-drawer__toggle-btn:hover,
+.sessions-drawer__expand-btn:hover,
+.sessions-drawer__action-btn:hover {
+  color: var(--ink);
+  background: var(--app-surface-hover);
+}
+
+.sessions-drawer__filter-input {
+  background: var(--app-surface);
+  color: var(--ink);
+}
+
+.sessions-drawer__filter-input::placeholder {
+  color: var(--ink-soft);
+}
+
+.sessions-drawer__filter-input:focus {
+  background: var(--app-surface-card);
+}
+
+.sessions-drawer__filter-icon,
+.sessions-drawer__filter-clear,
+.sessions-drawer__empty,
+.sessions-drawer__item-meta {
+  color: var(--ink-3);
+}
+
+.sessions-drawer__item:hover {
+  background: var(--app-surface);
+}
+
+.sessions-drawer__item--active,
+.sessions-drawer__item--active:hover {
+  background: var(--app-surface-active);
+}
+
+.sessions-drawer__item-title {
+  color: var(--ink-2);
+}
+
+.sessions-drawer__item--active .sessions-drawer__item-title {
+  color: var(--ink);
+}
+
+.sessions-drawer__item--active .sessions-drawer__item-meta {
+  color: var(--ink-2);
+}
+
+.sessions-drawer__rename-input {
+  color: var(--ink);
+  background: var(--app-surface-card);
+}
+
+/* ----------------------------------------------------------------------------
+   2. Engineering Chat Panel, Menus & Composer
+   ---------------------------------------------------------------------------- */
+.chat-panel__search-toggle-btn,
+.crbn-chat-menu__trigger {
+  background: var(--app-surface);
+  color: var(--ink-2);
+}
+
+.chat-panel__search-toggle-btn:hover,
+.chat-panel__search-toggle-btn--active,
+.crbn-chat-menu__trigger:hover,
+.crbn-chat-menu__trigger.is-open {
+  background: var(--app-surface-hover);
+  color: var(--ink);
+}
+
+.chat-panel__dept-chip,
+.preview-sooth__meta-chip,
+.preview-sooth__top-chip-btn,
+.dept-stage__status-pill {
+  background: var(--app-surface-card);
+  color: var(--ink);
+}
+
+.chat-panel__branch-chip,
+.preview-sooth__meta-chip--dim {
+  background: var(--app-surface);
+  color: var(--ink-2);
+}
+
+.preview-sooth__top-chip-btn:hover {
+  background: var(--app-surface-hover);
+  color: var(--ink);
+}
+
+.dept-specialist-pill__initials {
+  color: var(--red);
+}
+
+.chat-panel__search-bar {
+  background: var(--app-surface-card);
+}
+
+.chat-panel__search-icon,
+.chat-panel__search-counter {
+  color: var(--ink-3);
+}
+
+.chat-panel__search-input {
+  color: var(--ink);
+}
+
+.chat-panel__search-input::placeholder {
+  color: var(--ink-soft);
+}
+
+.chat-panel__search-nav-btn,
+.chat-panel__search-close-btn {
+  background: var(--app-surface);
+  color: var(--ink-2);
+}
+
+.chat-panel__search-nav-btn:hover:not(:disabled),
+.chat-panel__search-close-btn:hover {
+  background: var(--app-surface-hover);
+  color: var(--ink);
+}
+
+.chat-panel__empty-sparkle {
+  background: var(--app-surface-card);
+  color: var(--red);
+}
+
+.chat-panel__empty-title {
+  font-family: var(--font-serif);
+  font-weight: 450;
+  font-size: 20px;
+  color: var(--ink);
+}
+
+.chat-panel__empty-desc {
+  color: var(--ink-2);
+}
+
+.chat-panel__empty-suggestion-pill {
+  background: var(--app-surface);
+  color: var(--ink-2);
+}
+
+.chat-panel__empty-suggestion-pill:hover {
+  background: var(--app-surface-hover);
+  color: var(--ink);
+}
+
+.chat-panel__empty-suggestion-arrow {
+  color: var(--red);
+}
+
+.chat-panel__status-strip--online,
+.chat-panel__status-strip--done {
+  background: var(--app-surface);
+  color: var(--ink-2);
+}
+
+.chat-panel__status-strip--generating {
+  background: var(--status-green-bg);
+  color: var(--status-green-fg);
+}
+
+.chat-panel__status-strip--awaiting_human,
+.chat-panel__status-strip--retrying {
+  background: var(--status-amber-bg);
+  color: var(--status-amber-fg);
+}
+
+.chat-panel__status-strip--offline,
+.chat-panel__status-strip--error {
+  background: var(--status-red-bg);
+  color: var(--status-red-fg);
+}
+
+.chat-panel__reconnect-btn {
+  background: var(--app-surface-card);
+  color: var(--ink);
+}
+
+.chat-panel__input-wrapper {
+  background: var(--app-surface);
+}
+
+.chat-panel__input-wrapper:focus-within,
+.chat-panel__input-wrapper--dragging {
+  background: var(--app-surface-card);
+}
+
+.chat-panel__input {
+  color: var(--ink);
+  caret-color: var(--red);
+}
+
+.chat-panel__input::placeholder {
+  color: var(--ink-soft);
+}
+
+.chat-panel__attach-btn,
+.chat-panel__model-pill,
+.chat-panel__mcp-btn,
+.chat-panel__plugin-btn,
+.crbn-adv-menu__trigger,
+.crbn-adv-menu--chat .crbn-adv-menu__trigger,
+.crbn-effort__pill,
+.context-gauge__btn {
+  background: var(--app-surface-card);
+  color: var(--ink-2);
+}
+
+.chat-panel__attach-btn:hover,
+.chat-panel__model-pill:hover,
+.chat-panel__mcp-btn:hover,
+.chat-panel__plugin-btn:hover,
+.crbn-adv-menu__trigger:hover,
+.crbn-adv-menu__trigger.is-open,
+.crbn-effort__pill:hover,
+.crbn-effort__pill.is-open,
+.context-gauge__btn:hover,
+.context-gauge__btn--active {
+  background: var(--app-surface-hover);
+  color: var(--ink);
+}
+
+.chat-panel__model-pill-icon,
+.crbn-adv-menu__trigger-icon,
+.crbn-effort__icon {
+  color: var(--red);
+}
+
+.crbn-adv-menu__trigger-tag {
+  background: var(--app-surface-hover);
+  color: var(--ink);
+}
+
+.chat-panel__mode-segmented {
+  background: var(--app-surface-card);
+}
+
+.chat-panel__mode-seg-btn {
+  color: var(--ink-3);
+}
+
+.chat-panel__mode-seg-btn:hover {
+  color: var(--ink);
+}
+
+.chat-panel__mode-seg-btn--active,
+.chat-panel__mode-seg-btn--active-plan {
+  background: var(--app-surface-active);
+  color: var(--ink);
+}
+
+.chat-panel__mode-seg-btn--active-plan svg {
+  stroke: var(--red);
+}
+
+.chat-panel__plan-mode-banner {
+  background: var(--red-subtle);
+  color: var(--red);
+}
+
+.chat-panel__plan-mode-banner-icon {
+  stroke: var(--red);
+}
+
+.chat-panel__send:not(.chat-panel__send--stop) {
+  background: var(--app-cta-bg);
+  color: var(--app-cta-fg);
+}
+
+.chat-panel__send:not(.chat-panel__send--stop):hover:not(:disabled) {
+  background: var(--app-cta-hover);
+}
+
+.chat-panel__send:disabled {
+  background: var(--app-surface-card);
+  color: var(--ink-soft);
+}
+
+.chat-panel__load-older-btn {
+  background: var(--app-surface-card);
+  color: var(--ink-2);
+}
+
+.chat-panel__load-older-btn:hover {
+  background: var(--app-surface-hover);
+  color: var(--ink);
+}
+
+.chat-panel__scroll-bottom-btn,
+.chat-panel__undo-toast {
+  background: var(--app-popover-bg);
+  color: var(--ink);
+}
+
+.chat-panel__undo-toast-btn {
+  background: var(--app-surface-card);
+  color: var(--ink);
+}
+
+/* Popover Menus (Chat Actions, Advanced Options, Effort, Context Gauge) */
+.crbn-chat-menu__popover,
+.crbn-adv-menu__popover,
+.crbn-effort__menu,
+.context-gauge__popover {
+  background: var(--app-popover-bg);
+  color: var(--ink);
+}
+
+.crbn-chat-menu__section-title,
+.crbn-adv-menu__section-title,
+.crbn-effort__menu-header,
+.context-gauge__popover-title {
+  color: var(--ink-2);
+}
+
+.crbn-adv-menu__section-hint,
+.crbn-chat-menu__row-sub,
+.crbn-adv-menu__row-sub,
+.crbn-effort__item-desc,
+.context-gauge__row-key,
+.context-gauge-line__tokens {
+  color: var(--ink-3);
+}
+
+.co-chat .ln-turn--user {
+  background: var(--user-bubble-bg) !important;
+  color: var(--user-bubble-fg) !important;
+}
+
+.co-chat .ln-turn--user:hover {
+  background: var(--user-bubble-hover) !important;
+}
+
+.co-chat .ln-turn--user,
+.co-chat .ln-turn--user .ln-turn__body,
+.co-chat .ln-turn--user .markdown-body,
+.co-chat .ln-turn--user .markdown-body p {
+  color: var(--user-bubble-fg) !important;
+}
+
+.crbn-chat-menu__tree-btn {
+  background: var(--app-surface-card);
+  color: var(--ink);
+}
+
+.crbn-chat-menu__tree-btn:hover {
+  background: var(--app-surface-hover);
+}
+
+.crbn-chat-menu__branch-item,
+.crbn-chat-menu__row,
+.crbn-adv-menu__row,
+.crbn-effort__item {
+  color: var(--ink-2);
+}
+
+.crbn-chat-menu__branch-item:hover:not(.is-disabled),
+.crbn-chat-menu__row:hover:not(:disabled),
+.crbn-adv-menu__row:hover,
+.crbn-effort__item:hover {
+  background: var(--app-surface-hover);
+  color: var(--ink);
+}
+
+.crbn-chat-menu__branch-item.is-active,
+.crbn-effort__item.is-selected {
+  background: var(--app-surface-active);
+  color: var(--ink);
+}
+
+.crbn-chat-menu__row-title,
+.crbn-adv-menu__row-title,
+.crbn-effort__item-title,
+.context-gauge__row-val {
+  color: var(--ink);
+}
+
+.crbn-chat-menu__row-icon,
+.crbn-adv-menu__row-icon {
+  background: var(--app-surface-card);
+  color: var(--ink-2);
+}
+
+.crbn-chat-menu__check,
+.crbn-effort__check {
+  color: var(--red);
+}
+
+.crbn-chat-menu__divider,
+.crbn-adv-menu__divider {
+  background: var(--app-surface-card);
+}
+
+.crbn-adv-menu__effort-pills {
+  background: var(--app-surface);
+}
+
+.crbn-adv-menu__effort-pill {
+  color: var(--ink-3);
+}
+
+.crbn-adv-menu__effort-pill:hover {
+  color: var(--ink);
+  background: var(--app-surface);
+}
+
+.crbn-adv-menu__effort-pill.is-selected {
+  background: var(--app-surface-active);
+  color: var(--ink);
+}
+
+.crbn-chat-menu__confirm {
+  background: var(--app-surface);
+}
+
+.crbn-chat-menu__confirm-title {
+  color: var(--ink);
+}
+
+.crbn-chat-menu__confirm-desc {
+  color: var(--ink-2);
+}
+
+.crbn-chat-menu__confirm-cancel {
+  background: var(--app-surface-card);
+  color: var(--ink);
+}
+
+.crbn-chat-menu__confirm-danger {
+  background: var(--status-red-bg);
+  color: var(--status-red-fg);
+}
+
+/* ----------------------------------------------------------------------------
+   3. Chat Messages, Tool Cards, Docks & Markdown
+   ---------------------------------------------------------------------------- */
+.chat-msg--user .chat-msg__box--user,
+.chat-msg__box.chat-msg__box--user {
+  background: var(--user-bubble-bg) !important;
+  color: var(--user-bubble-fg) !important;
+}
+
+.chat-msg--user .chat-msg__box--user:hover,
+.chat-msg__box.chat-msg__box--user:hover {
+  background: var(--user-bubble-hover) !important;
+}
+
+.chat-msg__user-icon,
+.chat-msg__assistant-icon {
+  background: var(--app-surface-card);
+  color: var(--ink-2);
+}
+
+.chat-msg--assistant,
+.markdown-body {
+  color: var(--ink);
+}
+
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4 {
+  color: var(--ink);
+}
+
+.markdown-body pre {
+  background: var(--app-surface);
+  color: var(--ink);
+}
+
+.markdown-body code {
+  background: var(--app-surface-card);
+  color: var(--ink);
+}
+
+.markdown-body blockquote {
+  background: var(--app-surface);
+  color: var(--ink-2);
+}
+
+.markdown-body th {
+  background: var(--app-surface);
+  color: var(--ink);
+}
+
+.markdown-body hr {
+  background: var(--app-surface-card);
+}
+
+.chat-msg__box,
+omp-tool-view .tv-card,
+.tv-card {
+  background: var(--app-surface) !important;
+  color: var(--ink) !important;
+}
+
+.chat-msg__box:hover,
+omp-tool-view .tv-card:hover,
+.tv-card:hover {
+  background: var(--app-surface-card) !important;
+}
+
+.chat-msg__header {
+  color: var(--ink);
+}
+
+.chat-msg__file-badge {
+  background: var(--app-surface-card);
+  color: var(--ink-2);
+}
+
+.chat-msg__details,
+.chat-msg__thinking-content,
+omp-tool-view .tv-out,
+.tv-out,
+.chat-msg__diff-preview {
+  background: var(--app-surface-card) !important;
+  color: var(--ink-2) !important;
+}
+
+.chat-msg__time,
+.chat-msg--status,
+.chat-msg__chevron {
+  color: var(--ink-3);
+}
+
+.chat-msg__copy {
+  color: var(--ink-3);
+}
+
+.chat-msg__copy:hover {
+  background: var(--app-surface-hover);
+  color: var(--ink);
+}
+
+.chat-msg__loading-box {
+  background: var(--app-surface);
+}
+
+.chat-msg__dot {
+  background: var(--red);
+}
+
+.chat-msg__loading-text {
+  color: var(--ink-2);
+}
+
+/* Interactive Cards (Todo, Queue, Ask, Plan Proposal, Command Approval, Subagent) */
+.todo-card,
+.queue-card,
+.ask-card,
+.plan-proposal-card,
+.chat-msg__box--ask_human {
+  background: var(--app-surface);
+  color: var(--ink);
+}
+
+.todo-card__title,
+.queue-card__title,
+.ask-card__title,
+.plan-proposal-card__subtext {
+  color: var(--ink-3);
+}
+
+.todo-card__preview-text,
+.todo-card__phase-name,
+.queue-card__item-text,
+.plan-proposal-card__heading,
+.ask-human__question-title,
+.ask-human__option-label {
+  color: var(--ink);
+}
+
+.todo-card__live-dot {
+  background: var(--red);
+}
+
+.command-approval-inline {
+  background: var(--app-popover-bg);
+  color: var(--ink);
+}
+
+.command-approval-inline .reason-text,
+.command-approval-inline .command-box code {
+  color: var(--ink);
+}
+
+.command-approval-inline .command-box {
+  background: var(--app-surface);
+}
+
+.subagent-panel-overlay {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.subagent-panel__title {
+  color: var(--ink);
+}
+
+/* ----------------------------------------------------------------------------
+   4. Preview Panel, Code Explorer & Floating Docks
+   ---------------------------------------------------------------------------- */
+.preview-sooth {
+  --sooth-bg: var(--paper);
+  --sooth-mat-bg: var(--paper);
+  --sooth-fg: var(--ink);
+  --sooth-fg-dim: var(--ink-2);
+  --sooth-fg-muted: var(--ink-3);
+  --sooth-fg-faint: var(--ink-soft);
+}
+
+.preview-sooth__badge-pill {
+  background: var(--app-popover-bg);
+  color: var(--ink-2);
+}
+
+.preview-sooth__badge-pill:hover {
+  background: var(--app-surface-hover);
+}
+
+.preview-sooth__badge-port {
+  color: var(--ink);
+}
+
+.preview-sooth__badge-port-sub {
+  color: var(--ink-3);
+}
+
+.magnetic-dock-container--glass {
+  background: var(--app-popover-bg);
+}
+
+.magnetic-dock-surface {
+  background: var(--app-surface-card);
+}
+
+.magnetic-dock-item:hover .magnetic-dock-surface {
+  background: var(--app-surface-hover);
+}
+
+.magnetic-dock-item--active .magnetic-dock-surface {
+  background: var(--app-surface-active);
+}
+
+.magnetic-dock-icon {
+  color: var(--ink-2);
+}
+
+.magnetic-dock-item:hover .magnetic-dock-icon,
+.magnetic-dock-item--active .magnetic-dock-icon {
+  color: var(--ink);
+}
+
+.magnetic-dock-active-dot,
+.dept-dock-item__active-dot {
+  background: var(--red);
+}
+
+.magnetic-dock-tooltip,
+.magnetic-dock-tooltip-arrow,
+.dept-dock-tooltip,
+.dept-dock-tooltip__arrow {
+  background: var(--app-popover-bg);
+  color: var(--ink);
+}
+
+.dept-dock-tooltip__title {
+  color: var(--ink);
+}
+
+.dept-dock-tooltip__sub {
+  color: var(--ink-2);
+}
+
+.dept-dock {
+  background: var(--app-surface);
+}
+
+/* Code Explorer IDE */
+.code-ide {
+  color: var(--ink);
+}
+
+.code-ide__project-badge,
+.code-ide__subbar,
+.code-ide__status-bar {
+  color: var(--ink-3);
+}
+
+.code-ide__tool-btn,
+.code-ide__action-mini,
+.code-ide__tab,
+.code-ide__tree-node {
+  color: var(--ink-2);
+}
+
+.code-ide__tool-btn:hover,
+.code-ide__action-mini:hover,
+.code-ide__tab:hover,
+.code-ide__tree-node:hover {
+  background: var(--app-surface-hover);
+  color: var(--ink);
+}
+
+.code-ide__tab--active {
+  background: var(--app-surface-active) !important;
+  color: var(--ink) !important;
+}
+
+.code-ide__tree-node--active {
+  background: var(--red-subtle) !important;
+  color: var(--red) !important;
+}
+
+.code-ide__tree-node--active::before {
+  background: var(--red);
+}
+
+.code-ide__search-box {
+  background: var(--app-surface);
+}
+
+.code-ide__search-box:focus-within {
+  background: var(--app-surface-card);
+}
+
+.code-ide__search-input,
+.code-ide__crumb-current,
+.code-ide__pre {
+  color: var(--ink);
+}
+
+.code-ide__search-input::placeholder,
+.code-ide__gutter {
+  color: var(--ink-soft);
+}
+
+.code-ide__textarea {
+  caret-color: var(--red);
+}
+
+.code-ide__save-btn {
+  background: var(--app-surface-card);
+  color: var(--ink-2);
+}
+
+.code-ide__save-btn:hover {
+  background: var(--app-surface-hover);
+  color: var(--ink);
+}
+
+/* Warm-Paper Syntax Palette for Light & Evening Modes */
+:root[data-theme='light'] .code-ide__pre .token.comment,
+:root[data-theme='evening'] .code-ide__pre .token.comment {
+  color: var(--ink-soft);
+}
+
+:root[data-theme='light'] .code-ide__pre .token.punctuation,
+:root[data-theme='evening'] .code-ide__pre .token.punctuation {
+  color: var(--ink-3);
+}
+
+:root[data-theme='light'] .code-ide__pre .token.property,
+:root[data-theme='light'] .code-ide__pre .token.tag,
+:root[data-theme='light'] .code-ide__pre .token.boolean,
+:root[data-theme='light'] .code-ide__pre .token.number,
+:root[data-theme='light'] .code-ide__pre .token.constant,
+:root[data-theme='evening'] .code-ide__pre .token.property,
+:root[data-theme='evening'] .code-ide__pre .token.tag,
+:root[data-theme='evening'] .code-ide__pre .token.boolean,
+:root[data-theme='evening'] .code-ide__pre .token.number,
+:root[data-theme='evening'] .code-ide__pre .token.constant {
+  color: var(--red);
+}
+
+:root[data-theme='light'] .code-ide__pre .token.selector,
+:root[data-theme='light'] .code-ide__pre .token.attr-name,
+:root[data-theme='light'] .code-ide__pre .token.string,
+:root[data-theme='evening'] .code-ide__pre .token.selector,
+:root[data-theme='evening'] .code-ide__pre .token.attr-name,
+:root[data-theme='evening'] .code-ide__pre .token.string {
+  color: #2f6b3c;
+}
+
+:root[data-theme='light'] .code-ide__pre .token.keyword,
+:root[data-theme='light'] .code-ide__pre .token.atrule,
+:root[data-theme='evening'] .code-ide__pre .token.keyword,
+:root[data-theme='evening'] .code-ide__pre .token.atrule {
+  color: #5b3b8c;
+}
+
+:root[data-theme='light'] .code-ide__pre .token.function,
+:root[data-theme='light'] .code-ide__pre .token.class-name,
+:root[data-theme='evening'] .code-ide__pre .token.function,
+:root[data-theme='evening'] .code-ide__pre .token.class-name {
+  color: #8f4914;
+}
+
+:root[data-theme='light'] .code-ide__pre .token.operator,
+:root[data-theme='light'] .code-ide__pre .token.variable,
+:root[data-theme='evening'] .code-ide__pre .token.operator,
+:root[data-theme='evening'] .code-ide__pre .token.variable {
+  color: #1d5a7a;
+}
+
+/* ----------------------------------------------------------------------------
+   5. Company Chat, Department Dashboards, Blackboard & Agent Spec Drawer
+   ---------------------------------------------------------------------------- */
+.ln-company-shell,
+.co-chat,
+.dept-stage {
+  --ln-bg-sidebar: var(--paper);
+  --ln-bg-canvas: var(--paper);
+  --ln-bg-surface: var(--app-surface);
+  --ln-bg-elevated: var(--app-surface-card);
+  --ln-hover: var(--app-surface-hover);
+  --ln-active: var(--app-surface-active);
+  --ln-fg: var(--ink);
+  --ln-fg-secondary: var(--ink-2);
+  --ln-fg-muted: var(--ink-3);
+  --ln-accent: var(--red);
+  --ln-accent-hover: var(--red-hover);
+  color: var(--ink);
+}
+
+.ag-bb-theme-dark {
+  --ag-bb-bg: transparent;
+  --ag-bb-sidebar: transparent;
+  --ag-bb-raised: var(--app-surface);
+  --ag-bb-card: var(--app-surface-card);
+  --ag-bb-inset: var(--app-surface);
+  --ag-bb-fg: var(--ink);
+  --ag-bb-fg-secondary: var(--ink-2);
+  --ag-bb-fg-tertiary: var(--ink-3);
+  --ag-bb-placeholder: var(--ink-soft);
+  --ag-bb-accent-hover: var(--app-surface-hover);
+  --ag-bb-primary: var(--red);
+  --ag-bb-primary-hover: var(--red-hover);
+  --ag-bb-primary-fg: #faf8f2;
+  --ag-bb-chip-bg: var(--app-surface-card);
+}
+
+.co-chat__header-name,
+.co-chat__empty-title,
+.co-composer__input,
+.dept-stage__title,
+.dept-kpi-card__value,
+.dept-card__title,
+.dept-reader-title {
+  color: var(--ink);
+}
+
+.co-chat__header-sub,
+.co-chat__empty-desc,
+.dept-stage__subtitle,
+.dept-stage__summary-text,
+.dept-kpi-card__label,
+.dept-checklist__title,
+.dept-table td,
+.dept-markdown,
+.dept-reader-body {
+  color: var(--ink-2);
+}
+
+.dept-stage__updated,
+.dept-kpi-card__meta,
+.dept-card__count,
+.dept-checklist__sub,
+.dept-table th,
+.co-composer__input::placeholder {
+  color: var(--ink-3);
+}
+
+.co-chat__action-btn,
+.co-chat__channel-pill,
+.co-chat__starter-btn,
+.co-chat__bridge-card,
+.co-composer,
+.dept-stage__mount-pill,
+.dept-specialist-pill,
+.dept-stage__btn,
+.dept-stage__summary-bar,
+.dept-kpi-card,
+.dept-card,
+.dept-checklist__row,
+.dept-hq-blackboard {
+  background: var(--app-surface);
+  color: var(--ink);
+}
+
+.co-composer:focus-within,
+.co-chat__action-btn:hover,
+.co-chat__channel-pill:hover,
+.co-chat__starter-btn:hover,
+.dept-specialist-pill:hover,
+.dept-stage__btn:hover,
+.dept-checklist__row:hover {
+  background: var(--app-surface-card);
+  color: var(--ink);
+}
+
+.co-chat__channel-pill--active,
+.dept-specialist-pill--active {
+  background: var(--app-surface-active);
+  color: var(--ink);
+}
+
+.co-composer__target-pill,
+.co-composer__file-chip,
+.co-composer__icon-btn,
+.co-composer__model-pill,
+.dept-checklist__owner,
+.dept-artifact-link,
+.dept-checklist__check {
+  background: var(--app-surface-card);
+  color: var(--ink);
+}
+
+.co-composer__send-btn,
+.dept-stage__btn--active {
+  background: var(--app-cta-bg);
+  color: var(--app-cta-fg);
+}
+
+.co-mention-menu,
+.ag-chat-session-dropdown {
+  background: var(--app-popover-bg);
+  color: var(--ink);
+}
+
+.ag-activity,
+.ag-dock-card,
+.ag-tool-io__pre {
+  background: var(--app-surface);
+  color: var(--ink);
+}
+
+.ag-dock-btn {
+  background: var(--app-surface-card);
+  color: var(--ink);
+}
+
+.ag-dock-btn--primary {
+  background: var(--red);
+  color: #faf8f2;
+}
+
+.dept-drawer-sheet,
+.ag-spec-panel,
+.ag-spec-top-header,
+.ag-inst-drawer,
+.ag-int-drawer,
+.ag-sub-add-drawer,
+.ag-sub-detail-drawer,
+.ag-mp-drawer {
+  --ag-surface-body: var(--paper);
+  --ag-surface-card: var(--app-surface-card);
+  --ag-surface-input: var(--app-surface);
+  --ag-text: var(--ink);
+  --ag-text-secondary: var(--ink-2);
+  --ag-text-tertiary: var(--ink-3);
+  --ag-accent: var(--red);
+  --ag-accent-hover: var(--red-hover);
+  background: var(--paper) !important;
+  color: var(--ink);
+}
+
+.ag-spec-modal,
+.ag-mp-popover,
+.ag-spec-picker-popover,
+.ag-int-connect-modal {
+  background: var(--app-popover-bg) !important;
+  color: var(--ink);
+}
+
+/* ----------------------------------------------------------------------------
+   6. Modals & Preparation Screen Adaptation for Light & Evening Modes
+   ---------------------------------------------------------------------------- */
+.degrees-prep-screen {
+  background-color: var(--paper);
+  color: var(--ink);
+}
+
+.degrees-prep-heading,
+.degrees-prep-line-row--active .degrees-prep-line-text {
+  color: var(--ink);
+}
+
+.degrees-prep-kicker,
+.degrees-prep-line-row--completed .degrees-prep-line-text,
+.degrees-prep-log-text {
+  color: var(--ink-2);
+}
+
+.degrees-prep-log-box {
+  background: var(--app-surface);
+}
+
+:root[data-theme='light'],
+:root[data-theme='evening'] {
+  .models-dialog-backdrop,
+  .shadcn-dialog-backdrop,
+  .apikey-dialog-backdrop,
+  .gh-conn-dialog-backdrop,
+  .gh-dialog-backdrop,
+  .mcp-dialog-backdrop,
+  .plugins-dialog-backdrop,
+  .omni-dialog-backdrop,
+  .branch-dialog-backdrop,
+  .llm-debug-overlay,
+  .chat-msg__rewind-backdrop {
+    background: var(--app-modal-backdrop);
+  }
+
+  .models-dialog-panel,
+  .shadcn-dialog-panel,
+  .apikey-dialog-panel,
+  .gh-conn-dialog-panel,
+  .gh-dialog-panel,
+  .mcp-dialog-panel,
+  .plugins-dialog-panel,
+  .omni-dialog-panel,
+  .branch-dialog-panel,
+  .llm-debug-modal,
+  .chat-msg__rewind-modal,
+  .chat-msg__branch-modal {
+    background: var(--app-popover-bg);
+    color: var(--ink);
+  }
+
+  .models-dialog-title,
+  .models-dialog-title-serif,
+  .shadcn-dialog-title,
+  .apikey-dialog-title,
+  .gh-connect-title,
+  .gh-sync-title,
+  .mcp-dialog-title,
+  .plugins-dialog-title,
+  .omni-dialog-title,
+  .branch-tree__title,
+  .chat-msg__rewind-title {
+    color: var(--ink);
+  }
+
+  .models-dialog-description,
+  .shadcn-dialog-description,
+  .apikey-dialog-description,
+  .gh-connect-subtitle,
+  .gh-sync-subtitle,
+  .mcp-dialog-description,
+  .plugins-dialog-description,
+  .omni-dialog-description,
+  .branch-tree__subtitle,
+  .chat-msg__rewind-desc {
+    color: var(--ink-2);
+  }
+
+  .models-search-input,
+  .apikey-search-input,
+  .mcp-search-input,
+  .plugins-search-input {
+    background: var(--app-surface);
+    color: var(--ink);
+  }
+
+  .models-search-input::placeholder,
+  .apikey-search-input::placeholder,
+  .mcp-search-input::placeholder,
+  .plugins-search-input::placeholder {
+    color: var(--ink-soft);
+  }
+
+  .models-dialog-close,
+  .shadcn-dialog-close,
+  .apikey-dialog-close,
+  .gh-connect-close,
+  .gh-sync-close-btn,
+  .mcp-dialog-close,
+  .plugins-dialog-close,
+  .omni-dialog-close,
+  .branch-tree__close-btn {
+    background: var(--app-surface-card);
+    color: var(--ink-2);
+  }
+}
+
+/* ----------------------------------------------------------------------------
+   7. Exhaustive Component & Modal Contrast Mapping (Light & Evening Modes)
+   ---------------------------------------------------------------------------- */
+:root[data-theme='light'],
+:root[data-theme='evening'] {
+  .sessions-drawer__title,
+  .sessions-drawer__toggle-btn,
+  .sessions-drawer__filter-clear,
+  .sessions-drawer__action-btn,
+  .sessions-drawer__item--active .sessions-drawer__item-meta,
+  .sessions-drawer__expand-btn,
+  .gh-connect-subtitle,
+  .gh-connect-user-login,
+  .gh-connect-profile-link,
+  .gh-connect-stat-label,
+  .gh-connect-token-link,
+  .gh-connect-help-text,
+  .context-gauge-line__tokens,
+  .context-gauge__row-key,
+  .plugins-dialog-subtitle,
+  .plugins-search-icon,
+  .plugins-search-clear,
+  .plugin-card-version,
+  .plugin-card-desc,
+  .plugins-dialog-empty-desc,
+  .plugins-form-desc,
+  .plugins-mkt-suggestions-label,
+  .ask-card__title,
+  .ask-card__qindex,
+  .ask-card__option-desc,
+  .mcp-dialog-subtitle,
+  .mcp-dialog-empty-desc,
+  .mcp-dialog-empty p,
+  .mcp-server-tools-toggle,
+  .mcp-tools-toggle-icon,
+  .mcp-tools-empty,
+  .mcp-tool-label,
+  .mcp-quick-command-hint,
+  .mcp-presets-cat-pill,
+  .mcp-preset-desc,
+  .mcp-form-hint,
+  .crbn-chat-menu__branch-icon,
+  .crbn-chat-menu__branch-delete,
+  .crbn-chat-menu__row-sub,
+  .preview-sooth__meta-chip--dim,
+  .preview-sooth__badge-port-sub,
+  .code-ide__tool-btn,
+  .code-ide__search-icon,
+  .code-ide__search-clear,
+  .code-ide__chevron,
+  .code-ide__node-action-btn,
+  .code-ide__tab-close,
+  .code-ide__subbar,
+  .code-ide__action-mini,
+  .code-ide__binary-meta,
+  .code-ide__empty-state,
+  .code-ide__status-bar,
+  .gh-sync-parent-hint,
+  .gh-sync-loading,
+  .gh-sync-unauth-desc,
+  .gh-sync-info-desc,
+  .gh-sync-input-prefix,
+  .gh-sync-radio-desc,
+  .gh-sync-meta-note,
+  .gh-sync-remote-label,
+  .gh-sync-branch-tree-toggle,
+  .gh-sync-branch-parent,
+  .gh-sync-stat-header,
+  .gh-sync-stat-hint,
+  .gh-sync-commit-date,
+  .degrees-prep-kicker,
+  .degrees-prep-line-row--pending .degrees-prep-line-text,
+  .attachment-ribbon__file-size,
+  .attachment-ribbon__remove-chip-btn,
+  .queue-card__title,
+  .queue-card__chevron,
+  .queue-card__index,
+  .shadcn-dialog-description,
+  .shadcn-input-clear,
+  .shadcn-item-description,
+  .shadcn-item-account,
+  .shadcn-item-account-label,
+  .shadcn-item-account-org,
+  .shadcn-device-code-label,
+  .shadcn-link-button,
+  .shadcn-empty-state,
+  .provider-table-th,
+  .json-comma,
+  .json-collapsed-text,
+  .branch-tree__subtitle,
+  .branch-tree__node-hash,
+  .branch-tree__loading,
+  .chat-msg--status,
+  .chat-msg__chevron,
+  .chat-msg__loader,
+  .chat-msg__copy,
+  .ask-human__option-desc,
+  .chat-msg__rewind-desc,
+  .chat-msg__rewind-opt-desc,
+  .crbn-adv-menu__trigger-caret,
+  .crbn-adv-menu__section-hint,
+  .crbn-adv-menu__effort-pill,
+  .crbn-adv-menu__row-sub,
+  .crbn-adv-menu__row-right,
+  .crbn-effort__caret,
+  .crbn-effort__menu-header,
+  .crbn-effort__item-desc,
+  .omni-dialog-description,
+  .omni-meta-label,
+  .omni-models-heading,
+  .omni-field-hint,
+  .omni-link-btn,
+  .omni-help-text,
+  .omni-preset-sub,
+  .plan-proposal-card__subtext,
+  .plan-proposal-card__empty,
+  .apikey-dialog-description,
+  .apikey-search-clear,
+  .apikey-item-models-count,
+  .apikey-preview-label,
+  .apikey-empty-state,
+  .chat-panel__empty-desc,
+  .chat-panel__model-pill-icon,
+  .chat-panel__mode-seg-btn,
+  .chat-panel__search-icon,
+  .chat-panel__search-counter,
+  .models-dialog-description,
+  .models-search-clear,
+  .models-sidebar-title,
+  .models-provider-search-clear,
+  .models-main-count,
+  .models-account-email,
+  .models-card-id-row code,
+  .models-card-specs,
+  .models-empty-text,
+  .models-unlock-description,
+  .models-unlock-toggle-btn,
+  .models-unlock-vault-note,
+  .co-mention-menu__role,
+  .co-composer__file-remove,
+  .ag-drive-breadcrumb__sep,
+  .dept-stage__subtitle,
+  .dept-specialist-pill__initials,
+  .dept-stage__updated,
+  .dept-kpi-card__meta,
+  .dept-card__count,
+  .dept-checklist__title--done,
+  .dept-checklist__sub,
+  .dept-table th,
+  .todo-card__title,
+  .todo-card__chevron,
+  .todo-card__pindex,
+  .todo-card__task-label--done,
+  .todo-card__task-note {
+  color: var(--ink-3);
+  }
+
+  .sessions-drawer__count,
+  .plugin-tag--disabled,
+  .ask-card__chip,
+  .mcp-status--disabled,
+  .mcp-server-cmd,
+  .mcp-preset-cmd,
+  .preview-deploy-notice__close,
+  .gh-sync-tracking-tag,
+  .compaction-divider__badge,
+  .chat-msg__out-of-context-badge,
+  .apikey-item-env-badge,
+  .apikey-badge-muted,
+  .chat-panel__search-close-btn,
+  .models-locked-pill,
+  .todo-card__chip,
+  .todo-card__badge--dropped {
+  background: var(--app-surface-card);
+    color: var(--ink-3);
+  }
+
+  .sessions-drawer__new-btn,
+  .sessions-drawer__toggle-btn:hover,
+  .sessions-drawer__rename-input,
+  .sessions-drawer__collapsed-new-btn,
+  .gh-connect-logo-badge,
+  .gh-connect-help-text code,
+  .plugins-dialog-reload-btn,
+  .plugin-action-btn,
+  .plugins-dialog-btn--secondary,
+  .mcp-dialog-reload-btn,
+  .mcp-action-btn,
+  .mcp-dialog-btn--secondary,
+  .crbn-chat-menu__tree-btn,
+  .crbn-chat-menu__branch-item:hover:not(.is-disabled),
+  .crbn-chat-menu__row:hover:not(:disabled),
+  .code-ide__inline-input,
+  .code-ide__tab:hover,
+  .gh-sync-icon-badge,
+  .gh-sync-branch-badge,
+  .gh-sync-select,
+  .gh-sync-select option,
+  .gh-sync-input,
+  .gh-sync-commit-hash,
+  .gh-sync-cancel-btn,
+  .gh-sync-pull-btn,
+  .gh-sync-push-all-btn,
+  .shadcn-btn-outline,
+  .shadcn-btn-secondary,
+  .branch-tree__btn-branch,
+  .branch-tree__inline-input,
+  .branch-tree__hud-btn,
+  .branch-tree__hud-text-btn,
+  .chat-msg__user-icon,
+  .chat-msg__file-badge,
+  .chat-msg__copy:hover,
+  .chat-msg__debug-btn:hover,
+  .chat-msg__branch-cancel-btn,
+  .ask-human__cancel-btn:hover,
+  .compaction-divider__pill:hover,
+  .chat-msg__rewind-cancel-btn,
+  .crbn-adv-menu__trigger-tag,
+  .crbn-adv-menu__row:hover,
+  .crbn-effort__item:hover,
+  .omni-dialog-logo-badge,
+  .omni-model-chip,
+  .omni-help-text code,
+  .omni-preset-chip:hover,
+  .omni-select option,
+  .plan-proposal-card__icon-badge,
+  .plan-proposal-card__badge,
+  .plan-proposal-card__btn-refine,
+  .plan-proposal-card__refine-input,
+  .apikey-btn-outline,
+  .chat-panel__dept-chip,
+  .chat-panel__empty-suggestion-pill:hover,
+  .chat-panel__mcp-btn--active,
+  .chat-panel__plugin-btn--active,
+  .chat-panel__plan-mode-banner,
+  .models-filter-tab:hover,
+  .models-provider-item:hover,
+  .models-btn-outline,
+  .markdown-body code,
+  .co-chat__action-btn,
+  .co-chat__channel-pill:hover,
+  .co-composer__file-chip,
+  .ag-auto-row__icon-box,
+  .ag-auto-kind-tab.is-active,
+  .ag-auto-time-chip,
+  .ag-auto-time-input,
+  .ag-auto-app-rail__btn:hover,
+  .ag-auto-app-rail__btn.is-active,
+  .ag-drive-explorer,
+  .ag-drive-icon-btn:hover:not(:disabled),
+  .ag-drive-icon-btn.is-active,
+  .ag-drive-breadcrumb__seg:hover,
+  .ag-drive-breadcrumb__seg.is-current,
+  .ag-drive-pill-tab.is-active,
+  .ag-drive-toolbar-btn:hover,
+  .ag-drive-toolbar-btn.is-active,
+  .ag-drive-name-bar__input,
+  .ag-drive-tile,
+  .ag-drive-code-editor,
+  .ag-drive-csv-table th,
+  .dept-stage__status-pill,
+  .dept-stage__btn,
+  .dept-artifact-link,
+  .dept-markdown code {
+  background: var(--app-surface-card);
+    color: var(--ink);
+  }
+
+  .sessions-drawer__new-btn:hover:not(:disabled),
+  .sessions-drawer__collapsed-new-btn:hover:not(:disabled),
+  .magnetic-dock-active-dot,
+  .gh-connect-primary-btn,
+  .gh-connect-done-btn,
+  .plugin-action-btn--primary,
+  .plugins-dialog-btn--primary,
+  .ask-card__btn-submit,
+  .mcp-dialog-btn--primary,
+  .gh-sync-primary-btn,
+  .gh-sync-primary-btn:hover:not(:disabled),
+  .shadcn-btn-primary,
+  .branch-tree__btn-switch,
+  .branch-tree__btn-switch:hover,
+  .chat-msg__branch-submit-btn,
+  .chat-msg__branch-submit-btn:hover:not(:disabled),
+  .ask-human__submit-btn,
+  .ask-human__submit-btn:hover:not(:disabled),
+  .btn-approve,
+  .btn-approve:hover,
+  .omni-btn-primary,
+  .omni-model-chip-btn.active,
+  .plan-proposal-card__btn-approve,
+  .plan-proposal-card__btn-approve:hover,
+  .plan-proposal-card__btn-send-refine,
+  .plan-proposal-card__btn-send-refine:hover:not(:disabled),
+  .apikey-btn-primary,
+  .chat-panel__send,
+  .chat-panel__send:not(.chat-panel__send--stop):hover:not(:disabled),
+  .models-btn-primary,
+  .dept-dock-item__active-dot,
+  .dept-stage__btn--active {
+  background: var(--app-cta-bg);
+    color: var(--app-cta-fg);
+  }
+
+  .sessions-drawer__filter-icon,
+  .sessions-drawer__filter-input::placeholder,
+  .sessions-drawer__empty,
+  .sessions-drawer__item-meta,
+  .plugins-search-input::placeholder,
+  .plugins-form-input::placeholder,
+  .ask-card__other-input::placeholder,
+  .mcp-form-input::placeholder,
+  .mcp-form-textarea::placeholder,
+  .crbn-chat-menu__row-right,
+  .code-ide__search-input::placeholder,
+  .code-ide__crumb-sep,
+  .code-ide__gutter,
+  .code-ide__empty-hint,
+  .gh-sync-input::placeholder,
+  .degrees-prep-line-row--pending .degrees-prep-line-state,
+  .shadcn-input-search-icon,
+  .shadcn-input::placeholder,
+  .chat-msg__time,
+  .chat-msg__branch-input::placeholder,
+  .plan-proposal-card__refine-input::placeholder,
+  .apikey-search-icon,
+  .apikey-search-input::placeholder,
+  .chat-panel__empty-suggestion-arrow,
+  .chat-panel__input::placeholder,
+  .chat-panel__search-input::placeholder,
+  .models-input-search-icon,
+  .models-search-input::placeholder,
+  .models-sidebar-badge,
+  .models-provider-search-icon,
+  .models-provider-search-input::placeholder,
+  .models-provider-count,
+  .models-unlock-divider {
+  color: var(--ink-soft);
+  }
+
+  .sessions-drawer__filter-input,
+  .gh-connect-input,
+  .plugins-search-input,
+  .plugins-form-input,
+  .plugins-form-select,
+  .ask-card,
+  .ask-card__other-input,
+  .mcp-quick-command-input,
+  .mcp-presets-search-input,
+  .mcp-presets-cat-pill:hover,
+  .mcp-form-input,
+  .mcp-form-textarea,
+  .code-ide__tree-node:hover,
+  .gh-sync-branch-tree-header:hover,
+  .queue-card,
+  .shadcn-input,
+  .chat-msg__box,
+  .chat-msg__details,
+  .chat-msg__box--ask_human,
+  .ask-human__custom-input,
+  .crbn-adv-menu__effort-pill:hover,
+  .crbn-effort__pill,
+  .omni-input,
+  .omni-select,
+  .omni-textarea,
+  .plan-proposal-card,
+  .apikey-search-input,
+  .apikey-input,
+  .chat-panel__status-strip--done,
+  .chat-panel__model-pill,
+  .models-search-input,
+  .models-provider-search-input,
+  .models-input,
+  .co-chat__bridge-card,
+  .ag-drive-tree-row:hover,
+  .todo-card {
+  background: var(--app-surface);
+    color: var(--ink);
+  }
+
+  .sessions-drawer__filter-input:focus,
+  .magnetic-dock-container--solid,
+  .gh-connect-avatar,
+  .gh-connect-input:focus,
+  .plugins-dialog-header-icon,
+  .plugins-search-input:focus,
+  .plugin-card:hover,
+  .plugins-form-input:focus,
+  .ask-card__option:hover,
+  .ask-card__radio-dot,
+  .ask-card__other-input:focus,
+  .mcp-dialog-header-icon,
+  .mcp-server-card:hover,
+  .mcp-quick-command-input:focus,
+  .mcp-presets-search-input:focus,
+  .mcp-preset-card:hover,
+  .mcp-form-input:focus,
+  .mcp-form-textarea:focus,
+  .ln-sidebar__filter:focus-within,
+  .ln-subagent-cluster:hover,
+  .ln-turn__user-avatar,
+  .ln-composer:focus-within,
+  .ln-composer__studio-btn:hover,
+  .ag-bb-task-card:hover,
+  .ag-bb-status-pill:hover,
+  .ag-bb-input:focus,
+  .ag-bb-textarea:focus,
+  .ag-bb-select:focus,
+  .ag-bb-filter-btn:hover,
+  .crbn-chat-menu__divider,
+  .preview-sooth__badge-pill,
+  .preview-sooth__calm-subtitle code,
+  .preview-sooth__halo-ring,
+  .code-ide__search-box:focus-within,
+  .gh-sync-input-prefix-wrap,
+  .gh-sync-radio-card:hover,
+  .gh-sync-branch-row--active,
+  .degrees-prep-line-track,
+  .queue-card__item:hover,
+  .shadcn-input:focus,
+  .shadcn-item-card:hover,
+  .shadcn-input-sm,
+  .provider-table-row:hover,
+  .branch-tree__legend-item,
+  .chat-msg__box:hover,
+  .chat-msg__branch-field,
+  .chat-msg--subagent-card .chat-msg__box:hover,
+  .chat-msg--subagent-result .chat-msg__box:hover,
+  .ask-human__option-card:hover,
+  .ask-human__option-card--recommended,
+  .ask-human__custom-input:focus,
+  .compaction-divider__line,
+  .chat-msg__rewind-opt-card:hover,
+  .chat-msg__rewind-opt-card--primary,
+  .crbn-adv-menu__divider,
+  .omni-input:focus,
+  .omni-textarea:focus,
+  .plan-proposal-card__content .markdown-body code,
+  .apikey-search-input:focus,
+  .apikey-item-card:hover,
+  .apikey-input:focus,
+  .chat-panel__input-wrapper:focus-within,
+  .chat-panel__msg-wrapper--active-match,
+  .subagent-panel-overlay,
+  .models-search-input:focus,
+  .models-provider-search-input:focus,
+  .models-card:hover,
+  .models-unlock-divider::before,
+  .models-unlock-divider::after,
+  .models-input:focus,
+  .markdown-body hr,
+  .ag-chat-session-picker-btn__count,
+  .ag-chat-session-dot--idle,
+  .ag-chat-session-item.is-active,
+  .ag-chat-icon-action:hover,
+  .ag-dock-btn,
+  .ag-elicit-option:hover,
+  .ag-elicit-keycap,
+  .ag-dock-input:focus,
+  .ag-composer-staged-chip,
+  .dept-dock-item__running-ring,
+  .co-mention-menu__item:hover,
+  .co-mention-menu__item--active,
+  .ag-spec-region-bar__icon-btn:hover,
+  .ag-spec-section__add-btn:hover,
+  .ag-spec-section__caret-btn:hover,
+  .ag-spec-picker-popover__item:hover:not(:disabled),
+  .ag-mp-conn-row:hover,
+  .ag-mp-conn-row.is-active,
+  .ag-mp-conn-row__dot,
+  .ag-mp-flyout-provider-bar__btn:hover,
+  .ag-mp-model-row:hover,
+  .ag-mp-model-row.is-selected,
+  .ag-mp-model-row__tag,
+  .ag-mp-manage-btn:hover,
+  .ag-mp-harness-check,
+  .ag-mp-active-model-item,
+  .ag-spec-instructions-card__revert-btn:hover,
+  .ag-inst-drawer__close-btn:hover,
+  .ag-inst-editor-box,
+  .ag-inst-toolbar,
+  .ag-inst-toolbar__block-btn,
+  .ag-inst-toolbar__btn:hover:not(:disabled),
+  .ag-inst-toolbar__block-btn:hover:not(:disabled),
+  .ag-inst-toolbar__view-toggle,
+  .ag-inst-toolbar__menu-item:hover,
+  .ag-inst-table-picker__cell,
+  .ag-inst-drop-overlay__badge,
+  .ag-inst-rail__tips-card,
+  .ag-spec-item-row__policy-tag,
+  .ag-int-logo-tile,
+  .ag-int-search,
+  .ag-int-group__count,
+  .ag-int-catalog-row,
+  .ag-int-catalog-row:hover,
+  .ag-int-owner-option,
+  .ag-int-owner-option.is-selected,
+  .ag-int-perm-group,
+  .ag-int-perm-group__header,
+  .ag-int-tool-row__key,
+  .ag-sub-tag,
+  .ag-sub-picker-row:hover:not(:disabled),
+  .ag-sub-picker-row.is-added,
+  .ag-sub-view-switch,
+  .ag-sub-view-switch__btn.is-active,
+  .ag-sub-open-agent-btn,
+  .ag-sub-open-agent-btn:hover,
+  .ag-sub-field__textarea,
+  .ag-sub-readonly-badge,
+  .ag-sub-config-card,
+  .ag-sub-model-chip__icon,
+  .ag-sub-instructions__well,
+  .ag-sub-skill-chip,
+  .ag-mcp-row__prefix-pill,
+  .ag-mcp-empty-hero__tile,
+  .ag-mcp-search-box,
+  .ag-mcp-conn-row,
+  .ag-mcp-conn-row.is-interactive:hover,
+  .ag-mcp-conn-row__add-btn,
+  .ag-mcp-inline-code,
+  .ag-mcp-probe-card,
+  .ag-mcp-segmented,
+  .ag-mcp-segmented__btn.is-active,
+  .ag-mcp-secret-box,
+  .ag-mcp-response-disclosure__pre,
+  .ag-mcp-perm-header__back:hover,
+  .ag-mcp-status-indicator__dot,
+  .ag-mcp-config-card,
+  .ag-mcp-personal-line,
+  .ag-mcp-tools-state,
+  .ag-mcp-tool-group,
+  .ag-mcp-tool-group__header,
+  .ag-mcp-tool-group__header:hover,
+  .ag-mcp-perm-footer,
+  .ag-skill-tag,
+  .ag-skill-picker-row:hover,
+  .ag-skill-picker-row.is-added,
+  .ag-skill-picker-row__repo-tag,
+  .ag-skill-form__rail,
+  .ag-skill-form__icon-btn:hover:not(:disabled),
+  .ag-skill-form__filelist,
+  .ag-skill-form__filerow.is-active,
+  .ag-skill-upload-zone__btn,
+  .ag-skill-form__input,
+  .ag-skill-form__textarea,
+  .ag-skill-form__code-editor,
+  .ag-skill-form__md-tool,
+  .ag-skill-form__mode-pills,
+  .ag-skill-form__mode-pill.is-active,
+  .ag-skill-form__md-preview,
+  .ag-skill-usedby-bar,
+  .ag-skill-archive-banner,
+  .ag-skill-import-form__ref,
+  .ag-skill-import-candidate,
+  .ag-perm-select__option:hover:not(.is-disabled),
+  .ag-adv-rail__count,
+  .ag-adv-secret-row__icon,
+  .ag-adv-secret-row__btn:hover:not(:disabled),
+  .ag-auto-add-menu__item:hover,
+  .ag-auto-row__icon-box--schedule,
+  .ag-auto-row__status-dot.is-active,
+  .ag-auto-row__menu-btn:hover,
+  .ag-auto-dropdown__item:hover,
+  .ag-auto-dropdown__sep,
+  .ag-auto-runs-when-box,
+  .ag-auto-kind-tabs,
+  .ag-auto-chip,
+  .ag-auto-dom-btn,
+  .ag-auto-app-rail,
+  .ag-auto-event-item,
+  .ag-auto-preview-box,
+  .ag-auto-history-card,
+  .ag-auto-delivery-row,
+  .ag-auto-detail-pre,
+  .ag-drive-pane-toggle:hover,
+  .ag-drive-pane-toggle.is-open,
+  .ag-drive-skeleton-icon,
+  .ag-drive-skeleton-bar,
+  .ag-drive-skeleton-time,
+  .ag-drive-header,
+  .ag-drive-dropdown__item:hover,
+  .ag-drive-toolbar,
+  .ag-drive-pill-tabs,
+  .ag-drive-toolbar-btn,
+  .ag-drive-name-bar,
+  .ag-drive-tree-rail,
+  .ag-drive-content,
+  .ag-drive-tile:hover,
+  .ag-drive-tile__preview,
+  .ag-drive-context-menu__item:hover,
+  .ag-drive-context-menu__sep,
+  .dept-kpi-card__dot--on_track,
+  .dept-checklist__row:hover,
+  .dept-checklist__check--done,
+  .todo-card__task:hover {
+  background: var(--app-surface-card);
+  }
+
+  .sessions-drawer__filter-clear:hover,
+  .sessions-drawer__item--active .sessions-drawer__item-title,
+  .sessions-drawer__delete-confirm-text,
+  .sessions-drawer__delete-ok-btn:hover,
+  .magnetic-dock-item:hover .magnetic-dock-icon,
+  .magnetic-dock-item--active .magnetic-dock-icon,
+  .gh-connect-title,
+  .gh-connect-user-name,
+  .gh-connect-profile-link:hover,
+  .gh-connect-stat-num,
+  .gh-connect-tab:hover,
+  .gh-connect-cli-title,
+  .gh-connect-cli-title strong,
+  .gh-connect-label,
+  .gh-connect-token-link:hover,
+  .context-gauge__popover-title,
+  .context-gauge__row-val,
+  .plugins-dialog-title,
+  .plugins-search-clear:hover,
+  .plugin-card-name,
+  .plugins-dialog-empty-title,
+  .plugins-form-title,
+  .ask-card__question-text,
+  .ask-card__option-label,
+  .mcp-dialog-title,
+  .mcp-dialog-empty-title,
+  .mcp-dialog-empty h4,
+  .mcp-server-card-name,
+  .mcp-server-tools-toggle:hover,
+  .mcp-quick-command-title,
+  .mcp-preset-title,
+  .ln-company-shell ::selection,
+  .crbn-chat-menu__branch-item.is-active .crbn-chat-menu__branch-icon,
+  .crbn-chat-menu__check,
+  .crbn-chat-menu__row,
+  .crbn-chat-menu__row-title,
+  .crbn-chat-menu__confirm-title,
+  .crbn-chat-menu__confirm-danger:hover,
+  .preview-deploy-notice__text,
+  .code-ide,
+  .code-ide__search-input,
+  .code-ide__crumb-current,
+  .code-ide__save-btn--dirty:hover,
+  .code-ide__pre,
+  .gh-sync-title,
+  .gh-sync-unauth-title,
+  .gh-sync-info-title,
+  .gh-sync-radio-title,
+  .gh-sync-radio-check,
+  .gh-sync-remote-url,
+  .gh-sync-remote-url:hover,
+  .gh-sync-branch-name,
+  .gh-sync-stat-value,
+  .gh-sync-quick-link strong,
+  .gh-sync-quick-link:hover,
+  .degrees-prep-heading,
+  .degrees-prep-line-row--active .degrees-prep-line-text,
+  .queue-card__header-toggle:hover .queue-card__chevron,
+  .queue-card__item-text,
+  .shadcn-dialog-title,
+  .shadcn-input-clear:hover,
+  .shadcn-item-name,
+  .shadcn-tray-status,
+  .provider-table-cell--name,
+  .provider-table-name,
+  .llm-debug-header__title,
+  .branch-tree__title,
+  .branch-tree__node-badge,
+  .branch-tree__hud-pct:hover,
+  .branch-tree__hud-zoom:hover,
+  .chat-msg__header,
+  .chat-msg--assistant,
+  .chat-msg__rewind-btn:hover,
+  .chat-msg__branch-btn:hover,
+  .ask-human__question-title,
+  .ask-human__option-label,
+  .compaction-divider__text,
+  .chat-msg__rewind-title,
+  .chat-msg__rewind-opt-title,
+  .reason-text,
+  .command-box code,
+  .crbn-adv-menu__trigger:hover .crbn-adv-menu__trigger-icon,
+  .crbn-adv-menu__trigger.is-open .crbn-adv-menu__trigger-icon,
+  .crbn-adv-menu__row,
+  .crbn-adv-menu__row-title,
+  .crbn-effort__item,
+  .crbn-effort__item.is-selected,
+  .omni-dialog-title,
+  .omni-connected-title,
+  .omni-meta-code,
+  .omni-label,
+  .omni-link-btn:hover,
+  .plan-proposal-card__heading,
+  .plan-proposal-card__content .markdown-body,
+  .plan-proposal-card__content .markdown-body h1,
+  .plan-proposal-card__content .markdown-body h2,
+  .plan-proposal-card__content .markdown-body h3,
+  .apikey-dialog-title,
+  .apikey-search-clear:hover,
+  .apikey-item-name,
+  .chat-panel__empty-title,
+  .chat-panel__mode-seg-btn:hover,
+  .chat-panel__search-input,
+  .subagent-panel__title,
+  .models-dialog-title,
+  .models-dialog-title-serif,
+  .models-search-clear:hover,
+  .models-provider-search-clear:hover,
+  .models-main-heading,
+  .models-card-name,
+  .models-empty-title,
+  .models-unlock-title,
+  .models-unlock-description strong,
+  .models-unlock-section-title,
+  .models-unlock-status-header,
+  .models-unlock-toggle-btn:hover,
+  .markdown-body,
+  .markdown-body h1,
+  .markdown-body h2,
+  .markdown-body h3,
+  .markdown-body h4,
+  .dept-dock-tooltip__title,
+  .co-chat,
+  .co-chat__bridge-card-title,
+  .co-mention-menu__item,
+  .co-mention-menu__handle,
+  .co-composer__target-reset:hover,
+  .ag-spec-item-row__avatar,
+  .ag-mp-provider-badge,
+  .ag-sub-picker-row__tile,
+  .ag-sub-picker-row__logo-chip,
+  .ag-sub-integration-item__logo,
+  .ag-skill-picker-row__avatar,
+  .ag-auto-chip:hover,
+  .ag-auto-app-rail__badge,
+  .ag-drive-dropdown__item,
+  .ag-drive-toolbar__filename,
+  .ag-drive-tree-search__input,
+  .ag-drive-tile__name,
+  .ag-drive-table__row,
+  .ag-drive-markdown-preview h1,
+  .ag-drive-markdown-preview h2,
+  .ag-drive-markdown-preview h3,
+  .ag-drive-context-menu__item,
+  .dept-stage,
+  .dept-stage__title,
+  .dept-stage__summary-text,
+  .dept-kpi-card__value,
+  .dept-card__title,
+  .dept-checklist__title,
+  .dept-table td,
+  .dept-markdown,
+  .dept-reader-title,
+  .dept-reader-body,
+  .todo-card__preview-text--active,
+  .todo-card__header-toggle:hover .todo-card__chevron,
+  .todo-card__phase-name,
+  .todo-card__task-label {
+  color: var(--ink);
+  }
+
+  .sessions-drawer__item--active,
+  .sessions-drawer__item--active:hover,
+  .magnetic-dock-item:hover .magnetic-dock-surface,
+  .magnetic-dock-separator,
+  .ask-card__option--selected,
+  .ask-card__option--selected:hover,
+  .ln-toolbar-btn:hover,
+  .ln-toolbar-btn.is-active,
+  .ag-bb-btn--outline:hover:not(:disabled),
+  .ag-bb-filter-btn--active,
+  .preview-sooth__badge-pill:hover,
+  .gh-sync-select:focus,
+  .gh-sync-input:focus,
+  .gh-sync-radio-card--active,
+  .provider-table-row--active,
+  .branch-tree__node:hover:not(.branch-tree__node--dragging),
+  .branch-tree__hud-divider,
+  .chat-msg__branch-field:focus-within,
+  .chat-msg__rewind-opt-card--primary:hover,
+  .plan-proposal-card__refine-input:focus,
+  .chat-panel__input-wrapper--dragging,
+  .models-card--selected,
+  .models-card--selected:hover,
+  .ag-chat-new-session-btn:hover,
+  .ag-dock-btn:hover:not(:disabled),
+  .ag-adv-rail__item.is-active,
+  .dept-checklist__check,
+  .dept-artifact-link:hover,
+  .todo-card__task--active,
+  .todo-card__task--active:hover {
+  background: var(--app-surface-hover);
+  }
+
+  .sessions-drawer__list::-webkit-scrollbar-thumb {
+  background: var(--app-surface-hover);
+  }
+
+  .code-ide__tree-list::-webkit-scrollbar-thumb {
+  background: var(--app-surface-hover);
+  }
+
+  .code-ide__code-scroll::-webkit-scrollbar-thumb {
+  background: var(--app-surface-hover);
+  }
+
+  .chat-panel__messages::-webkit-scrollbar-thumb {
+  background: var(--app-surface-hover);
+  }
+
+  .co-chat__stream::-webkit-scrollbar-thumb {
+  background: var(--app-surface-hover);
+  }
+
+  .sessions-drawer__item:hover,
+  .magnetic-dock-container--glass,
+  .magnetic-dock-surface,
+  .gh-connect-user-card,
+  .gh-connect-stat-item,
+  .gh-connect-tabs,
+  .gh-connect-cli-box,
+  .plugin-card,
+  .plugins-dialog-empty,
+  .plugins-form-card,
+  .ask-card__option,
+  .mcp-dialog-empty,
+  .mcp-server-card,
+  .mcp-tool-item,
+  .mcp-quick-command-card,
+  .mcp-preset-card,
+  .ln-sidebar__filter,
+  .ln-toolbar-btn,
+  .ln-subagent-cluster,
+  .ln-skeleton-line,
+  .ln-composer,
+  .ln-composer__studio-btn,
+  .ag-bb-btn--outline,
+  .ag-bb-filter-btn,
+  .crbn-chat-menu__confirm,
+  .code-ide__search-box,
+  .gh-sync-unauth-box,
+  .gh-sync-info-banner,
+  .gh-sync-radio-card,
+  .gh-sync-remote-card,
+  .gh-sync-retarget-box,
+  .gh-sync-branch-tree-box,
+  .gh-sync-branch-row,
+  .gh-sync-stat-card,
+  .gh-sync-last-commit,
+  .degrees-prep-log-box,
+  .queue-card__header-toggle:hover,
+  .queue-card__item,
+  .shadcn-item-card,
+  .shadcn-tray,
+  .shadcn-device-code-box,
+  .shadcn-prompt-box,
+  .provider-modal-table-wrap,
+  .provider-table-thead,
+  .provider-table-tray-tr,
+  .json-line--expandable:hover,
+  .branch-tree__body,
+  .branch-tree__node,
+  .chat-msg__loading-box,
+  .chat-msg__box--thinking,
+  .chat-msg--subagent-card .chat-msg__box,
+  .chat-msg--subagent-result .chat-msg__box,
+  .ask-human__option-card,
+  .compaction-divider__drawer,
+  .chat-msg__rewind-opt-card,
+  .command-box,
+  .crbn-adv-menu--chat .crbn-adv-menu__trigger,
+  .crbn-adv-menu__effort-pills,
+  .omni-connected-card,
+  .omni-meta-box,
+  .omni-segmented,
+  .omni-manual-models,
+  .plan-proposal-card__content .markdown-body pre,
+  .plan-proposal-card__refine-form,
+  .apikey-item-card,
+  .chat-panel__input-wrapper,
+  .chat-panel__mode-segmented,
+  .chat-panel__search-bar,
+  .models-sidebar,
+  .models-main-header,
+  .models-card,
+  .models-unlock-card,
+  .models-unlock-section,
+  .models-unlock-status-card,
+  .models-code-box,
+  .markdown-body pre,
+  .markdown-body th,
+  .ag-chat-session-item:hover,
+  .ag-chat-new-session-btn,
+  .ag-activity,
+  .ag-activity__summary:hover,
+  .ag-step__row:hover,
+  .ag-step__icon,
+  .ag-step__status-pill,
+  .ag-turn-attachment-card,
+  .ag-turn-footer__btn:hover,
+  .ag-dock-card,
+  .ag-dock-card__kv-list,
+  .ag-elicit-option,
+  .ag-dock-input,
+  .ag-queue-row,
+  .dept-dock,
+  .ag-spec-section__header:hover,
+  .ag-spec-section__header-row:hover,
+  .ag-spec-file-row:hover,
+  .ag-spec-modal__chip:hover,
+  .ag-inst-rail__chip:hover:not(:disabled),
+  .ag-int-show-more-btn:hover,
+  .ag-skill-form__filerow:hover,
+  .ag-skill-upload-zone,
+  .ag-adv-rail__item:hover,
+  .ag-adv-revert-btn:hover,
+  .ag-adv-banner,
+  .ag-adv-tool-group__header,
+  .ag-drive-table__row:hover,
+  .dept-stage__summary-bar,
+  .dept-kpi-card,
+  .dept-card,
+  .dept-checklist__row,
+  .dept-hq-blackboard,
+  .todo-card__header-toggle:hover,
+  .todo-card__task,
+  .todo-card__task--done {
+  background: var(--app-surface);
+  }
+
+  .plugins-category-pills:hover::-webkit-scrollbar-track {
+  background: var(--app-surface);
+  }
+
+  .plugins-category-pills.plugins-category-pills--scrolling::-webkit-scrollbar-track {
+  background: var(--app-surface);
+  }
+
+  .sessions-drawer__item-title,
+  .magnetic-dock-icon,
+  .gh-connect-loading,
+  .gh-connect-tab,
+  .gh-connect-cli-desc,
+  .context-gauge-line__trigger:hover .context-gauge-line__tokens,
+  .context-gauge-line__trigger.is-open .context-gauge-line__tokens,
+  .mcp-tool-desc,
+  .mcp-form-label,
+  .crbn-chat-menu__section-title,
+  .crbn-chat-menu__branch-item,
+  .crbn-chat-menu__row:hover:not(:disabled) .crbn-chat-menu__row-right,
+  .crbn-chat-menu__confirm-desc,
+  .code-ide__project-badge,
+  .code-ide__tree-node,
+  .code-ide__empty-title,
+  .gh-sync-project-name,
+  .gh-sync-parent-hint strong,
+  .gh-sync-non-owner-desc,
+  .gh-sync-label,
+  .gh-sync-checkbox-label,
+  .gh-sync-meta-note strong,
+  .gh-sync-branch-tree-header,
+  .gh-sync-branch-icon,
+  .gh-sync-commit-msg,
+  .gh-sync-quick-link,
+  .degrees-prep-line-row--completed .degrees-prep-line-text,
+  .degrees-prep-log-text,
+  .attachment-ribbon__file-icon,
+  .queue-card__preview,
+  .shadcn-link-button:hover,
+  .shadcn-gcp-desc,
+  .branch-tree__node-prompt,
+  .branch-tree__hud-pct,
+  .branch-tree__hud-zoom,
+  .chat-msg__user-video-name,
+  .chat-msg__loading-text,
+  .modal-header h3,
+  .crbn-adv-menu__trigger-icon,
+  .crbn-adv-menu__section-title,
+  .crbn-adv-menu__row:hover .crbn-adv-menu__row-right,
+  .crbn-effort__icon,
+  .omni-seg-btn,
+  .omni-checkbox-pill,
+  .models-filter-tab,
+  .models-provider-item,
+  .models-empty-desc,
+  .models-unlock-section-desc,
+  .models-unlock-instructions,
+  .models-unlock-label,
+  .models-unlock-vault-note code,
+  .dept-dock-tooltip__sub,
+  .co-chat__bridge-card-sub,
+  .ag-drive-icon-btn,
+  .ag-drive-breadcrumb__seg,
+  .ag-drive-pill-tab,
+  .ag-drive-name-bar__label,
+  .ag-drive-tree-row,
+  .dept-kpi-card__label,
+  .todo-card__preview-text {
+  color: var(--ink-2);
+  }
+
+  .sessions-drawer__action-btn:hover,
+  .sessions-drawer__expand-btn:hover,
+  .gh-connect-tab--active,
+  .gh-connect-cancel-btn:hover,
+  .plugins-dialog-tab-badge,
+  .plugins-mkt-suggestion-chip:hover,
+  .ask-card__btn-secondary:hover:not(:disabled),
+  .mcp-dialog-tab-badge,
+  .mcp-mode-btn:hover,
+  .mcp-presets-cat-pill--active,
+  .mcp-transport-btn:hover,
+  .crbn-chat-menu__trigger:hover,
+  .crbn-chat-menu__trigger.is-open,
+  .crbn-chat-menu__branch-item.is-active,
+  .crbn-chat-menu__row:hover:not(:disabled) .crbn-chat-menu__row-icon,
+  .crbn-chat-menu__confirm-cancel:hover,
+  .preview-sooth__top-chip-btn:hover,
+  .code-ide__tool-btn:hover,
+  .code-ide__save-btn:hover,
+  .code-ide__action-mini:hover,
+  .gh-sync-active-tag,
+  .queue-card__badge--steer,
+  .llm-debug-btn:hover,
+  .chat-msg__user-file-chip,
+  .ask-human__badge-recommended,
+  .ask-human__other-btn:hover,
+  .btn-deny:hover,
+  .crbn-adv-menu__trigger:hover,
+  .crbn-adv-menu__trigger.is-open,
+  .crbn-adv-menu__effort-pill.is-selected,
+  .crbn-adv-menu__row:hover .crbn-adv-menu__row-icon,
+  .crbn-effort__pill:hover,
+  .crbn-effort__pill.is-open,
+  .omni-btn-outline:hover,
+  .omni-preset-chip.active,
+  .omni-seg-btn.active,
+  .chat-panel__undo-toast-btn,
+  .chat-panel__context-alert-btn,
+  .chat-panel__reconnect-btn,
+  .chat-panel__attach-btn:hover,
+  .chat-panel__model-pill:hover,
+  .chat-panel__mcp-btn:hover,
+  .chat-panel__plugin-btn:hover,
+  .chat-panel__mode-seg-btn--active,
+  .chat-panel__mode-seg-btn--active-plan,
+  .chat-panel__search-toggle-btn:hover,
+  .chat-panel__load-older-btn:hover,
+  .subagent-panel__back-btn:hover,
+  .subagent-panel__close-btn:hover,
+  .models-filter-tab.active,
+  .models-provider-item.active,
+  .models-card:hover .models-locked-pill,
+  .co-chat__action-btn:hover,
+  .co-chat__channel-pill--active,
+  .co-chat__bridge-jump,
+  .ag-drive-tree-row.is-selected,
+  .dept-specialist-pill:hover,
+  .dept-stage__btn:hover,
+  .todo-card__dismiss-btn:hover,
+  .todo-card__badge--active {
+  background: var(--app-surface-hover);
+    color: var(--ink);
+  }
+
+  .sessions-drawer__action-btn--delete:hover,
+  .sessions-drawer__delete-ok-btn,
+  .gh-connect-alert,
+  .gh-connect-disconnect-btn,
+  .gh-connect-disconnect-btn:hover:not(:disabled),
+  .plugins-dialog-banner--error,
+  .plugin-category-badge--security,
+  .plugin-action-btn--danger,
+  .plugin-action-btn--danger:hover,
+  .mcp-dialog-banner--error,
+  .mcp-status--disconnected,
+  .mcp-action-btn--danger,
+  .mcp-action-btn--danger:hover,
+  .crbn-chat-menu__branch-delete:hover,
+  .crbn-chat-menu__confirm-danger,
+  .gh-sync-alert--error,
+  .queue-card__remove-btn:hover,
+  .shadcn-alert-destructive,
+  .shadcn-btn-destructive-outline,
+  .shadcn-btn-destructive-outline:hover,
+  .omni-alert-destructive,
+  .omni-btn-destructive,
+  .apikey-alert-destructive,
+  .apikey-btn-destructive,
+  .apikey-btn-destructive:hover,
+  .chat-panel__context-alert--critical,
+  .chat-panel__status-strip--error,
+  .models-alert-destructive,
+  .models-btn-destructive-outline,
+  .models-btn-destructive-outline:hover,
+  .ag-chat-icon-action--danger:hover,
+  .ag-step__icon--error,
+  .ag-step__status-pill--denied,
+  .ag-tool-io__pre--danger,
+  .ag-run-error-callout,
+  .ag-dock-btn--danger,
+  .ag-composer-staged-chip__remove:hover,
+  .ag-spec-item-row__remove:hover,
+  .ag-mp-drawer__error,
+  .ag-mp-disconnect-btn,
+  .ag-int-remove-btn,
+  .ag-int-error-banner,
+  .ag-sub-json-error,
+  .ag-mcp-status-tag--error,
+  .ag-mcp-field__error,
+  .ag-mcp-notice--error,
+  .ag-mcp-alert__title,
+  .ag-mcp-tool-row__destructive,
+  .ag-mcp-remove-agent-btn,
+  .ag-skill-drawer__err,
+  .ag-skill-form__fileremove:hover,
+  .ag-skill-upload-zone__err,
+  .ag-skill-form__error,
+  .ag-perm-select__trigger.is-deny,
+  .ag-adv-secret-row__btn--danger:hover:not(:disabled),
+  .ag-adv-error-msg,
+  .ag-auto-dropdown__item--danger,
+  .ag-auto-field__error,
+  .ag-auto-req,
+  .ag-auto-status-badge--failed,
+  .ag-auto-status-badge--error,
+  .ag-drive-mark--red,
+  .ag-drive-toolbar-btn--danger:hover,
+  .ag-drive-context-menu__item--danger {
+  color: var(--status-red-fg);
+  }
+
+  .sessions-drawer__delete-cancel-btn,
+  .gh-connect-close-btn,
+  .gh-connect-toggle-btn,
+  .gh-connect-cancel-btn,
+  .plugins-dialog-close-btn,
+  .plugins-dialog-tab,
+  .plugins-category-pill,
+  .plugin-tag,
+  .plugin-cap-chip,
+  .plugins-dialog-empty-icon,
+  .plugins-mkt-suggestion-chip,
+  .ask-card__badge-rec,
+  .ask-card__btn-secondary,
+  .mcp-dialog-close-btn,
+  .mcp-dialog-tab,
+  .mcp-dialog-empty-icon,
+  .mcp-server-type-tag,
+  .mcp-server-source-tag,
+  .mcp-mode-btn,
+  .mcp-transport-btn,
+  .crbn-chat-menu__row-icon,
+  .crbn-chat-menu__confirm-cancel,
+  .preview-sooth__top-chip-btn,
+  .gh-sync-close-btn,
+  .gh-sync-unauth-icon,
+  .gh-sync-tab-btn,
+  .gh-sync-retarget-btn,
+  .queue-card__badge,
+  .shadcn-dialog-close,
+  .shadcn-badge-secondary,
+  .llm-debug-btn,
+  .json-toggle-btn,
+  .branch-tree__close-btn,
+  .branch-tree__inline-cancel,
+  .btn-deny,
+  .crbn-adv-menu__trigger,
+  .crbn-adv-menu__row-icon,
+  .omni-dialog-close,
+  .omni-badge-secondary,
+  .omni-btn-outline,
+  .plan-proposal-card__file,
+  .plan-proposal-card__icon-btn,
+  .plan-proposal-card__btn-cancel,
+  .apikey-dialog-close,
+  .apikey-tab-btn,
+  .chat-panel__search-nav-btn,
+  .models-dialog-counter-pill,
+  .models-dialog-close,
+  .models-filter-chip,
+  .models-badge-secondary,
+  .ag-drive-mark--neutral,
+  .ag-drive-file-meta-bar,
+  .dept-checklist__owner {
+  background: var(--app-surface-card);
+    color: var(--ink-2);
+  }
+
+  .sessions-drawer__delete-cancel-btn:hover,
+  .gh-connect-close-btn:hover,
+  .gh-connect-toggle-btn:hover,
+  .plugins-dialog-reload-btn:hover:not(:disabled),
+  .plugins-dialog-close-btn:hover,
+  .plugins-dialog-tab:hover,
+  .plugins-dialog-tab--active,
+  .plugins-dialog-tab--active .plugins-dialog-tab-badge,
+  .plugins-category-pill:hover,
+  .plugins-category-pill--active,
+  .plugin-action-btn:hover,
+  .mcp-dialog-reload-btn:hover:not(:disabled),
+  .mcp-dialog-close-btn:hover,
+  .mcp-dialog-tab:hover,
+  .mcp-dialog-tab--active,
+  .mcp-dialog-tab--active .mcp-dialog-tab-badge,
+  .mcp-action-btn:hover,
+  .mcp-mode-btn--active,
+  .mcp-transport-btn--active,
+  .crbn-chat-menu__tree-btn:hover,
+  .preview-deploy-notice__close:hover,
+  .code-ide__tab-close:hover,
+  .gh-sync-close-btn:hover,
+  .gh-sync-tab-btn:hover,
+  .gh-sync-tab-btn--active,
+  .gh-sync-retarget-btn:hover,
+  .gh-sync-pull-btn:hover:not(:disabled),
+  .gh-sync-push-all-btn:hover:not(:disabled),
+  .shadcn-dialog-close:hover,
+  .shadcn-btn-outline:hover,
+  .json-toggle-btn:hover,
+  .branch-tree__close-btn:hover,
+  .branch-tree__btn-branch:hover,
+  .branch-tree__inline-cancel:hover,
+  .branch-tree__hud-btn:hover,
+  .branch-tree__hud-text-btn:hover,
+  .omni-dialog-close:hover,
+  .omni-model-chip-btn:hover,
+  .plan-proposal-card__icon-btn:hover,
+  .plan-proposal-card__btn-refine:hover,
+  .plan-proposal-card__btn-cancel:hover,
+  .apikey-dialog-close:hover,
+  .apikey-btn-outline:hover,
+  .apikey-tab-btn:hover,
+  .apikey-tab-btn--active,
+  .chat-panel__search-toggle-btn--active,
+  .chat-panel__search-nav-btn:hover:not(:disabled),
+  .chat-panel__search-close-btn:hover,
+  .models-dialog-close:hover,
+  .models-btn-outline:hover:not(:disabled),
+  .dept-specialist-pill--active,
+  .todo-card__indicator--in_progress {
+  background: var(--app-surface-active);
+    color: var(--ink);
+  }
+
+  .sessions-drawer__collapsed-badge,
+  .ask-card__progress,
+  .queue-card__remove-btn,
+  .chat-msg__thinking-content,
+  .chat-msg__debug-btn,
+  .ask-human__cancel-btn,
+  .crbn-adv-menu__effort-empty,
+  .chat-panel__branch-chip,
+  .subagent-panel__close-btn,
+  .dept-stage__mount-pill,
+  .todo-card__progress,
+  .todo-card__dismiss-btn {
+  background: var(--app-surface);
+    color: var(--ink-3);
+  }
+
+  .magnetic-dock-item--active .magnetic-dock-surface,
+  .workspace__splitter::after,
+  .plugins-dialog-btn--secondary:hover,
+  .ask-card__indicator,
+  .mcp-dialog-btn--secondary:hover,
+  .gh-sync-cancel-btn:hover:not(:disabled),
+  .degrees-prep-dim-dot,
+  .shadcn-btn-secondary:hover,
+  .branch-tree__inline-input:focus,
+  .chat-msg__branch-cancel-btn:hover,
+  .chat-msg__rewind-cancel-btn:hover,
+  .chat-panel__undo-toast-btn:hover,
+  .chat-panel__context-alert-btn:hover,
+  .chat-panel__reconnect-btn:hover,
+  .models-provider-dot,
+  .co-chat__channel-dot,
+  .co-chat__bridge-jump:hover,
+  .dept-kpi-card__dot--neutral,
+  .todo-card__indicator {
+  background: var(--app-surface-active);
+  }
+
+  .plugins-scroll-area::-webkit-scrollbar-thumb {
+  background: var(--app-surface-active);
+  }
+
+  .plugins-scroll-area::-webkit-scrollbar-thumb:hover {
+  background: var(--app-surface-active);
+  }
+
+  .plugins-category-pills:hover::-webkit-scrollbar-thumb {
+  background: var(--app-surface-active);
+  }
+
+  .plugins-category-pills.plugins-category-pills--scrolling::-webkit-scrollbar-thumb {
+  background: var(--app-surface-active);
+  }
+
+  .ask-card__body::-webkit-scrollbar-thumb {
+  background: var(--app-surface-active);
+  }
+
+  .mcp-dialog-content::-webkit-scrollbar-thumb {
+  background: var(--app-surface-active);
+  }
+
+  .mcp-dialog-content::-webkit-scrollbar-thumb:hover {
+  background: var(--app-surface-active);
+  }
+
+  .crbn-chat-menu__branch-list::-webkit-scrollbar-thumb {
+  background: var(--app-surface-active);
+  }
+
+  .gh-sync-publish-form::-webkit-scrollbar-thumb {
+  background: var(--app-surface-active);
+  }
+
+  .gh-sync-linked-view::-webkit-scrollbar-thumb {
+  background: var(--app-surface-active);
+  }
+
+  .gh-sync-publish-tabs-wrap::-webkit-scrollbar-thumb {
+  background: var(--app-surface-active);
+  }
+
+  .gh-sync-publish-form::-webkit-scrollbar-thumb:hover {
+  background: var(--app-surface-active);
+  }
+
+  .gh-sync-linked-view::-webkit-scrollbar-thumb:hover {
+  background: var(--app-surface-active);
+  }
+
+  .gh-sync-publish-tabs-wrap::-webkit-scrollbar-thumb:hover {
+  background: var(--app-surface-active);
+  }
+
+  .queue-card__body::-webkit-scrollbar-thumb {
+  background: var(--app-surface-active);
+  }
+
+  .shadcn-dialog-scroll-area::-webkit-scrollbar-thumb {
+  background: var(--app-surface-active);
+  }
+
+  .shadcn-dialog-scroll-area::-webkit-scrollbar-thumb:hover {
+  background: var(--app-surface-active);
+  }
+
+  .plan-proposal-card__body::-webkit-scrollbar-thumb {
+  background: var(--app-surface-active);
+  }
+
+  .plan-proposal-card__body::-webkit-scrollbar-thumb:hover {
+  background: var(--app-surface-active);
+  }
+
+  .apikey-dialog-scroll-area::-webkit-scrollbar-thumb {
+  background: var(--app-surface-active);
+  }
+
+  .apikey-dialog-scroll-area::-webkit-scrollbar-thumb:hover {
+  background: var(--app-surface-active);
+  }
+
+  .chat-panel__messages::-webkit-scrollbar-thumb:hover {
+  background: var(--app-surface-active);
+  }
+
+  .models-dialog-panel ::-webkit-scrollbar-thumb {
+  background: var(--app-surface-active);
+  }
+
+  .models-provider-list::-webkit-scrollbar-thumb {
+  background: var(--app-surface-active);
+  }
+
+  .models-stream-list::-webkit-scrollbar-thumb {
+  background: var(--app-surface-active);
+  }
+
+  .models-dialog-panel ::-webkit-scrollbar-thumb:hover {
+  background: var(--app-surface-active);
+  }
+
+  .models-provider-list::-webkit-scrollbar-thumb:hover {
+  background: var(--app-surface-active);
+  }
+
+  .models-stream-list::-webkit-scrollbar-thumb:hover {
+  background: var(--app-surface-active);
+  }
+
+  .co-chat__stream::-webkit-scrollbar-thumb:hover {
+  background: var(--app-surface-active);
+  }
+
+  .todo-card__body::-webkit-scrollbar-thumb {
+  background: var(--app-surface-active);
+  }
+
+  .magnetic-dock-tooltip,
+  .gh-conn-dialog-panel,
+  .plugins-dialog-panel,
+  .mcp-dialog-panel,
+  .crbn-chat-menu__popover,
+  .preview-deploy-notice,
+  .gh-dialog-panel,
+  .shadcn-dialog-panel,
+  .branch-dialog-panel,
+  .chat-msg__branch-modal,
+  .chat-msg__rewind-modal,
+  .command-approval-inline,
+  .crbn-adv-menu__popover,
+  .omni-dialog-panel,
+  .apikey-dialog-panel,
+  .chat-panel__undo-toast,
+  .chat-panel__scroll-bottom-btn,
+  .chat-panel__scroll-bottom-btn:hover,
+  .models-dialog-panel,
+  .ag-drive-toast {
+  background: var(--app-popover-bg);
+    color: var(--ink);
+  }
+
+  .magnetic-dock-tooltip-arrow,
+  .context-gauge__popover,
+  .attachment-ribbon__video-placeholder,
+  .attachment-ribbon__video-tag,
+  .branch-tree__inline-form,
+  .branch-tree__hud,
+  .branch-tree__controls,
+  .crbn-effort__menu,
+  .ag-chat-session-dropdown,
+  .dept-dock-tooltip,
+  .dept-dock-tooltip__arrow,
+  .co-mention-menu,
+  .ag-mp-popover,
+  .ag-mp-popover__footer,
+  .ag-mp-drawer,
+  .ag-mp-drawer__header,
+  .ag-mp-drawer-row,
+  .ag-mp-drawer-row__dot,
+  .ag-inst-drawer,
+  .ag-inst-drawer__header,
+  .ag-inst-toolbar__menu,
+  .ag-inst-toolbar__popover,
+  .ag-inst-toolbar__popover-input,
+  .ag-inst-drawer__footer,
+  .ag-int-drawer,
+  .ag-int-drawer__header,
+  .ag-int-drawer__filters,
+  .ag-int-drawer__footer,
+  .ag-skill-drawer,
+  .ag-skill-drawer__header,
+  .ag-skill-drawer__search,
+  .ag-skill-new-menu-btn,
+  .ag-skill-new-menu-btn:hover,
+  .ag-skill-new-menu-popover,
+  .ag-skill-new-menu-item:hover,
+  .ag-skill-new-menu-item__icon,
+  .ag-skill-drawer__footer,
+  .ag-perm-select__menu,
+  .ag-auto-add-menu,
+  .ag-auto-add-menu__icon,
+  .ag-auto-dropdown,
+  .ag-auto-drawer__name-input,
+  .ag-drive-dropdown,
+  .ag-drive-context-menu,
+  .dept-drawer-sheet {
+  background: var(--app-popover-bg);
+  }
+
+  .gh-conn-dialog-backdrop,
+  .plugins-dialog-backdrop,
+  .mcp-dialog-backdrop,
+  .gh-dialog-backdrop,
+  .shadcn-dialog-backdrop,
+  .llm-debug-overlay,
+  .branch-dialog-backdrop,
+  .chat-msg__rewind-backdrop,
+  .omni-dialog-backdrop,
+  .apikey-dialog-backdrop,
+  .models-dialog-backdrop,
+  .models-unlock-backdrop,
+  .ag-spec-modal-backdrop,
+  .ag-inst-drawer-backdrop,
+  .ag-adv-submodal-backdrop,
+  .ag-drive-overlay,
+  .dept-drawer-backdrop {
+  background: var(--app-modal-backdrop);
+  }
+
+  .gh-connect-badge-active,
+  .plugins-dialog-banner--success,
+  .plugin-tag--active,
+  .plugin-category-badge--productivity,
+  .plugin-action-btn--update,
+  .plugin-action-btn--update:hover,
+  .plugin-installed-pill,
+  .plugin-installed-check,
+  .ask-card__progress--ready,
+  .mcp-dialog-banner--success,
+  .mcp-status--connected,
+  .mcp-preset-key-tag--free,
+  .gh-sync-alert--success,
+  .gh-sync-status-badge,
+  .gh-sync-tracking-tag--synced,
+  .shadcn-alert-success,
+  .shadcn-badge-success,
+  .branch-tree__active-badge,
+  .branch-tree__node-head-tag,
+  .omni-alert-success,
+  .omni-badge-success,
+  .apikey-alert-success,
+  .apikey-badge-success,
+  .apikey-tab-badge,
+  .models-alert-success,
+  .models-badge-success,
+  .ag-int-added-pill,
+  .ag-mcp-status-tag--success,
+  .ag-auto-status-badge,
+  .ag-drive-mark--green,
+  .ag-drive-save-status--ok,
+  .todo-card__preview-text--done,
+  .todo-card__progress--ready,
+  .todo-card__chip--done {
+  color: var(--status-green-fg);
+  }
+
+  .gh-connect-cli-badge,
+  .plugin-tag--global,
+  .plugin-category-badge,
+  .plugin-category-badge--development,
+  .plugin-category-badge--automation,
+  .plugin-category-badge--deployment,
+  .code-ide__save-btn--dirty,
+  .shadcn-prompt-label,
+  .chat-msg__branch-btn,
+  .crbn-adv-menu__trigger-badge,
+  .crbn-adv-menu__row-badge--mcp,
+  .crbn-adv-menu__row-badge--plugin,
+  .chat-panel__mcp-badge,
+  .chat-panel__plugin-badge,
+  .co-composer__target-pill,
+  .ag-spec-instructions-card__status-tag,
+  .ag-inst-drawer__dirty-pill,
+  .ag-mcp-row__account-tag,
+  .ag-skill-tag--info,
+  .ag-drive-origin-tag {
+  color: var(--status-blue-fg);
+  }
+
+  .plugin-tag--shadowed,
+  .plugin-category-badge--database,
+  .plugin-category-badge--monitoring,
+  .mcp-status--connecting,
+  .mcp-preset-key-tag--req,
+  .ln-nav-row__badge-warn,
+  .gh-sync-non-owner-icon,
+  .gh-sync-non-owner-title,
+  .attachment-ribbon__file-chip--audio,
+  .attachment-ribbon__file-chip--audio .attachment-ribbon__file-icon,
+  .shadcn-gcp-title,
+  .chat-msg__rewind-btn,
+  .chat-panel__context-alert--warning,
+  .models-code-value,
+  .ag-step__icon--denied,
+  .ag-step__status-pill--waiting,
+  .ag-mcp-notice,
+  .ag-dock-card--warning .ag-dock-card__eyebrow,
+  .ag-spec-item-row__status-tag,
+  .ag-sub-tag--warn,
+  .ag-mcp-row__sub--warn,
+  .ag-mcp-status-tag--warning,
+  .ag-mcp-conn-row__sub.is-warning,
+  .ag-mcp-notice--warning,
+  .ag-mcp-expired-banner__title,
+  .ag-mcp-tools-state--error,
+  .ag-mcp-tool-row__hidden-note,
+  .ag-skill-tag--warning,
+  .ag-perm-glyph--custom,
+  .ag-drive-mark--amber,
+  .todo-card__preview-text--blocked,
+  .todo-card__indicator--blocked,
+  .todo-card__badge--blocked {
+  color: var(--status-amber-fg);
+  }
+
+  .ask-card__preview,
+  .crbn-chat-menu__trigger,
+  .preview-sooth__meta-chip,
+  .code-ide__tab,
+  .code-ide__save-btn,
+  .queue-card__count,
+  .chat-msg__assistant-icon,
+  .ask-human__chip,
+  .ask-human__other-btn,
+  .compaction-divider__pill,
+  .compaction-divider__drawer-header,
+  .chat-msg__reset-pill,
+  .omni-preset-chip,
+  .chat-panel__empty-sparkle,
+  .chat-panel__empty-suggestion-pill,
+  .chat-panel__status-strip--online,
+  .chat-panel__attach-btn,
+  .chat-panel__mcp-btn,
+  .chat-panel__plugin-btn,
+  .chat-panel__search-toggle-btn,
+  .chat-panel__load-older-btn,
+  .subagent-panel__back-btn,
+  .markdown-body blockquote,
+  .ag-tool-io__pre,
+  .co-chat__channel-pill,
+  .dept-specialist-pill {
+  background: var(--app-surface);
+    color: var(--ink-2);
+  }
+
+  .code-ide__tree-node--active {
+  color: var(--status-blue-fg) !important;
+  }
+
+  .code-ide__tab--active {
+  background: var(--app-surface-card) !important;
+    color: var(--ink) !important;
+  }
+
+  .code-ide__empty-icon {
+  background: var(--app-surface);
+    color: var(--ink-soft);
+  }
+
+  .degrees-prep-screen {
+  background-color: var(--app-surface-card);
+  }
+
+  .attachment-ribbon__thumb-wrap,
+  omp-tool-view .tv-card,
+  .tv-card,
+  omp-tool-view .tv-out,
+  .tv-out {
+  background: var(--app-surface) !important;
+  }
+
+  .attachment-ribbon__file-chip {
+  background: var(--app-surface-card) !important;
+    color: var(--ink);
+  }
+
+  .shadcn-item-account-code,
+  .apikey-preview-code {
+  background: var(--app-surface-card);
+    color: var(--status-green-fg);
+  }
+
+  .llm-debug-modal {
+  background: var(--app-popover-bg);
+    color: var(--ink-2);
+  }
+
+  .branch-tree__node--dragging,
+  .branch-tree__node--active {
+  background: var(--app-surface-hover) !important;
+  }
+
+  omp-tool-view .tv-card:hover,
+  .tv-card:hover {
+    background: var(--app-surface-card) !important;
+  }
+
+  .chat-msg__branch-input,
+  .chat-panel__input {
+  color: var(--ink);
+    caret-color: var(--red);
+  }
+
+  .ask-human__submit-btn:disabled,
+  .chat-panel__send:disabled,
+  .todo-card__indicator--abandoned {
+  background: var(--app-surface-card);
+    color: var(--ink-soft);
+  }
+
+  .chat-panel__status-strip--offline {
+  background: var(--app-surface);
+    color: var(--status-red-fg);
+  }
+
+  .chat-panel__status-strip--generating {
+  background: var(--app-surface);
+    color: var(--status-green-fg);
+  }
+
+  .chat-panel__status-strip--awaiting_human,
+  .chat-panel__status-strip--retrying {
+  background: var(--app-surface);
+    color: var(--status-amber-fg);
+  }
+
+  .chat-panel__plan-mode-banner-icon {
+  stroke: var(--ink-2);
+  }
+
+  .chat-panel__send--queue {
+  background: var(--app-surface-active) !important;
+    color: var(--ink) !important;
+  }
+
+  .chat-panel__send--queue:hover {
+  background: var(--app-surface-active) !important;
+  }
+
+  .ag-adv-submodal__btn--danger {
+  color: var(--status-red-fg) !important;
+  }
+
+  .ag-spec-panel,
+  .ag-spec-top-header,
+  .ag-inst-drawer,
+  .ag-int-drawer,
+  .ag-sub-add-drawer,
+  .ag-sub-detail-drawer,
+  .ag-mp-drawer,
+  .ag-spec-modal,
+  .ag-mp-popover,
+  .ag-spec-picker-popover,
+  .ag-int-connect-modal {
+  background: var(--app-popover-bg) !important;
+  }
+
+  .ag-dock-btn.ag-dock-btn--primary,
+  .ln-composer__send-btn,
+  .ag-bb-btn.ag-bb-btn--primary {
+    background: var(--red) !important;
+    color: #faf8f2 !important;
+  }
+
+  .ag-dock-btn.ag-dock-btn--primary:hover:not(:disabled),
+  .ln-composer__send-btn:hover:not(:disabled),
+  .ag-bb-btn.ag-bb-btn--primary:hover:not(:disabled) {
+    background: var(--red-hover) !important;
+    color: #ffffff !important;
+  }
+
+  .models-cap-badge--reasoning,
+  .plugin-category-badge--development {
+    color: #6d28d9 !important;
+  }
+}
+
+/* ============================================================================
+   Unified Active vs Inactive Tab Hierarchy (All Modes: Light, Evening, Dark)
+   Crisp borderless differentiation between active and inactive tabs/pills
+   ============================================================================ */
+
+/* 1. Code Explorer File Tabs */
+.code-ide__tab {
+  background: transparent !important;
+  color: var(--ink-3) !important;
+}
+
+.code-ide__tab:hover {
+  background: var(--app-surface) !important;
+  color: var(--ink-2) !important;
+}
+
+.code-ide__tab--active,
+.code-ide__tab--active:hover {
+  background: var(--app-tab-active) !important;
+  color: var(--ink) !important;
+  font-weight: 600 !important;
+}
+
+.code-ide__tab--active::after {
+  content: '';
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--red);
+}
+
+/* 2. Quiet Inactive Tabs inside Segmented Tracks & Pill Strips */
+.degrees-welcome-nav-tab:not(.degrees-welcome-nav-tab--active),
+.degrees-mode-seg-btn:not(.degrees-mode-seg-btn--active):not(.degrees-mode-seg-btn--active-plan),
+.chat-panel__mode-seg-btn:not(.chat-panel__mode-seg-btn--active):not(.chat-panel__mode-seg-btn--active-plan),
+.models-filter-tab:not(.active),
+.gh-connect-tab:not(.gh-connect-tab--active),
+.omni-seg-btn:not(.active),
+.ag-mcp-segmented__btn:not(.is-active),
+.ag-skill-form__mode-pill:not(.is-active),
+.ag-auto-kind-tab:not(.is-active),
+.ag-drive-pill-tab:not(.is-active) {
+  background: transparent !important;
+  color: var(--ink-3) !important;
+}
+
+.co-chat__channel-pill:not(.co-chat__channel-pill--active),
+.dept-specialist-pill:not(.dept-specialist-pill--active),
+.ag-bb-filter-btn:not(.ag-bb-filter-btn--active),
+.plugins-dialog-tab:not(.plugins-dialog-tab--active),
+.plugins-category-pill:not(.plugins-category-pill--active),
+.mcp-dialog-tab:not(.mcp-dialog-tab--active),
+.mcp-mode-btn:not(.mcp-mode-btn--active),
+.mcp-transport-btn:not(.mcp-transport-btn--active),
+.mcp-presets-cat-pill:not(.mcp-presets-cat-pill--active),
+.gh-sync-tab-btn:not(.gh-sync-tab-btn--active),
+.apikey-tab-btn:not(.apikey-tab-btn--active) {
+  background: var(--app-surface) !important;
+  color: var(--ink-3) !important;
+}
+
+/* 3. High-Contrast Inverted Ink Active Pills & Segmented Tabs */
+.degrees-welcome-nav-tab--active,
+.degrees-welcome-nav-tab--active:hover,
+.degrees-mode-seg-btn--active,
+.degrees-mode-seg-btn--active-plan,
+.degrees-filter-chip--active,
+.chat-panel__mode-seg-btn--active,
+.chat-panel__mode-seg-btn--active-plan,
+.crbn-adv-menu__effort-pill.is-selected,
+.co-chat__channel-pill--active,
+.co-chat__channel-pill--active:hover,
+.dept-specialist-pill--active,
+.dept-specialist-pill--active:hover,
+.ag-bb-filter-btn--active,
+.ag-bb-filter-btn--active:hover,
+.models-filter-tab.active,
+.models-filter-tab.active:hover,
+.plugins-dialog-tab--active,
+.plugins-dialog-tab--active:hover,
+.plugins-category-pill--active,
+.plugins-category-pill--active:hover,
+.mcp-dialog-tab--active,
+.mcp-dialog-tab--active:hover,
+.mcp-mode-btn--active,
+.mcp-transport-btn--active,
+.mcp-presets-cat-pill--active,
+.gh-connect-tab--active,
+.gh-sync-tab-btn--active,
+.apikey-tab-btn--active,
+.omni-seg-btn.active,
+.ag-mcp-segmented__btn.is-active,
+.ag-skill-form__mode-pill.is-active,
+.ag-auto-kind-tab.is-active,
+.ag-drive-pill-tab.is-active {
+  background: var(--app-cta-bg) !important;
+  color: var(--app-cta-fg) !important;
+  font-weight: 600 !important;
+}
+
+.degrees-mode-seg-btn--active svg,
+.degrees-mode-seg-btn--active-plan svg,
+.chat-panel__mode-seg-btn--active svg,
+.chat-panel__mode-seg-btn--active-plan svg {
+  stroke: currentColor !important;
+  opacity: 1 !important;
+}
+
+.degrees-welcome-nav-tab--active .degrees-welcome-tab-badge,
+.plugins-dialog-tab--active .plugins-dialog-tab-badge,
+.mcp-dialog-tab--active .mcp-dialog-tab-badge,
+.apikey-tab-btn--active .apikey-tab-badge,
+.dept-specialist-pill--active .dept-specialist-pill__initials {
+  background: rgba(128, 128, 128, 0.28) !important;
+  color: var(--app-cta-fg) !important;
+}
+
+/* 4. Active Preview / Code Magnetic Dock Item & Active Session Row */
+.magnetic-dock-item--active .magnetic-dock-surface,
+.magnetic-dock-item--active:hover .magnetic-dock-surface {
+  background: var(--app-cta-bg) !important;
+}
+
+.magnetic-dock-item--active .magnetic-dock-icon,
+.magnetic-dock-item--active:hover .magnetic-dock-icon {
+  color: var(--app-cta-fg) !important;
+}
+
+.sessions-drawer__item--active,
+.sessions-drawer__item--active:hover {
+  background: var(--app-tab-active) !important;
+}

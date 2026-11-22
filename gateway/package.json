@@ -1,0 +1,19 @@
+{
+  "name": "crbn-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "setup:natives": "bun ../frontend/scripts/ensure-natives.js",
+    "prestart": "bun ../frontend/scripts/ensure-natives.js",
+    "start": "bun run src/server.ts",
+    "dev": "bun run --watch src/server.ts"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.0",
+    "@types/node": "^22.0.0"
+  }
+}

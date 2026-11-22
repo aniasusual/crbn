@@ -20,6 +20,12 @@ import {
   type ProjectContextBundle,
   type SyncableMountFile,
 } from "./project-context";
+import {
+  buildSeedDashboard,
+  DASHBOARD_DEPARTMENTS,
+  dashboardMountPathFor,
+  resolveDepartmentOwnerAgent,
+} from "./dashboard-schema";
 const DEFAULT_AGENTA_API_URL = process.env.AGENTA_API_URL || "http://localhost/api";
 const DEFAULT_AGENTA_WEB_URL = process.env.AGENTA_WEB_URL || "http://localhost";
 const DEFAULT_AGENTA_AUTH_KEY =
@@ -281,12 +287,16 @@ function randSlug(length = 8): string {
 }
 
 export class AgentaProvisioner {
-  private apiUrl: string;
   private webUrl: string;
   private authKey: string;
 
+  private get apiUrl(): string {
+    return (process.env.AGENTA_API_URL || DEFAULT_AGENTA_API_URL).replace(/\/$/, "");
+  }
+
   private activeProvisions = new Map<string, Promise<AgentaProvisionResult>>();
   private syncedMountHashes = new Map<string, string>();
+  private agentMountIds = new Map<string, string>();
   private projectCredentials = new Map<
     string,
     { apiKey?: string; userId?: string; accessToken?: string }
@@ -297,7 +307,6 @@ export class AgentaProvisioner {
   >();
 
   constructor() {
-    this.apiUrl = DEFAULT_AGENTA_API_URL.replace(/\/$/, "");
     this.webUrl = DEFAULT_AGENTA_WEB_URL.replace(/\/$/, "");
     this.authKey = DEFAULT_AGENTA_AUTH_KEY;
   }
@@ -543,6 +552,220 @@ export class AgentaProvisioner {
    * Uploads project context files (COMPANY.md, CODEBASE_MAP.md, GIT_HISTORY.md, source files,
    * and the live bridge CLI) into the agent's durable mount (`agent-files/`).
    */
+  async resolveAgentMountId(
+    projId: string,
+    workflowId: string,
+    authHeader: string,
+    forceRefresh = false
+  ): Promise<string | null> {
+    if (!projId || !workflowId || !authHeader) return null;
+    const cacheKey = `${this.apiUrl}::${projId}::${workflowId}`;
+    if (!forceRefresh) {
+      const cached = this.agentMountIds.get(cacheKey);
+      if (cached) return cached;
+    }
+    try {
+      const signRes = await fetch(
+        `${this.apiUrl}/mounts/agents/sign?artifact_id=${encodeURIComponent(workflowId)}&name=default&project_id=${encodeURIComponent(projId)}`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: authHeader,
+            "Content-Type": "application/json",
+          },
+        }
+      );
+      if (!signRes.ok) return null;
+      const signData = (await signRes.json()) as { mount?: { id?: string } };
+      const mountId = signData.mount?.id || null;
+      if (mountId) {
+        this.agentMountIds.set(cacheKey, mountId);
+      }
+      return mountId;
+    } catch {
+      return null;
+    }
+  }
+
+  async readAgentMountFile(
+    projId: string,
+    workflowId: string,
+    filePath: string,
+    authContext?: {
+      userId?: string;
+      apiKey?: string;
+      accessToken?: string;
+      authHeader?: string;
+    }
+  ): Promise<{
+    found: boolean;
+    path: string;
+    content?: string;
+    etag?: string;
+  }> {
+    const cleanPath = filePath.replace(/^\/+/, "").replace(/^agent-files\/+/, "");
+    const authHeader =
+      authContext?.authHeader ||
+      (await this.resolveProjectAuthHeader(projId, authContext));
+    if (!authHeader || !cleanPath) {
+      return { found: false, path: cleanPath };
+    }
+
+    let mountId = await this.resolveAgentMountId(projId, workflowId, authHeader);
+    if (!mountId) {
+      return { found: false, path: cleanPath };
+    }
+
+    try {
+      let res = await fetch(
+        `${this.apiUrl}/mounts/${encodeURIComponent(mountId)}/files?read=${encodeURIComponent(cleanPath)}&project_id=${encodeURIComponent(projId)}`,
+        {
+          method: "GET",
+          headers: { Authorization: authHeader },
+        }
+      );
+      if (res.status === 404) {
+        const bodyText = await res.text().catch(() => "");
+        if (bodyText.toLowerCase().includes("mount not found")) {
+          mountId = await this.resolveAgentMountId(projId, workflowId, authHeader, true);
+          if (!mountId) return { found: false, path: cleanPath };
+          res = await fetch(
+            `${this.apiUrl}/mounts/${encodeURIComponent(mountId)}/files?read=${encodeURIComponent(cleanPath)}&project_id=${encodeURIComponent(projId)}`,
+            {
+              method: "GET",
+              headers: { Authorization: authHeader },
+            }
+          );
+        } else {
+          return { found: false, path: cleanPath };
+        }
+      }
+      if (!res.ok) {
+        return { found: false, path: cleanPath };
+      }
+      const data = (await res.json()) as {
+        path?: string;
+        content?: string;
+        etag?: string;
+      };
+      if (typeof data.content !== "string") {
+        return { found: false, path: cleanPath };
+      }
+      return {
+        found: true,
+        path: data.path || cleanPath,
+        content: data.content,
+        etag: data.etag,
+      };
+    } catch {
+      return { found: false, path: cleanPath };
+    }
+  }
+
+  async writeAgentMountFile(
+    projId: string,
+    workflowId: string,
+    filePath: string,
+    content: string | Uint8Array,
+    authContext?: {
+      userId?: string;
+      apiKey?: string;
+      accessToken?: string;
+      authHeader?: string;
+    },
+    options?: { createOnly?: boolean }
+  ): Promise<{
+    written: boolean;
+    alreadyExists?: boolean;
+    path: string;
+    etag?: string;
+  }> {
+    const cleanPath = filePath.replace(/^\/+/, "").replace(/^agent-files\/+/, "");
+    const authHeader =
+      authContext?.authHeader ||
+      (await this.resolveProjectAuthHeader(projId, authContext));
+    if (!authHeader || !cleanPath) {
+      return { written: false, path: cleanPath };
+    }
+
+    let mountId = await this.resolveAgentMountId(projId, workflowId, authHeader);
+    if (!mountId) {
+      return { written: false, path: cleanPath };
+    }
+
+    const headers: Record<string, string> = {
+      Authorization: authHeader,
+      "Content-Type": "application/octet-stream",
+    };
+    if (options?.createOnly) {
+      headers["If-None-Match"] = "*";
+    }
+
+    try {
+      let res = await fetch(
+        `${this.apiUrl}/mounts/${encodeURIComponent(mountId)}/files?path=${encodeURIComponent(cleanPath)}&project_id=${encodeURIComponent(projId)}`,
+        {
+          method: "PUT",
+          headers,
+          body: content,
+        }
+      );
+      if (res.status === 404) {
+        mountId = await this.resolveAgentMountId(projId, workflowId, authHeader, true);
+        if (!mountId) return { written: false, path: cleanPath };
+        res = await fetch(
+          `${this.apiUrl}/mounts/${encodeURIComponent(mountId)}/files?path=${encodeURIComponent(cleanPath)}&project_id=${encodeURIComponent(projId)}`,
+          {
+            method: "PUT",
+            headers,
+            body: content,
+          }
+        );
+      }
+      if (res.status === 412 && options?.createOnly) {
+        return { written: false, alreadyExists: true, path: cleanPath };
+      }
+      if (!res.ok) {
+        return { written: false, path: cleanPath };
+      }
+      const data = (await res.json().catch(() => ({}))) as { etag?: string };
+      return {
+        written: true,
+        path: cleanPath,
+        etag: data.etag,
+      };
+    } catch {
+      return { written: false, path: cleanPath };
+    }
+  }
+
+  async seedDepartmentDashboardsInMounts(
+    projId: string,
+    liveAgents: Array<Partial<ResolvedAgentMeta>>,
+    companyName: string,
+    projectDesc: string | undefined,
+    authHeader: string
+  ): Promise<void> {
+    if (!projId || !authHeader || !Array.isArray(liveAgents) || liveAgents.length === 0) {
+      return;
+    }
+    await Promise.allSettled(
+      DASHBOARD_DEPARTMENTS.map(async (dept) => {
+        const owner = resolveDepartmentOwnerAgent(dept, liveAgents);
+        if (!owner?.workflowId || !isValidUuid(owner.workflowId)) return;
+        const seed = buildSeedDashboard(dept, companyName, projectDesc, owner.id);
+        await this.writeAgentMountFile(
+          projId,
+          owner.workflowId,
+          dashboardMountPathFor(dept),
+          JSON.stringify(seed, null, 2),
+          { authHeader },
+          { createOnly: true }
+        );
+      })
+    );
+  }
+
   async syncAgentMountFiles(
     projId: string,
     workflowId: string,
@@ -551,16 +774,11 @@ export class AgentaProvisioner {
   ): Promise<void> {
     if (!mountFiles || mountFiles.length === 0) return;
     try {
-      const signRes = await fetch(
-        `${this.apiUrl}/mounts/agents/sign?artifact_id=${encodeURIComponent(workflowId)}&name=default&project_id=${projId}`,
-        {
-          method: "POST",
-          headers: userHeaders,
-        }
+      const mountId = await this.resolveAgentMountId(
+        projId,
+        workflowId,
+        userHeaders.Authorization
       );
-      if (!signRes.ok) return;
-      const signData = (await signRes.json()) as { mount?: { id?: string } };
-      const mountId = signData.mount?.id;
       if (!mountId) return;
 
       let uploadedCount = 0;
@@ -1778,6 +1996,14 @@ export class AgentaProvisioner {
         })
       );
 
+
+      await this.seedDepartmentDashboardsInMounts(
+        projId,
+        liveAgents,
+        companyName,
+        projectDesc,
+        userHeaders.Authorization
+      );
       this.liveRosterCache.set(projId, {
         expiresAt: Date.now() + 4000,
         agents: liveAgents,

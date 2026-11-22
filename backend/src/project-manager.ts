@@ -20,6 +20,7 @@ export interface ProjectInfo {
   path: string;
   template: string;
   model?: string;
+  reasoning_effort?: string;
   status: "running" | "stopped";
   port: number | null;
   backend_port: number | null;
@@ -301,6 +302,7 @@ export class ProjectManager {
           path: realProjectPath,
           template: meta.template ?? "node_react",
           model: meta.model ?? undefined,
+          reasoning_effort: meta.reasoning_effort ?? undefined,
           status: live ? "running" : (this.devServerManager ? "stopped" : (meta.status ?? "stopped")),
           port: live ? live.port : (this.devServerManager ? null : (meta.port ?? null)),
           backend_port: live ? live.backend_port : (this.devServerManager ? null : (meta.backend_port ?? null)),
@@ -534,6 +536,7 @@ export class ProjectManager {
       name: project.name,
       template: project.template,
       model: project.model,
+      reasoning_effort: project.reasoning_effort,
       status: project.status,
       port: project.port,
       backend_port: project.backend_port ?? null,

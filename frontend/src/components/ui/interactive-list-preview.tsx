@@ -128,7 +128,7 @@ export default function InteractiveListPreview({
       {!isCoarsePointer && (
         <div
           style={{ backgroundColor: bgColor }}
-          className={`ilp-container relative w-full overflow-hidden font-mono text-white ${className}`}
+          className={`ilp-container relative w-full overflow-hidden ${className}`}
         >
           {/* Animated sliding subtle glass highlight bar */}
           <div
@@ -168,11 +168,11 @@ export default function InteractiveListPreview({
                         {item.client}
                       </td>
 
-                      <td className="ilp-cell ilp-cell--platform whitespace-nowrap px-4 py-2.5 text-xs uppercase tracking-wider text-neutral-400">
+                      <td className="ilp-cell ilp-cell--platform whitespace-nowrap px-4 py-2.5 text-xs uppercase tracking-wider">
                         {item.platform}
                       </td>
 
-                      <td className="ilp-cell ilp-cell--services whitespace-nowrap px-4 py-2.5 text-xs tracking-wider text-neutral-400">
+                      <td className="ilp-cell ilp-cell--services whitespace-nowrap px-4 py-2.5 text-xs tracking-wider">
                         {item.services}
                       </td>
 
@@ -236,27 +236,27 @@ export default function InteractiveListPreview({
       )}
 
       {isCoarsePointer && (
-        <div style={{ backgroundColor: bgColor }} className={`w-full font-mono text-white ${className}`}>
+        <div style={{ backgroundColor: bgColor }} className={`ilp-mobile-container w-full ${className}`}>
           {items.map((item: InteractiveListItem, index: number) => {
             const itemKey = item.key || (typeof item.client === "string" ? `${item.client}-${index}` : index);
             return (
               <div
                 key={itemKey}
-                className={`flex cursor-pointer items-center justify-between border-b border-white/10 p-3 transition-colors hover:bg-white/5 ${item.selected ? "ilp-row--selected" : ""}`}
+                className={`ilp-mobile-card flex cursor-pointer items-center justify-between p-3 transition-colors ${item.selected ? "ilp-row--selected" : ""}`}
                 onClick={() => onItemClick?.(item, index)}
               >
                 <div className="flex flex-col gap-1 min-w-0 flex-1">
-                  <div className="font-bold uppercase tracking-widest text-sm text-white truncate">
+                  <div className="ilp-cell--client truncate">
                     {item.client}
                   </div>
 
                   {item.platform && (
-                    <div className="text-xs uppercase tracking-widest text-white/60">
+                    <div className="ilp-cell--platform uppercase tracking-widest">
                       {item.platform}
                     </div>
                   )}
 
-                  <div className="text-xs leading-relaxed text-white/50 truncate">
+                  <div className="ilp-cell--services leading-relaxed truncate">
                     {item.services}
                   </div>
                 </div>

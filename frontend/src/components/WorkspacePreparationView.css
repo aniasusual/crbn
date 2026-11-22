@@ -4,8 +4,8 @@
   inset: 0;
   width: 100vw;
   height: 100vh;
-  background-color: #08080a;
-  background-image: radial-gradient(circle at 50% 40%, rgba(255, 255, 255, 0.025) 0%, rgba(8, 8, 10, 1) 75%);
+  background-color: #000000;
+  background-image: none;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -75,7 +75,7 @@
   background: linear-gradient(90deg, #ea580c 0%, #f97316 60%, #fed7aa 100%);
   border-radius: 2px;
   transition: width 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-  box-shadow: 0 0 8px rgba(234, 88, 12, 0.5);
+  box-shadow: none;
 }
 
 /* Text Lines */
@@ -181,8 +181,8 @@
   align-items: center;
   gap: 8px;
   padding: 9px 13px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.04);
+  border: none;
   border-radius: 8px;
   box-sizing: border-box;
 }

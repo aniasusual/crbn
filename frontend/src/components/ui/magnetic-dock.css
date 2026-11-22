@@ -17,22 +17,18 @@
 
 /* Glass Variant (Default) */
 .magnetic-dock-container--glass {
-  background: rgba(18, 18, 24, 0.78);
+  background: rgba(255, 255, 255, 0.05);
   backdrop-filter: blur(24px) saturate(190%);
   -webkit-backdrop-filter: blur(24px) saturate(190%);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  box-shadow:
-    0 20px 48px -6px rgba(0, 0, 0, 0.55),
-    0 0 0 1px rgba(255, 255, 255, 0.04),
-    inset 0 1px 0 rgba(255, 255, 255, 0.18),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.35);
+  border: none;
+  box-shadow: none;
 }
 
 /* Solid Variant */
 .magnetic-dock-container--solid {
-  background: #181820;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.45);
+  background: rgba(255, 255, 255, 0.07);
+  border: none;
+  box-shadow: none;
 }
 
 /* Transparent Variant */
@@ -73,33 +69,25 @@
   height: 100%;
   border-radius: 13px;
   overflow: hidden;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.05);
+  border: none;
   display: flex;
   align-items: center;
   justify-content: center;
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  box-shadow:
-    0 4px 12px rgba(0, 0, 0, 0.18),
-    inset 0 1px 0 rgba(255, 255, 255, 0.16);
-  transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+  box-shadow: none;
+  transition: background 0.2s ease;
 }
 
 .magnetic-dock-item:hover .magnetic-dock-surface {
-  border-color: rgba(255, 255, 255, 0.22);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.05) 100%);
-  box-shadow:
-    0 8px 24px rgba(0, 0, 0, 0.3),
-    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: none;
 }
 
 .magnetic-dock-item--active .magnetic-dock-surface {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.09) 100%);
-  border-color: rgba(255, 255, 255, 0.32);
-  box-shadow:
-    0 6px 20px rgba(0, 0, 0, 0.35),
-    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  background: rgba(255, 255, 255, 0.14);
+  box-shadow: none;
 }
 
 /* Icon glyph holder */
@@ -127,16 +115,7 @@
 
 /* Dynamic shine specular sweep */
 .magnetic-dock-shine {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.35) 0%, transparent 50%, transparent 100%);
-  opacity: 0.4;
-  transition: opacity 0.2s ease;
-}
-
-.magnetic-dock-item:hover .magnetic-dock-shine {
-  opacity: 0.85;
+  display: none;
 }
 
 /* Active indicator dot */
@@ -149,9 +128,7 @@
   height: 4.5px;
   border-radius: 50%;
   background: #ffffff;
-  box-shadow:
-    0 0 8px rgba(255, 255, 255, 0.9),
-    0 0 14px rgba(255, 255, 255, 0.45);
+  box-shadow: none;
   pointer-events: none;
   z-index: 10;
 }
@@ -174,8 +151,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 2px solid #141418;
-  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.45);
+  border: none;
+  box-shadow: none;
   pointer-events: none;
   z-index: 20;
 }
@@ -198,20 +175,17 @@
   position: relative;
   padding: 5px 12px;
   border-radius: 9px;
-  background: rgba(16, 16, 22, 0.94);
+  background: rgba(18, 18, 20, 0.94);
   backdrop-filter: blur(20px) saturate(180%);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: none;
   color: #ffffff;
   font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
   font-size: 11.5px;
   font-weight: 550;
   letter-spacing: -0.01em;
   white-space: nowrap;
-  box-shadow:
-    0 12px 28px -4px rgba(0, 0, 0, 0.6),
-    0 0 0 1px rgba(255, 255, 255, 0.05),
-    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  box-shadow: none;
   pointer-events: none;
   display: flex;
   align-items: center;
@@ -226,9 +200,8 @@
   transform: translateX(-50%) rotate(45deg);
   width: 7px;
   height: 7px;
-  background: rgba(16, 16, 22, 0.94);
-  border-right: 1px solid rgba(255, 255, 255, 0.12);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(18, 18, 20, 0.94);
+  border: none;
 }
 
 /* Subtle separator bar between dock groupings */

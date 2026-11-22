@@ -46,9 +46,9 @@
 }
 
 .markdown-body pre {
-  background: #161616;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.045);
+  border: none;
+  border-radius: 8px;
   padding: 10px 12px;
   overflow-x: auto;
   font-family: var(--font-mono, ui-monospace, "SF Mono", monospace);
@@ -61,8 +61,8 @@
   font-family: var(--font-mono, ui-monospace, "SF Mono", monospace);
   font-size: 12px;
   background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.05);
-  border-radius: 3px;
+  border: none;
+  border-radius: 4px;
   padding: 1px 5px;
   color: #e2e8f0;
 }
@@ -75,10 +75,12 @@
 }
 
 .markdown-body blockquote {
-  border-left: 3px solid rgba(255, 255, 255, 0.25);
+  border: none;
+  background: rgba(255, 255, 255, 0.035);
+  border-radius: 8px;
   margin: 8px 0;
-  padding-left: 12px;
-  color: rgba(255, 255, 255, 0.65);
+  padding: 8px 12px;
+  color: rgba(255, 255, 255, 0.68);
 }
 
 .markdown-body table {
@@ -90,7 +92,7 @@
 
 .markdown-body th,
 .markdown-body td {
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: none;
   padding: 6px 10px;
   text-align: left;
 }
@@ -102,6 +104,7 @@
 
 .markdown-body hr {
   border: none;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  height: 1px;
+  background: rgba(255, 255, 255, 0.06);
   margin: 12px 0;
 }

@@ -1,11 +1,52 @@
 import React, { useState, useRef, useEffect } from 'react';
 import './ContextGauge.css';
 
-export default function ContextGauge({ telemetry, placement = 'top' }) {
+function getContextColor(pct) {
+  const clamped = Math.min(100, Math.max(0, pct));
+  if (clamped >= 85) {
+    return {
+      fill: '#ef4444',
+      track: 'rgba(239, 68, 68, 0.16)',
+      text: '#f87171',
+      tier: 'critical',
+    };
+  }
+  if (clamped >= 70) {
+    return {
+      fill: '#f97316',
+      track: 'rgba(249, 115, 22, 0.16)',
+      text: '#fb923c',
+      tier: 'warning',
+    };
+  }
+  if (clamped >= 50) {
+    return {
+      fill: '#eab308',
+      track: 'rgba(234, 179, 8, 0.15)',
+      text: '#facc15',
+      tier: 'elevated',
+    };
+  }
+  if (clamped >= 25) {
+    return {
+      fill: '#06b6d4',
+      track: 'rgba(6, 182, 212, 0.15)',
+      text: '#22d3ee',
+      tier: 'moderate',
+    };
+  }
+  return {
+    fill: '#22c55e',
+    track: 'rgba(34, 197, 94, 0.14)',
+    text: '#4ade80',
+    tier: 'normal',
+  };
+}
+
+export default function ContextGauge({ telemetry }) {
   const [isOpen, setIsOpen] = useState(false);
-  const [popoverAlign, setPopoverAlign] = useState('left');
   const containerRef = useRef(null);
-  // Close on outside click
+
   useEffect(() => {
     const handleOutsideClick = (e) => {
       if (containerRef.current && !containerRef.current.contains(e.target)) {
@@ -18,7 +59,6 @@ export default function ContextGauge({ telemetry, placement = 'top' }) {
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, [isOpen]);
 
-  // Close on Escape key
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') setIsOpen(false);
@@ -29,29 +69,20 @@ export default function ContextGauge({ telemetry, placement = 'top' }) {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen]);
 
-  // Check boundary to prevent popover clipping on narrow chat panels
-  useEffect(() => {
-    if (isOpen && containerRef.current) {
-      const rect = containerRef.current.getBoundingClientRect();
-      const parent = containerRef.current.closest('.chat-panel') || document.body;
-      const parentRect = parent.getBoundingClientRect();
-      if (rect.left + 265 > parentRect.right) {
-        setPopoverAlign('right');
-      } else {
-        setPopoverAlign('left');
-      }
-    }
-  }, [isOpen]);
-
   const totalTokens = telemetry?.total_tokens ?? 0;
   const contextWindow = telemetry?.context_window || 1048576;
-  const usagePct =
+  const rawPct =
     telemetry?.usage_pct !== undefined
       ? telemetry.usage_pct
-      : Math.round((totalTokens / contextWindow) * 100);
+      : (totalTokens / contextWindow) * 100;
+  const usagePct = Math.round(rawPct);
+  const clampedPct = Math.min(100, Math.max(0, rawPct));
+  const fillWidth = totalTokens > 0 ? Math.min(100, Math.max(2, clampedPct)) : 1.5;
+
+  const colorInfo = getContextColor(clampedPct);
   const status =
     telemetry?.status ||
-    (usagePct >= 80 ? 'critical' : usagePct >= 70 ? 'warning' : 'normal');
+    (usagePct >= 85 ? 'critical' : usagePct >= 70 ? 'warning' : 'normal');
 
   const formatTokens = (val) => {
     if (val >= 1000000) {
@@ -66,47 +97,56 @@ export default function ContextGauge({ telemetry, placement = 'top' }) {
   const remainingTokens = Math.max(0, contextWindow - totalTokens);
 
   return (
-    <div className={`context-gauge context-gauge--placement-${placement}`} ref={containerRef}>
+    <div
+      className={`context-gauge-line context-gauge-line--${colorInfo.tier}`}
+      ref={containerRef}
+      style={{
+        '--ctx-fill-color': colorInfo.fill,
+        '--ctx-track-color': colorInfo.track,
+        '--ctx-text-color': colorInfo.text,
+      }}
+    >
       <button
         type="button"
-        className={`context-gauge__btn ${isOpen ? 'context-gauge__btn--active' : ''}`}
+        className={`context-gauge-line__trigger ${isOpen ? 'is-open' : ''}`}
         onClick={(e) => {
           e.stopPropagation();
           setIsOpen((prev) => !prev);
         }}
         title={`Context Window: ${formatTokens(totalTokens)} / ${formatTokens(contextWindow)} (${usagePct}%)`}
+        aria-label={`Context usage ${usagePct}%`}
         aria-expanded={isOpen}
       >
-        <span className={`context-gauge__dot context-gauge__dot--${status}`} />
-        <span className="context-gauge__label">Ctx</span>
-        <span className="context-gauge__pct">{usagePct}%</span>
-        <svg
-          className={`context-gauge__btn-arrow ${isOpen ? 'context-gauge__btn-arrow--open' : ''}`}
-          width="9"
-          height="9"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.5"
-        >
-          <polyline points="6 9 12 15 18 9"></polyline>
-        </svg>
+        <div className="context-gauge-line__bar">
+          <div
+            className="context-gauge-line__fill"
+            style={{ width: `${fillWidth}%` }}
+          />
+        </div>
+        <span className="context-gauge-line__meta">
+          <span className="context-gauge-line__pct">{usagePct}%</span>
+          <span className="context-gauge-line__tokens">
+            {formatTokens(totalTokens)} / {formatTokens(contextWindow)}
+          </span>
+        </span>
       </button>
 
       {isOpen && (
-        <div className={`context-gauge__popover ${popoverAlign === 'right' ? 'context-gauge__popover--align-right' : ''}`}>
-          <div className="context-gauge__arrow" />
+        <div className="context-gauge__popover">
           <div className="context-gauge__popover-header">
             <span className="context-gauge__popover-title">Context Window</span>
             <span className={`context-gauge__popover-status context-gauge__popover-status--${status}`}>
-              {status}
+              {colorInfo.tier}
             </span>
           </div>
 
           <div className="context-gauge__track">
             <div
-              className={`context-gauge__fill context-gauge__fill--${status}`}
-              style={{ width: `${Math.min(100, Math.max(2, usagePct))}%` }}
+              className="context-gauge__fill"
+              style={{
+                width: `${Math.min(100, Math.max(2, clampedPct))}%`,
+                backgroundColor: colorInfo.fill,
+              }}
             />
           </div>
 

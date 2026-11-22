@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { API_BASE_URL } from '../config';
 import './TabBar.css';
 import ChromeTabBackground from './ui/ChromeTabBackground';
@@ -32,6 +33,40 @@ const AlertIcon = () => (
   </svg>
 );
 
+
+const SunDayIcon = () => (
+  <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+    <circle cx="10" cy="10" r="3.9" fill="currentColor" />
+    <g stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+      <path d="M10 1.8v2M10 16.2v2M18.2 10h-2M3.8 10h-2" />
+      <path d="M15.8 4.2l-1.4 1.4M5.6 14.4L4.2 15.8M15.8 15.8l-1.4-1.4M5.6 5.6L4.2 4.2" />
+    </g>
+  </svg>
+);
+
+const SunsetEveningIcon = () => (
+  <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+    <path d="M5.5 12.8a4.5 4.5 0 0 1 9 0" fill="currentColor" />
+    <g stroke="currentColor" strokeWidth="1.55" strokeLinecap="round">
+      <path d="M10 3.2v2.1M15.8 6.6l-1.35 1.35M4.2 6.6l1.35 1.35" />
+      <path d="M2.4 13.4h15.2" />
+      <path d="M5.4 16.3h9.2" opacity="0.82" />
+    </g>
+  </svg>
+);
+
+const MoonNightIcon = () => (
+  <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+    <path d="M15.6 12.8A6.15 6.15 0 0 1 7.2 4.4a6.15 6.15 0 1 0 8.4 8.4Z" fill="currentColor" />
+    <path d="M14.8 3.5l.48 1.2 1.2.48-1.2.48-.48 1.2-.48-1.2-1.2-.48 1.2-.48z" fill="currentColor" />
+  </svg>
+);
+
+const THEME_CYCLE = [
+  { id: 'light', next: 'evening', title: 'Light mode — switch to Evening mode', icon: SunDayIcon },
+  { id: 'evening', next: 'dark', title: 'Evening mode — switch to Dark mode', icon: SunsetEveningIcon },
+  { id: 'dark', next: 'light', title: 'Dark mode — switch to Light mode', icon: MoonNightIcon },
+];
 export default function TabBar({
   tabs = [],
   activeTabId,
@@ -41,11 +76,51 @@ export default function TabBar({
   onCloseTab,
   onRefreshTab,
   onNewTab,
+  theme = 'light',
+  onSelectTheme,
+  user = null,
+  onSignOut = null,
 }) {
   const [updateInfo, setUpdateInfo] = useState(null);
   const [updateStatus, setUpdateStatus] = useState('idle'); // 'idle' | 'updating' | 'ready' | 'error'
   const [updateStage, setUpdateStage] = useState('');
   const [updateError, setUpdateError] = useState('');
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const userMenuRef = useRef(null);
+  const tabsScrollRef = useRef(null);
+
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const handleClickOutside = (e) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target)) {
+        setUserMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [userMenuOpen]);
+  useEffect(() => {
+    const el = tabsScrollRef.current;
+    if (!el) return;
+    const handleWheel = (e) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+      }
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, []);
+
+  useEffect(() => {
+    const el = tabsScrollRef.current;
+    if (!el || isHomeActive || !activeTabId) return;
+    const activeEl = el.querySelector('.tab-bar__tab--active');
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+    }
+  }, [activeTabId, isHomeActive, tabs.length]);
   useEffect(() => {
     let isMounted = true;
     let pollInterval = null;
@@ -226,7 +301,7 @@ export default function TabBar({
         </button>
 
         {/* Project Tabs Scrollable Row */}
-        <div className="tab-bar__tabs-scroll">
+        <div className="tab-bar__tabs-scroll" ref={tabsScrollRef}>
           {tabs.map((tab) => {
             const isActive = !isHomeActive && tab.id === activeTabId;
             const isGenerating = tab.agentStatus === 'generating' || tab.agentStatus === 'retrying';
@@ -313,44 +388,110 @@ export default function TabBar({
         </div>
       </div>
 
-      {updateInfo && (
-        <div className="tab-bar__right">
-          <button
-            type="button"
-            className={`tab-bar__update-btn tab-bar__update-btn--${updateStatus}`}
-            onClick={handleApplyUpdate}
-            onContextMenu={handleDevCycleState}
-            title={updateError || (updateStatus === 'ready' ? 'Restart to apply update' : (import.meta.env.DEV ? `Update to v${updateInfo.latestVersion} (Right-click to cycle styles in dev)` : `Update to v${updateInfo.latestVersion}`))}
-            aria-label={`Software Update ${updateInfo.latestVersion}`}
-          >
-            {updateStatus === 'idle' && (
-              <>
-                <span className="tab-bar__update-dot" />
-                <DownloadIcon />
-                <span>Update to v{updateInfo.latestVersion}</span>
-              </>
+      <div className="tab-bar__right">
+        {(() => {
+          const currentTheme = THEME_CYCLE.find((t) => t.id === theme) || THEME_CYCLE[0];
+          const ThemeIcon = currentTheme.icon;
+          return (
+            <button
+              type="button"
+              className="tab-bar__theme-toggle"
+              data-theme-mode={currentTheme.id}
+              onClick={() => onSelectTheme?.(currentTheme.next)}
+              title={currentTheme.title}
+              aria-label={currentTheme.title}
+            >
+              <AnimatePresence mode="popLayout" initial={false}>
+                <motion.span
+                  key={currentTheme.id}
+                  className="tab-bar__theme-icon"
+                  initial={{ opacity: 0, rotate: -65, scale: 0.55, y: 3 }}
+                  animate={{ opacity: 1, rotate: 0, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, rotate: 65, scale: 0.55, y: -3 }}
+                  transition={{ type: 'spring', stiffness: 440, damping: 28 }}
+                >
+                  <ThemeIcon />
+                </motion.span>
+              </AnimatePresence>
+            </button>
+          );
+        })()}
+        {user && (
+          <div className="tab-bar__user-wrap" ref={userMenuRef}>
+            <button
+              type="button"
+              className="tab-bar__user-btn"
+              onClick={() => setUserMenuOpen((o) => !o)}
+              title={user.email || user.name || 'Account'}
+              aria-label="Account menu"
+              aria-expanded={userMenuOpen}
+            >
+              {user.avatarUrl ? (
+                <img src={user.avatarUrl} alt="" className="tab-bar__user-avatar" />
+              ) : (
+                <span className="tab-bar__user-initial">
+                  {(user.name || user.email || 'U').trim().charAt(0).toUpperCase()}
+                </span>
+              )}
+            </button>
+            {userMenuOpen && (
+              <div className="tab-bar__user-menu" role="menu">
+                <div className="tab-bar__user-info">
+                  {user.name && <div className="tab-bar__user-name">{user.name}</div>}
+                  <div className="tab-bar__user-email">{user.email}</div>
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tab-bar__signout-btn"
+                  onClick={() => {
+                    setUserMenuOpen(false);
+                    onSignOut?.();
+                  }}
+                >
+                  Sign out
+                </button>
+              </div>
             )}
-            {updateStatus === 'updating' && (
-              <>
-                <SpinnerIcon />
-                <span>{updateStage || 'Updating...'}</span>
-              </>
-            )}
-            {updateStatus === 'ready' && (
-              <>
-                <CheckIcon />
-                <span>Restart to apply</span>
-              </>
-            )}
-            {updateStatus === 'error' && (
-              <>
-                <AlertIcon />
-                <span>Update failed (retry)</span>
-              </>
-            )}
-          </button>
-        </div>
-      )}
+          </div>
+        )}
+        {updateInfo && (
+            <button
+              type="button"
+              className={`tab-bar__update-btn tab-bar__update-btn--${updateStatus}`}
+              onClick={handleApplyUpdate}
+              onContextMenu={handleDevCycleState}
+              title={updateError || (updateStatus === 'ready' ? 'Restart to apply update' : (import.meta.env.DEV ? `Update to v${updateInfo.latestVersion} (Right-click to cycle styles in dev)` : `Update to v${updateInfo.latestVersion}`))}
+              aria-label={`Software Update ${updateInfo.latestVersion}`}
+            >
+              {updateStatus === 'idle' && (
+                <>
+                  <span className="tab-bar__update-dot" />
+                  <DownloadIcon />
+                  <span>Update to v{updateInfo.latestVersion}</span>
+                </>
+              )}
+              {updateStatus === 'updating' && (
+                <>
+                  <SpinnerIcon />
+                  <span>{updateStage || 'Updating...'}</span>
+                </>
+              )}
+              {updateStatus === 'ready' && (
+                <>
+                  <CheckIcon />
+                  <span>Restart to apply</span>
+                </>
+              )}
+              {updateStatus === 'error' && (
+                <>
+                  <AlertIcon />
+                  <span>Update failed (retry)</span>
+                </>
+              )}
+            </button>
+          )}
+      </div>
     </div>
   );
 }

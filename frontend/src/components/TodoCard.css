@@ -12,7 +12,7 @@
   -webkit-backdrop-filter: blur(36px) saturate(190%);
   border: none;
   border-radius: 20px;
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+  box-shadow: none;
   color: #ffffff;
   display: flex;
   flex-direction: column;

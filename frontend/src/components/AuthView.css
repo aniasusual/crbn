@@ -1,0 +1,482 @@
+/* ==========================================================================
+   80degrees — Agenta-Inspired Progressive Auth Shell
+   Borderless, Shadowless, Full-Atmosphere Light / Evening / Dark Consistency
+   ========================================================================== */
+
+.crbn-auth {
+  position: relative;
+  width: 100%;
+  height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--app-bg);
+  color: var(--ink);
+  overflow: hidden;
+  box-sizing: border-box;
+  font-family: var(--font-sans, 'GeistSans', -apple-system, sans-serif);
+  animation: crbnAuthFadeIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes crbnAuthFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.crbn-auth__topbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 52px;
+  padding: 0 20px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  z-index: 20;
+  box-sizing: border-box;
+}
+
+.crbn-auth__stage {
+  position: relative;
+  z-index: 10;
+  width: 100%;
+  max-width: 416px;
+  padding: 0 20px 64px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+
+.crbn-auth__card {
+  width: 100%;
+  background: var(--app-composer-bg);
+  backdrop-filter: blur(36px) saturate(185%);
+  -webkit-backdrop-filter: blur(36px) saturate(185%);
+  border: none;
+  box-shadow: none;
+  border-radius: 22px;
+  padding: 30px 28px 26px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.crbn-auth__header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: center;
+}
+
+.crbn-auth__title {
+  margin: 0;
+  font-family: var(--font-serif, 'Fraunces', Georgia, serif);
+  font-size: 27px;
+  font-weight: 420;
+  letter-spacing: -0.022em;
+  line-height: 1.18;
+  color: var(--ink);
+}
+
+.crbn-auth__subtitle {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ink-2);
+  line-height: 1.45;
+}
+
+/* Social OAuth Buttons (Google & GitHub) */
+.crbn-auth__social-group {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.crbn-auth__social-btn {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  height: 42px;
+  padding: 0 16px;
+  border: none;
+  box-shadow: none;
+  border-radius: 12px;
+  background: var(--app-surface-card);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.crbn-auth__social-btn:hover:not(:disabled) {
+  background: var(--app-surface-hover);
+  transform: translateY(-0.5px);
+}
+
+.crbn-auth__social-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.crbn-auth__social-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.crbn-auth__last-badge {
+  position: absolute;
+  right: 11px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background: var(--red-subtle);
+  color: var(--red);
+}
+
+/* Honest OAuth Setup Guide Card when Client ID/Secret not yet in .env */
+.crbn-auth__oauth-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--app-surface-card);
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.45;
+  animation: crbnAuthStepIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.crbn-auth__oauth-setup-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.crbn-auth__oauth-setup-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.crbn-auth__oauth-setup-close {
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 5px;
+  cursor: pointer;
+  border-radius: 6px;
+}
+
+.crbn-auth__oauth-setup-close:hover {
+  color: var(--ink);
+  background: var(--app-surface-hover);
+}
+
+.crbn-auth__code-block {
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-size: 11px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--app-surface);
+  color: var(--ink);
+  overflow-x: auto;
+  white-space: pre;
+  line-height: 1.5;
+}
+
+.crbn-auth__callback-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--app-surface);
+}
+
+.crbn-auth__callback-url {
+  font-family: var(--font-mono, monospace);
+  font-size: 10.5px;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.crbn-auth__copy-btn {
+  border: none;
+  border-radius: 9999px;
+  padding: 3px 9px;
+  background: var(--app-surface-card);
+  color: var(--ink);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.crbn-auth__copy-btn:hover {
+  background: var(--app-cta-bg);
+  color: var(--app-cta-fg);
+}
+
+/* Divider */
+.crbn-auth__divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  text-transform: lowercase;
+}
+
+.crbn-auth__divider::before,
+.crbn-auth__divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--app-surface-hover);
+}
+
+/* Form & Step Transitions */
+.crbn-auth__form {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  animation: crbnAuthStepIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes crbnAuthStepIn {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes crbnAuthShake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  40% { transform: translateX(5px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(2px); }
+}
+
+.crbn-auth__form--shake {
+  animation: crbnAuthShake 0.32s ease;
+}
+
+/* Email Chip on Step 2 */
+.crbn-auth__email-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 36px;
+  padding: 0 10px 0 13px;
+  border-radius: 9999px;
+  background: var(--app-surface-card);
+}
+
+.crbn-auth__email-chip-text {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.crbn-auth__email-chip-change {
+  border: none;
+  border-radius: 9999px;
+  padding: 3px 9px;
+  background: var(--app-surface);
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.crbn-auth__email-chip-change:hover {
+  background: var(--app-surface-hover);
+  color: var(--ink);
+}
+
+/* Mode Segmented Toggle (Sign in vs Create account) */
+.crbn-auth__mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--app-surface);
+}
+
+.crbn-auth__mode-tab {
+  height: 31px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-3);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.crbn-auth__mode-tab--active {
+  background: var(--app-cta-bg);
+  color: var(--app-cta-fg);
+  font-weight: 600;
+}
+
+/* Inputs */
+.crbn-auth__field-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.crbn-auth__input {
+  width: 100%;
+  height: 42px;
+  padding: 0 14px;
+  border: none;
+  box-shadow: none;
+  border-radius: 12px;
+  background: var(--app-surface-card);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13.5px;
+  outline: none;
+  box-sizing: border-box;
+  transition: background 0.14s ease;
+}
+
+.crbn-auth__input--with-eye {
+  padding-right: 40px;
+}
+
+.crbn-auth__input::placeholder {
+  color: var(--ink-soft);
+}
+
+.crbn-auth__input:focus {
+  background: var(--app-surface-hover);
+}
+
+.crbn-auth__eye-btn {
+  position: absolute;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.crbn-auth__eye-btn:hover {
+  color: var(--ink);
+  background: var(--app-surface);
+}
+
+/* Primary Action CTA */
+.crbn-auth__submit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  height: 42px;
+  padding: 0 18px;
+  border: none;
+  box-shadow: none;
+  border-radius: 12px;
+  background: var(--app-cta-bg);
+  color: var(--app-cta-fg);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.crbn-auth__submit-btn:hover:not(:disabled) {
+  background: var(--app-cta-hover);
+  transform: translateY(-0.5px);
+}
+
+.crbn-auth__submit-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.crbn-auth__submit-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.crbn-auth__error {
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--status-red-bg);
+  color: var(--status-red-fg);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.crbn-auth__switch-hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.crbn-auth__switch-link {
+  border: none;
+  background: transparent;
+  color: var(--red);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 0;
+  cursor: pointer;
+}
+
+.crbn-auth__switch-link:hover {
+  text-decoration: underline;
+}

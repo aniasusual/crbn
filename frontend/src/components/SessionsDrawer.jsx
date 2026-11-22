@@ -101,40 +101,40 @@ export default function SessionsDrawer({
                 className="sessions-drawer__new-btn"
                 onClick={() => onCreateSession?.()}
                 disabled={disabled}
-                title="Create a new conversation session in this project"
+                title="New session"
                 aria-label="New Session"
               >
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
                   <line x1="12" y1="5" x2="12" y2="19" />
                   <line x1="5" y1="12" x2="19" y2="12" />
                 </svg>
-                <span>New</span>
               </button>
               <button
                 type="button"
                 className="sessions-drawer__toggle-btn"
                 onClick={onToggle}
-                title="Collapse sessions sidebar"
-                aria-label="Collapse sidebar"
+                title="Collapse sessions panel"
+                aria-label="Collapse sessions panel"
               >
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="15 18 9 12 15 6" />
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="3" y="3" width="18" height="18" rx="3.5" />
+                  <line x1="9" y1="3" x2="9" y2="21" />
                 </svg>
               </button>
             </div>
           </div>
 
-          {/* Optional Filter */}
-          {sessions.length >= 3 && (
+          {/* Search / Filter */}
+          {(sessions.length >= 2 || filterQuery.length > 0) && (
             <div className="sessions-drawer__filter-wrap">
-              <svg className="sessions-drawer__filter-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <svg className="sessions-drawer__filter-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="11" cy="11" r="8" />
                 <line x1="21" y1="21" x2="16.65" y2="16.65" />
               </svg>
               <input
                 type="text"
                 className="sessions-drawer__filter-input"
-                placeholder="Filter sessions..."
+                placeholder="Search sessions..."
                 value={filterQuery}
                 onChange={(e) => setFilterQuery(e.target.value)}
               />
@@ -143,6 +143,7 @@ export default function SessionsDrawer({
                   type="button"
                   className="sessions-drawer__filter-clear"
                   onClick={() => setFilterQuery('')}
+                  aria-label="Clear filter"
                 >
                   ×
                 </button>
@@ -185,13 +186,16 @@ export default function SessionsDrawer({
                           onClick={(e) => e.stopPropagation()}
                         />
                       ) : (
-                        <span
-                          className="sessions-drawer__item-title"
-                          title={session.title || 'Untitled Session'}
-                          onDoubleClick={(e) => handleStartRename(e, session)}
-                        >
-                          {session.title || 'Untitled Session'}
-                        </span>
+                        <div className="sessions-drawer__item-title-row">
+                          {isActive && <span className="sessions-drawer__active-dot" aria-hidden="true" />}
+                          <span
+                            className="sessions-drawer__item-title"
+                            title={session.title || 'Untitled Session'}
+                            onDoubleClick={(e) => handleStartRename(e, session)}
+                          >
+                            {session.title || 'Untitled Session'}
+                          </span>
+                        </div>
                       )}
 
                       {/* Item Actions */}
@@ -275,11 +279,12 @@ export default function SessionsDrawer({
             type="button"
             className="sessions-drawer__expand-btn"
             onClick={onToggle}
-            title="Expand sessions sidebar"
-            aria-label="Expand sidebar"
+            title="Expand sessions panel"
+            aria-label="Expand sessions panel"
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <polyline points="9 18 15 12 9 6" />
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="3.5" />
+              <line x1="9" y1="3" x2="9" y2="21" />
             </svg>
           </button>
           <button
@@ -290,7 +295,7 @@ export default function SessionsDrawer({
             title="New session"
             aria-label="New Session"
           >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
               <line x1="12" y1="5" x2="12" y2="19" />
               <line x1="5" y1="12" x2="19" y2="12" />
             </svg>

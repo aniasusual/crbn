@@ -37,6 +37,7 @@ import { clearCache as clearFsCache } from "../../pi-harness/packages/coding-age
 import { clearPluginRootsAndCaches } from "../../pi-harness/packages/coding-agent/src/discovery/helpers";
 import { PluginsService } from "./plugins-service";
 import { createMarketplaceExtension } from "./marketplace-extension";
+import { createCompanyBridgeExtension } from "./company/company-extension";
 import type { UnifiedPlugin } from "./plugins-types";
 import { AttachmentService, type RawAttachment } from "./attachment-service";
 import { ChatHistoryManager } from "./chat-history";
@@ -44,6 +45,15 @@ import { CheckpointManager } from "./checkpoint-manager";
 import type { ModelsService } from "./models-service";
 import type { DevServerManager } from "./dev-server";
 import { telemetry } from "./telemetry-service";
+import { sanitizeResolvedGatewayModel } from "../../gateway/src/tenant-manager";
+import {
+  autocompleteEngineeringAtToken,
+  listEngineeringSlashCommands,
+  resolvePromptAtMentions,
+  tryDispatchEngineeringCommand,
+  type EngineeringAtAutocompleteItem,
+  type EngineeringSlashCommandItem,
+} from "./engineering-commands";
 export type WebSocketSender = (message: Record<string, unknown>) => void;
 export interface PromptImageAttachment {
   data: string; // base64 encoded string
@@ -95,6 +105,7 @@ export class SessionBridge {
   private activeSessionFile: string | null = null;
   private activeBranchName: string = "main";
   private activeModel: string = "";
+  private activeReasoningEffort: string | undefined = undefined;
   private isGenerating: boolean = false;
   private wasStoppedByUser: boolean = false;
   private initPromise: Promise<void> | null = null;
@@ -129,6 +140,9 @@ export class SessionBridge {
   getActiveModel(): string {
     return this.activeModel;
   }
+  getActiveReasoningEffort(): string | undefined {
+    return this.activeReasoningEffort;
+  }
   getActiveProjectPath(): string | null {
     return this.activeProjectPath;
   }
@@ -143,6 +157,35 @@ export class SessionBridge {
   }
   getCurrentMode(): "build" | "plan" {
     return this.currentMode;
+  }
+  getAgentSession(): AgentSession | null {
+    return this.session;
+  }
+  async getAvailableCommands(): Promise<EngineeringSlashCommandItem[]> {
+    return listEngineeringSlashCommands({
+      session: this.session,
+      projectPath: this.activeProjectPath,
+    });
+  }
+  async autocompleteAt(query: string, limit = 40): Promise<EngineeringAtAutocompleteItem[]> {
+    if (!this.activeProjectPath) return [];
+    return autocompleteEngineeringAtToken({
+      projectPath: this.activeProjectPath,
+      query,
+      session: this.session,
+      limit,
+    });
+  }
+  async emitAvailableCommands(): Promise<void> {
+    try {
+      const commands = await this.getAvailableCommands();
+      this.send({
+        type: "available_commands",
+        commands,
+      });
+    } catch (err) {
+      console.warn("[SessionBridge] Failed to emit available commands:", err);
+    }
   }
   async setMode(mode: "build" | "plan"): Promise<void> {
     if (this.currentMode === mode) return;
@@ -373,6 +416,7 @@ export class SessionBridge {
       plugins,
       timestamp: Date.now(),
     });
+    this.emitAvailableCommands().catch(() => {});
     return { count: plugins.filter((p) => p.enabled).length, plugins };
   }
 
@@ -405,7 +449,7 @@ export class SessionBridge {
           }
           found = registry.find(provider, modelId);
         }
-        if (found) return found as unknown as Record<string, unknown>;
+        if (found) return sanitizeResolvedGatewayModel(found) as unknown as Record<string, unknown>;
       }
     }
 
@@ -434,7 +478,7 @@ export class SessionBridge {
     }
 
     if (authenticatedMatches.length > 0) {
-      return authenticatedMatches[0] as unknown as Record<string, unknown>;
+      return sanitizeResolvedGatewayModel(authenticatedMatches[0]!) as unknown as Record<string, unknown>;
     }
 
     // 5. Zero matching authenticated/keyless providers -> return undefined
@@ -459,6 +503,11 @@ export class SessionBridge {
     if (this.session && resolved) {
       try {
         await this.session.setModel(resolved as unknown as Model);
+        if (this.activeReasoningEffort) {
+          this.session.setThinkingLevel(
+            this.activeReasoningEffort as Parameters<typeof this.session.setThinkingLevel>[0]
+          );
+        }
         console.log(`[SessionBridge] Switched active session model to ${this.activeModel}`);
         this.emitContextTelemetry();
         return;
@@ -471,6 +520,31 @@ export class SessionBridge {
     } else if (this.activeProjectPath) {
       console.log(`[SessionBridge] Reviving session for project ${this.activeProjectPath} with model ${this.activeModel}`);
       await this.openProject(this.activeProjectPath, this.activeModel, this.activeSessionId || undefined);
+    }
+  }
+  async setReasoningEffort(effort?: string | null): Promise<void> {
+    const allowed: Record<string, true> = {
+      off: true,
+      minimal: true,
+      low: true,
+      medium: true,
+      high: true,
+      xhigh: true,
+      max: true,
+      auto: true,
+    };
+    const cleaned = (effort || "").trim().toLowerCase();
+    if (!cleaned || !allowed[cleaned]) {
+      this.activeReasoningEffort = undefined;
+      return;
+    }
+    this.activeReasoningEffort = cleaned;
+    if (this.session) {
+      try {
+        this.session.setThinkingLevel(cleaned as Parameters<typeof this.session.setThinkingLevel>[0]);
+      } catch (err) {
+        console.warn("[SessionBridge] Failed to apply setThinkingLevel:", err);
+      }
     }
   }
   async refreshProviderIfActive(providerId: string): Promise<void> {
@@ -577,6 +651,7 @@ export class SessionBridge {
         });
       }
       this.broadcastSessionsList().catch(() => {});
+      this.emitAvailableCommands().catch(() => {});
       if (!resolved) {
         console.log(`[SessionBridge] openProject: No model selected or authenticated for "${requestedModel}". Session paused until model is selected.`);
         return;
@@ -610,6 +685,13 @@ export class SessionBridge {
         const { session, setToolUIContext, mcpManager } = await createAgentSession({
           cwd: projectPath,
           modelPattern: this.activeModel,
+          ...(this.activeReasoningEffort
+            ? {
+                thinkingLevel: this.activeReasoningEffort as NonNullable<
+                  Parameters<typeof createAgentSession>[0]
+                >["thinkingLevel"],
+              }
+            : {}),
           sessionManager,
           authStorage,
           modelRegistry,
@@ -628,9 +710,19 @@ export class SessionBridge {
                 await this.reloadMcp();
               },
             }),
+            createCompanyBridgeExtension({
+              getProjectPath: () => this.activeProjectPath || projectPath,
+            }),
           ],
         });
         this.session = session;
+        if (this.activeReasoningEffort) {
+          try {
+            session.setThinkingLevel(
+              this.activeReasoningEffort as Parameters<typeof session.setThinkingLevel>[0]
+            );
+          } catch {}
+        }
         this.activeSessionId = session.sessionId || sessionManager.getSessionId() || null;
         this.activeSessionFile = session.sessionFile || sessionManager.getSessionFile() || null;
         this.unsubscribe = session.subscribe(event => this.handleSessionEvent(event));
@@ -1165,6 +1257,10 @@ export class SessionBridge {
         });
         this.broadcastQueueUpdate();
         await this.broadcastSessionsList();
+        session.subscribeCommandMetadataChanged(() => {
+          this.emitAvailableCommands().catch(() => {});
+        });
+        this.emitAvailableCommands().catch(() => {});
       } catch (err) {
         console.error(`[SessionBridge] Failed to create AgentSession:`, err);
         const errorMsg = err instanceof Error ? err.message : String(err);
@@ -1205,7 +1301,12 @@ export class SessionBridge {
       return;
     }
     const session = this.session;
-    if (!session) {
+    const trimmedRaw = promptText.trim();
+    const canRunWithoutModel =
+      trimmedRaw.startsWith("!") ||
+      /^\$\$?\s+\S/.test(trimmedRaw) ||
+      /^\/(build|code|plan)$/i.test(trimmedRaw);
+    if (!session && !canRunWithoutModel) {
       this.send({
         type: "model_required",
         message: "Please select a model in the Model Selector to run the agent.",
@@ -1259,12 +1360,22 @@ export class SessionBridge {
       this.activeProjectPath ?? undefined
     );
 
+    const atMentions = await resolvePromptAtMentions({
+      promptText,
+      projectPath: this.activeProjectPath,
+      attachmentService: this.attachmentService,
+    });
+
+    const combinedAdditions = [processed.promptAdditions, atMentions.promptAdditions]
+      .filter(Boolean)
+      .join("\n\n");
+
     let fullPromptText = promptText;
-    if (processed.promptAdditions) {
-      fullPromptText = fullPromptText ? `${fullPromptText}\n\n${processed.promptAdditions}` : processed.promptAdditions;
+    if (combinedAdditions) {
+      fullPromptText = fullPromptText ? `${fullPromptText}\n\n${combinedAdditions}` : combinedAdditions;
     }
 
-    const images = processed.images;
+    const images = [...processed.images, ...atMentions.images];
 
     if (this.isGenerating) {
       // Agent is actively running: queue as follow-up in pi-harness
@@ -1318,12 +1429,101 @@ export class SessionBridge {
       status: "generating",
       timestamp: now,
     });
-    const promptToSend = fullPromptText || "Analyze the attached media and proceed.";
-    this.dispatchedPrompts.add(promptToSend.trim());
     try {
-      await session.prompt(promptToSend, {
+      const cmdDispatch = await tryDispatchEngineeringCommand({
+        promptText,
         images: images.length > 0 ? images : undefined,
+        session,
+        projectPath: this.activeProjectPath || process.cwd(),
+        mcpManager: this.mcpManager,
+        setMode: (m) => this.setMode(m),
+        reloadPlugins: () => this.reloadPlugins(),
+        refreshCommands: () => this.emitAvailableCommands(),
+        onTitleChanged: async () => {
+          await this.broadcastSessionsList();
+        },
+        onConfigChanged: async () => {
+          if (this.session?.model) {
+            this.activeModel = `${this.session.model.provider}/${this.session.model.id}`;
+          }
+          if (this.session?.thinkingLevel) {
+            this.activeReasoningEffort = String(this.session.thinkingLevel);
+            this.send({
+              type: "reasoning_effort_changed",
+              reasoning_effort: this.activeReasoningEffort,
+            });
+          }
+        },
       });
+
+      if (cmdDispatch.kind === "consumed_output") {
+        const outTimestamp = new Date().toISOString();
+        const outMsg: Record<string, unknown> = {
+          role: "assistant",
+          content: cmdDispatch.markdown,
+          timestamp: outTimestamp,
+        };
+        this.activeTurns.push(outMsg);
+        if (this.activeProjectPath) {
+          await ChatHistoryManager.appendEvent(
+            this.activeProjectPath,
+            outMsg,
+            this.activeBranchName,
+            this.activeSessionId || undefined,
+          ).catch(() => {});
+        }
+        this.send({
+          type: "command_output",
+          role: "assistant",
+          content: cmdDispatch.markdown,
+          timestamp: outTimestamp,
+        });
+        this.emitContextTelemetry();
+        this.emitTodoState("sync");
+        this.send({
+          type: "status",
+          content: "Done",
+          timestamp: outTimestamp,
+        });
+        this.send({
+          type: "agent_status",
+          status: "done",
+          timestamp: outTimestamp,
+        });
+      } else if (cmdDispatch.kind === "agent_dispatched") {
+        const doneTimestamp = new Date().toISOString();
+        this.emitContextTelemetry();
+        this.emitTodoState("sync");
+        this.send({
+          type: "status",
+          content: "Done",
+          timestamp: doneTimestamp,
+        });
+        this.send({
+          type: "agent_status",
+          status: "done",
+          timestamp: doneTimestamp,
+        });
+      } else {
+        const effectiveUserPrompt =
+          cmdDispatch.kind === "rewrite_prompt"
+            ? combinedAdditions
+              ? `${cmdDispatch.prompt}\n\n${combinedAdditions}`
+              : cmdDispatch.prompt
+            : fullPromptText;
+        const promptToSend = effectiveUserPrompt || "Analyze the attached media and proceed.";
+        this.dispatchedPrompts.add(promptToSend.trim());
+        if (!session) {
+          this.send({
+            type: "model_required",
+            message: "Please select a model in the Model Selector to run the agent.",
+          });
+          return;
+        }
+        await session.prompt(promptToSend, {
+          images: images.length > 0 ? images : undefined,
+        });
+      }
     } catch (err) {
       if (!this.wasStoppedByUser) {
         this.turnHadError = true;

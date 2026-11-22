@@ -1,0 +1,26 @@
+services:
+  crbn-gateway:
+    build:
+      context: ..
+      dockerfile: gateway/Dockerfile
+    container_name: crbn-gateway
+    restart: always
+    environment:
+      CRBN_GATEWAY_HOST: "0.0.0.0"
+      CRBN_GATEWAY_PORT: "8090"
+      CRBN_GATEWAY_DATA_DIR: "/data"
+      CRBN_GATEWAY_ADMIN_KEY: "${CRBN_GATEWAY_ADMIN_KEY:-}"
+    ports:
+      - "127.0.0.1:${CRBN_GATEWAY_PORT:-8090}:8090"
+    volumes:
+      - crbn-gateway-data:/data
+    networks:
+      - agenta-network
+
+volumes:
+  crbn-gateway-data:
+
+networks:
+  agenta-network:
+    external: true
+    name: ${AGENTA_DOCKER_NETWORK:-agenta-oss-gh-network}

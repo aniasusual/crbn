@@ -791,7 +791,6 @@ export default function ChatMessage({
                     className="chat-msg__subagent-preview"
                     style={{
                       padding: '6px 12px 8px',
-                      borderTop: '1px solid rgba(255, 255, 255, 0.05)',
                       fontSize: '12px',
                     }}
                   >
@@ -852,7 +851,7 @@ export default function ChatMessage({
                                   key={idx}
                                   style={{
                                     fontSize: '11px',
-                                    color: 'rgba(255, 255, 255, 0.45)',
+                                    color: 'var(--ink-3)',
                                     whiteSpace: 'nowrap',
                                     overflow: 'hidden',
                                     textOverflow: 'ellipsis',
@@ -876,30 +875,29 @@ export default function ChatMessage({
                     style={{
                       margin: '6px 12px 10px',
                       padding: '8px 10px',
-                      backgroundColor: 'rgba(0, 0, 0, 0.4)',
+                      backgroundColor: 'var(--app-surface)',
                       borderRadius: '6px',
                       fontFamily: 'monospace',
                       fontSize: '11px',
                       lineHeight: '1.5',
                       overflowX: 'auto',
                       maxHeight: '280px',
-                      border: '1px solid rgba(255, 255, 255, 0.08)',
                     }}
                   >
-                    <div style={{ color: 'rgba(255, 255, 255, 0.45)', marginBottom: '4px', fontSize: '10px' }}>
+                    <div style={{ color: 'var(--ink-3)', marginBottom: '4px', fontSize: '10px' }}>
                       Diff: {message.diffFile || message.arguments?.file_path || 'Modified file'}
                     </div>
                     {message.diff.split('\n').map((line, idx) => {
-                      let color = 'rgba(255, 255, 255, 0.7)';
+                      let color = 'var(--ink-2)';
                       let bg = 'transparent';
                       if (line.startsWith('+') && !line.startsWith('+++')) {
-                        color = '#4ade80';
-                        bg = 'rgba(74, 222, 128, 0.12)';
+                        color = 'var(--status-green-fg)';
+                        bg = 'var(--status-green-bg)';
                       } else if (line.startsWith('-') && !line.startsWith('---')) {
-                        color = '#f87171';
-                        bg = 'rgba(248, 113, 113, 0.12)';
+                        color = 'var(--status-red-fg)';
+                        bg = 'var(--status-red-bg)';
                       } else if (line.startsWith('@@')) {
-                        color = '#818cf8';
+                        color = 'var(--status-blue-fg)';
                       }
                       return (
                         <div key={idx} style={{ color, backgroundColor: bg, padding: '0 4px', whiteSpace: 'pre' }}>
@@ -1026,30 +1024,29 @@ export default function ChatMessage({
                     style={{
                       margin: '6px 12px 10px',
                       padding: '8px 10px',
-                      backgroundColor: 'rgba(0, 0, 0, 0.4)',
+                      backgroundColor: 'var(--app-surface)',
                       borderRadius: '6px',
                       fontFamily: 'monospace',
                       fontSize: '11px',
                       lineHeight: '1.5',
                       overflowX: 'auto',
                       maxHeight: '280px',
-                      border: '1px solid rgba(255, 255, 255, 0.08)',
                     }}
                   >
-                    <div style={{ color: 'rgba(255, 255, 255, 0.45)', marginBottom: '4px', fontSize: '10px' }}>
+                    <div style={{ color: 'var(--ink-3)', marginBottom: '4px', fontSize: '10px' }}>
                       Diff: {message.diffFile || message.arguments?.file_path || 'Modified file'}
                     </div>
                     {message.diff.split('\n').map((line, idx) => {
-                      let color = 'rgba(255, 255, 255, 0.7)';
+                      let color = 'var(--ink-2)';
                       let bg = 'transparent';
                       if (line.startsWith('+') && !line.startsWith('+++')) {
-                        color = '#4ade80';
-                        bg = 'rgba(74, 222, 128, 0.12)';
+                        color = 'var(--status-green-fg)';
+                        bg = 'var(--status-green-bg)';
                       } else if (line.startsWith('-') && !line.startsWith('---')) {
-                        color = '#f87171';
-                        bg = 'rgba(248, 113, 113, 0.12)';
+                        color = 'var(--status-red-fg)';
+                        bg = 'var(--status-red-bg)';
                       } else if (line.startsWith('@@')) {
-                        color = '#818cf8';
+                        color = 'var(--status-blue-fg)';
                       }
                       return (
                         <div key={idx} style={{ color, backgroundColor: bg, padding: '0 4px', whiteSpace: 'pre' }}>
@@ -1167,8 +1164,8 @@ export default function ChatMessage({
               <AgentIcon />
             </div>
             <div className="chat-msg__content" style={{ flex: 1, minWidth: 0 }}>
-              <div className="chat-msg__box chat-msg__box--assistant" style={{ borderColor: 'rgba(239, 68, 68, 0.4)', background: 'rgba(239, 68, 68, 0.08)' }}>
-                <div style={{ color: '#f87171', fontWeight: 500, fontSize: '0.85rem' }}>
+              <div className="chat-msg__box chat-msg__box--assistant" style={{ background: 'var(--status-red-bg)' }}>
+                <div style={{ color: 'var(--status-red-fg)', fontWeight: 500, fontSize: '0.85rem' }}>
                   {errText}
                 </div>
               </div>

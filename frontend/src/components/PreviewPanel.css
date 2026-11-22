@@ -4,26 +4,26 @@
    ========================================================================== */
 
 .preview-sooth {
-  --sooth-bg: #101014;
-  --sooth-mat-bg: #0b0b0e;
-  --sooth-line: rgba(255, 255, 255, 0.055);
-  --sooth-line-soft: rgba(255, 255, 255, 0.035);
-  --sooth-line-hover: rgba(255, 255, 255, 0.12);
+  --sooth-bg: #000000;
+  --sooth-mat-bg: #000000;
+  --sooth-line: transparent;
+  --sooth-line-soft: transparent;
+  --sooth-line-hover: transparent;
   --sooth-fg: #f5f5f7;
   --sooth-fg-dim: rgba(255, 255, 255, 0.6);
   --sooth-fg-muted: rgba(255, 255, 255, 0.36);
   --sooth-fg-faint: rgba(255, 255, 255, 0.18);
   --sooth-live: #34d399;
-  --sooth-live-glow: rgba(52, 211, 153, 0.22);
+  --sooth-live-glow: transparent;
   --sooth-boot: #fbbf24;
-  --sooth-boot-glow: rgba(251, 191, 36, 0.22);
+  --sooth-boot-glow: transparent;
 
   width: 100%;
   height: 100%;
   min-height: 0;
   flex: 1;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   background: transparent;
   overflow: hidden;
   position: relative;
@@ -32,13 +32,25 @@
   font-family: var(--font-sans, 'Plus Jakarta Sans', -apple-system, sans-serif);
 }
 
+.preview-sooth__stage-shell {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+  padding: 8px 14px 14px 4px;
+  box-sizing: border-box;
+}
 /* ==========================================================================
    Floating Action Dock Positioned at Bottom Center
    ========================================================================== */
 
 .preview-sooth__dock-bottom-center {
   position: absolute;
-  bottom: 22px;
+  bottom: 28px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 60;
@@ -58,12 +70,12 @@
   align-items: center;
   gap: 8px;
   padding: 8px 14px;
-  background: rgba(18, 18, 24, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(18, 18, 20, 0.94);
+  border: none;
   border-radius: 9999px;
   backdrop-filter: blur(24px);
   -webkit-backdrop-filter: blur(24px);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  box-shadow: none;
   white-space: nowrap;
   color: #ffffff;
   font-size: 12px;
@@ -123,35 +135,37 @@
    Top Floating Status Pill
    ========================================================================== */
 
-.preview-sooth__top-badge {
-  position: absolute;
-  top: 22px;
-  left: 24px;
-  z-index: 50;
+.preview-sooth__top-bar {
   display: flex;
   align-items: center;
-  pointer-events: auto;
+  justify-content: space-between;
+  gap: 8px;
+  height: 32px;
+  margin-bottom: 8px;
+  padding: 0 2px;
+  flex-shrink: 0;
+}
+
+.preview-sooth__top-bar-left,
+.preview-sooth__top-bar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 .preview-sooth__badge-pill {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 5px 13px;
+  gap: 7px;
+  height: 28px;
+  padding: 0 11px;
   border-radius: 9999px;
-  background: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.09) 0%,
-    rgba(255, 255, 255, 0.02) 100%
-  ), rgba(16, 16, 22, 0.55);
+  background: rgba(255, 255, 255, 0.06);
   backdrop-filter: blur(28px) saturate(190%);
   -webkit-backdrop-filter: blur(28px) saturate(190%);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow:
-    0 10px 30px -4px rgba(0, 0, 0, 0.45),
-    0 2px 8px 0 rgba(0, 0, 0, 0.22),
-    inset 0 1px 1px 0 rgba(255, 255, 255, 0.24),
-    inset 0 -1px 1px 0 rgba(0, 0, 0, 0.35);
+  border: none;
+  box-shadow: none;
   font-family: var(--font-mono, 'JetBrains Mono', monospace);
   font-size: 11px;
   color: var(--sooth-fg-dim);
@@ -160,16 +174,51 @@
 }
 
 .preview-sooth__badge-pill:hover {
-  background: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.13) 0%,
-    rgba(255, 255, 255, 0.04) 100%
-  ), rgba(22, 22, 30, 0.68);
-  border-color: rgba(255, 255, 255, 0.24);
-  box-shadow:
-    0 14px 36px -4px rgba(0, 0, 0, 0.55),
-    0 4px 12px 0 rgba(0, 0, 0, 0.28),
-    inset 0 1px 1.5px 0 rgba(255, 255, 255, 0.32);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.preview-sooth__meta-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.045);
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 11.5px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.preview-sooth__meta-chip--dim {
+  color: rgba(255, 255, 255, 0.45);
+  font-weight: 500;
+}
+
+.preview-sooth__top-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 9999px;
+  border: none;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.78);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.preview-sooth__top-chip-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.preview-sooth__badge-dot--offline {
+  background: rgba(255, 255, 255, 0.32);
 }
 
 .preview-sooth__badge-dot {
@@ -177,13 +226,13 @@
   height: 5.5px;
   border-radius: 50%;
   background: var(--sooth-live);
-  box-shadow: 0 0 8px var(--sooth-live-glow);
+  box-shadow: none;
   flex-shrink: 0;
 }
 
 .preview-sooth__badge-dot--booting {
   background: var(--sooth-boot);
-  box-shadow: 0 0 8px var(--sooth-boot-glow);
+  box-shadow: none;
   animation: sooth-dot-breathe 2.2s infinite ease-in-out;
 }
 
@@ -204,8 +253,8 @@
   gap: 5.5px;
   font-size: 10.5px;
   color: rgba(255, 255, 255, 0.52);
-  border-left: 1px solid rgba(255, 255, 255, 0.14);
-  padding-left: 8px;
+  border-left: none;
+  padding-left: 6px;
   margin-left: 2px;
   letter-spacing: -0.01em;
 }
@@ -229,11 +278,9 @@
   flex-direction: column;
   border-radius: 16px;
   overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow:
-    0 16px 40px -8px rgba(0, 0, 0, 0.65),
-    0 0 0 1px rgba(255, 255, 255, 0.04);
-  background: var(--sooth-mat-bg);
+  border: none;
+  box-shadow: none;
+  background: var(--app-surface);
   isolation: isolate;
   transform: translateZ(0);
 }
@@ -254,7 +301,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border-radius: 20px;
+  border-radius: 0;
   overflow: hidden;
   padding-bottom: 74px; /* Room for bottom-center dock */
   box-sizing: border-box;
@@ -266,10 +313,10 @@
   height: 100%;
   min-height: 0;
   position: relative;
-  background: var(--sooth-bg);
+  background: transparent;
   display: flex;
   flex-direction: column;
-  border-radius: 20px;
+  border-radius: 0;
   overflow: hidden;
 }
 
@@ -283,15 +330,15 @@
   width: 100%;
   height: 100%;
   flex: 1;
-  border-radius: 18px;
+  border-radius: 0;
   overflow: hidden;
 }
 
 /* Framed Studio Mat for Device Presets */
 .preview-sooth__canvas--framed {
   overflow: auto;
-  background-color: var(--sooth-mat-bg);
-  background-image: radial-gradient(circle at 50% 30%, rgba(255, 255, 255, 0.02) 0%, transparent 65%);
+  background-color: transparent;
+  background-image: none;
   padding: 36px 28px 96px 28px; /* Extra bottom padding so dock never overlaps */
   box-sizing: border-box;
 }
@@ -312,10 +359,8 @@
   background: #ffffff;
   border-radius: 14px;
   overflow: hidden;
-  box-shadow:
-    0 32px 80px -16px rgba(0, 0, 0, 0.65),
-    0 0 0 1px rgba(255, 255, 255, 0.08),
-    0 2px 6px rgba(0, 0, 0, 0.35);
+  border: none;
+  box-shadow: none;
   flex-shrink: 0;
   position: relative;
   transition:
@@ -335,11 +380,8 @@
   background: #000000 !important;
   border-radius: 54px !important;
   padding: 10px !important;
-  box-shadow:
-    0 0 0 3.5px #26262b,
-    0 0 0 4.5px #121215,
-    0 32px 84px -12px rgba(0, 0, 0, 0.88),
-    inset 0 1px 1.5px 0 rgba(255, 255, 255, 0.25) !important;
+  border: none !important;
+  box-shadow: none !important;
   box-sizing: content-box !important;
 }
 
@@ -366,7 +408,7 @@
   justify-content: space-between;
   padding: 0 12px;
   box-sizing: border-box;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+  box-shadow: none;
 }
 
 .preview-sooth__iphone-camera-dot {
@@ -374,8 +416,8 @@
   height: 10.5px;
   border-radius: 50%;
   background: #09090d;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: inset 0 0 3px #181824;
+  border: none;
+  box-shadow: none;
 }
 
 .preview-sooth__iphone-sensor-dot {
@@ -383,7 +425,7 @@
   height: 7px;
   border-radius: 50%;
   background: #0a0a0e;
-  border: 0.5px solid rgba(255, 255, 255, 0.05);
+  border: none;
 }
 
 /* iOS Home Indicator Bar */
@@ -450,7 +492,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: var(--sooth-bg);
+  background: transparent;
   gap: 10px;
   padding: 28px;
   text-align: center;
@@ -499,7 +541,8 @@
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  border: 1.5px solid rgba(255, 255, 255, 0.12);
+  border: none;
+  background: rgba(255, 255, 255, 0.07);
   animation: halo-breathe 2.4s ease-in-out infinite;
 }
 
@@ -508,7 +551,7 @@
   height: 10px;
   border-radius: 50%;
   background: var(--sooth-boot);
-  box-shadow: 0 0 16px var(--sooth-boot-glow);
+  box-shadow: none;
   animation: halo-core-glow 2.4s ease-in-out infinite;
 }
 
@@ -520,7 +563,7 @@
   50% {
     transform: scale(1.15);
     opacity: 0.95;
-    border-color: rgba(251, 191, 36, 0.35);
+    background: rgba(251, 191, 36, 0.18);
   }
 }
 
@@ -540,7 +583,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--sooth-bg);
+  background: transparent;
   padding: 10px;
 }
 

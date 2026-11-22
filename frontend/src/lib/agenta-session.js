@@ -56,52 +56,9 @@ function buildAuthHeaders(sessionObj) {
   };
 }
 
-export async function getAgentaClientSession(webviewElement = null) {
+export async function getAgentaClientSession() {
   try {
-    const effectiveWebview =
-      webviewElement ||
-      (typeof document !== 'undefined'
-        ? document.querySelector('webview.agenta-embedded-webview')
-        : null);
-
-    // 1. If a live <webview> element is present, check if it is currently on /auth
-    if (effectiveWebview && typeof effectiveWebview.getURL === 'function') {
-      const currentUrl = effectiveWebview.getURL() || '';
-      if (currentUrl.includes('/auth')) {
-        return {
-          authState: 'logged-out',
-          headers: { 'X-Agenta-Auth-State': 'logged-out' },
-        };
-      }
-      // Try reading document.cookie directly from inside the <webview>
-      if (typeof effectiveWebview.executeJavaScript === 'function' && currentUrl.startsWith('http')) {
-        try {
-          const wvCookie = await effectiveWebview.executeJavaScript('document.cookie');
-          const parsedWv = parseFrontTokenCookie(wvCookie);
-          if (parsedWv) {
-            let accessToken = parsedWv.accessToken;
-            if (!accessToken && typeof window !== 'undefined' && typeof window.crbnDesktop?.getAgentaSession === 'function') {
-              try {
-                const ipcSess = await window.crbnDesktop.getAgentaSession();
-                if (ipcSess?.accessToken) accessToken = ipcSess.accessToken;
-              } catch {}
-            }
-            const merged = { ...parsedWv, accessToken };
-            return {
-              authState: 'authenticated',
-              uid: merged.uid,
-              sessionHandle: merged.sessionHandle,
-              accessToken: merged.accessToken,
-              headers: buildAuthHeaders(merged),
-            };
-          }
-        } catch {
-          // Fall through to document.cookie / IPC if webview DOM is not ready yet
-        }
-      }
-    }
-
-    // 2. Check renderer document.cookie (shares localhost cookies with <webview> when on same hostname)
+    // 1. Check renderer document.cookie
     if (typeof document !== 'undefined' && document.cookie) {
       const parsedDoc = parseFrontTokenCookie(document.cookie);
       if (parsedDoc) {

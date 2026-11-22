@@ -10,6 +10,10 @@ import {
   type AgentTemplatePackage,
   type ResolvedAgentMeta,
 } from "./templates";
+import {
+  dashboardMountPathFor,
+  primaryDashboardForAgentId,
+} from "./dashboard-schema";
 
 export interface SyncableMountFile {
   /** Mount-relative path inside agent-files/ (e.g. "COMPANY.md", "project/src/App.tsx", ".tools/bin/crbn-project") */
@@ -249,41 +253,48 @@ function buildCliBridgeScript(projectName: string, port: number): string {
   return `#!/bin/sh
 # 80degrees Live Project Context Bridge
 # Queries the running 80degrees desktop backend on the host, with automatic fallback to local agent-files/
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.bun/bin:$PATH"
 OP="\${1:-summary}"
 TARGET_PATH="\${2:-}"
 PORT="\${CRBN_BACKEND_PORT:-${port}}"
 PROJECT="${encodeURIComponent(projectName)}"
-BASE_URL="http://host.docker.internal:\${PORT}/api/projects/\${PROJECT}/company/live-context"
+LOCAL_URL="http://127.0.0.1:\${PORT}/api/projects/\${PROJECT}/company/live-context"
+DOCKER_URL="http://host.docker.internal:\${PORT}/api/projects/\${PROJECT}/company/live-context"
+JS_BIN="\$(command -v node || command -v bun || true)"
 
-if command -v node >/dev/null 2>&1; then
-  node -e '
+if [ -n "\$JS_BIN" ]; then
+  "\$JS_BIN" -e '
     const op = process.argv[1] || "summary";
     const rel = process.argv[2] || "";
-    const baseUrl = process.argv[3];
-    const url = baseUrl + "?op=" + encodeURIComponent(op) + (rel ? "&path=" + encodeURIComponent(rel) : "");
-    fetch(url, { signal: AbortSignal.timeout(3000) })
-      .then(async (res) => {
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        process.stdout.write(await res.text());
-      })
-      .catch(() => {
-        const fs = require("fs");
-        const fallbackMap = {
-          summary: "agent-files/COMPANY.md",
-          tree: "agent-files/project/CODEBASE_MAP.md",
-          log: "agent-files/project/GIT_HISTORY.md",
-          diff: "agent-files/project/GIT_HISTORY.md",
-          read: rel ? "agent-files/project/" + rel.replace(/^\\/+/, "") : "agent-files/COMPANY.md"
-        };
-        const target = fallbackMap[op] || "agent-files/COMPANY.md";
-        if (fs.existsSync(target)) {
-          process.stdout.write(fs.readFileSync(target, "utf8"));
-        } else {
-          process.stderr.write("File not found in live host or agent-files/: " + target + "\\n");
-          process.exit(1);
-        }
-      });
-  ' "$OP" "$TARGET_PATH" "$BASE_URL"
+    const urls = [process.argv[3], process.argv[4]].filter(Boolean);
+    const suffix = "?op=" + encodeURIComponent(op) + (rel ? "&path=" + encodeURIComponent(rel) : "");
+    (async () => {
+      for (const base of urls) {
+        try {
+          const res = await fetch(base + suffix, { signal: AbortSignal.timeout(2500) });
+          if (res.ok) {
+            process.stdout.write(await res.text());
+            return;
+          }
+        } catch {}
+      }
+      const fs = require("fs");
+      const fallbackMap = {
+        summary: "agent-files/COMPANY.md",
+        tree: "agent-files/project/CODEBASE_MAP.md",
+        log: "agent-files/project/GIT_HISTORY.md",
+        diff: "agent-files/project/GIT_HISTORY.md",
+        read: rel ? "agent-files/project/" + rel.replace(/^\\/+/, "") : "agent-files/COMPANY.md"
+      };
+      const target = fallbackMap[op] || "agent-files/COMPANY.md";
+      if (fs.existsSync(target)) {
+        process.stdout.write(fs.readFileSync(target, "utf8"));
+      } else {
+        process.stderr.write("File not found in live host or agent-files/: " + target + "\\n");
+        process.exit(1);
+      }
+    })();
+  ' "$OP" "$TARGET_PATH" "$LOCAL_URL" "$DOCKER_URL"
 else
   case "$OP" in
     tree) cat agent-files/project/CODEBASE_MAP.md 2>/dev/null ;;
@@ -292,6 +303,56 @@ else
     *) cat agent-files/COMPANY.md 2>/dev/null ;;
   esac
 fi
+`;
+}
+
+export function buildEngineeringCliScript(projectName: string, port: number): string {
+  return `#!/bin/sh
+# 80degrees Chief of Staff -> Local Engineering (pi-harness) Dispatch Bridge
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.bun/bin:$PATH"
+PROMPT_TEXT="\${1:-}"
+TASK_ID="\${2:-}"
+if [ -z "$PROMPT_TEXT" ]; then
+  echo "Usage: .tools/bin/crbn-engineering \"<coding task prompt>\" [optional_blackboard_task_uuid]" >&2
+  exit 1
+fi
+PORT="\${CRBN_BACKEND_PORT:-${port}}"
+PROJECT="${encodeURIComponent(projectName)}"
+JS_BIN="\$(command -v node || command -v bun || true)"
+if [ -z "$JS_BIN" ]; then
+  echo "Error: node or bun runtime required for crbn-engineering bridge" >&2
+  exit 1
+fi
+exec "$JS_BIN" -e '
+  const [prompt, taskId, port, proj] = process.argv.slice(1);
+  const urls = [
+    "http://127.0.0.1:" + port + "/api/projects/" + proj + "/company/dispatch-engineering",
+    "http://host.docker.internal:" + port + "/api/projects/" + proj + "/company/dispatch-engineering"
+  ];
+  (async () => {
+    let lastErr = "unreachable";
+    for (const url of urls) {
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt, ...(taskId ? { taskId } : {}) }),
+          signal: AbortSignal.timeout(5000)
+        });
+        const text = await res.text();
+        if (res.ok) {
+          process.stdout.write(text + "\\n");
+          return;
+        }
+        lastErr = "HTTP " + res.status + ": " + text;
+      } catch (e) {
+        lastErr = e && e.message ? e.message : String(e);
+      }
+    }
+    process.stderr.write("Failed to dispatch to Engineering runtime: " + lastErr + "\\n");
+    process.exit(1);
+  })();
+' "$PROMPT_TEXT" "$TASK_ID" "$PORT" "$PROJECT"
 `;
 }
 
@@ -318,7 +379,9 @@ export function buildBlackboardCliScript(
 # 80degrees Multi-Agent Blackboard CLI
 # Enables all company agents (baseline and custom) to share a Kanban task ledger,
 # publish cross-team artifacts, and queue 1-click founder approvals in Agenta.
-exec node -e '
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.bun/bin:$PATH"
+JS_BIN="\$(command -v node || command -v bun)"
+exec "\$JS_BIN" -e '
   const [cmd = "briefing", ...args] = process.argv.slice(1);
   const projId = ${JSON.stringify(projId)};
   const authHeader = ${JSON.stringify(authHeader)};
@@ -333,6 +396,7 @@ exec node -e '
   const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
   const candidates = [
+    "http://127.0.0.1:" + hostPort + "/api/projects/" + encodeURIComponent(projectName) + "/company/blackboard",
     "http://host.docker.internal:" + hostPort + "/api/projects/" + encodeURIComponent(projectName) + "/company/blackboard",
     "http://api:8000/api/blackboard",
     "http://localhost/api/blackboard"
@@ -847,7 +911,8 @@ ${milestoneLines}
 All key project files are synced into your durable workspace under \`agent-files/project/\`:
 ${treeLines.slice(0, 40).join("\n")}${treeLines.length > 40 ? `\n- ... (${treeLines.length - 40} more files in \`agent-files/project/CODEBASE_MAP.md\`)` : ""}
 
-## Autonomous Operating Departments
+## Company Roster (Workspace Reference Directory)
+Note: This directory lists specialist roles in the company workspace for organizational context and Blackboard task routing. You only have direct subagent tool access to specialists explicitly attached in your **Subagents** configuration.
 ${departmentLines}
 `;
 
@@ -879,7 +944,12 @@ ${milestoneLines}
 
 ## Working Tree Status (\`git status --short\`)
 \`\`\`text
-${gitStatus || "Clean working tree"}
+${
+  gitStatus
+    .split("\n")
+    .filter((line) => line.trim() && !line.includes(".80degrees"))
+    .join("\n") || "Clean working tree"
+}
 \`\`\`
 ${boundedWorkingDiff ? `\n## Uncommitted Working Tree Changes (\`git diff HEAD\`)\n\`\`\`diff\n${boundedWorkingDiff}\n\`\`\`\n` : ""}
 ## Recent Git Commits (\`git log -n 25 --stat\`)
@@ -895,6 +965,7 @@ ${boundedLatestDiff}
 
   const activePort = Number(process.env.BACKEND_PORT || process.env.PORT || 8000);
   const cliBridgeContent = buildCliBridgeScript(projectName, activePort);
+  const engBridgeContent = buildEngineeringCliScript(projectName, activePort);
 
   const mountFiles: SyncableMountFile[] = [
     makeMountFile("COMPANY.md", companyMd),
@@ -904,6 +975,7 @@ ${boundedLatestDiff}
     makeMountFile("project/CODEBASE_MAP.md", codebaseMapMd),
     makeMountFile("project/GIT_HISTORY.md", gitHistoryMd),
     makeMountFile(".tools/bin/crbn-project", cliBridgeContent),
+    makeMountFile(".tools/bin/crbn-engineering", engBridgeContent),
     ...syncedSourceFiles,
   ];
 
@@ -933,6 +1005,15 @@ ${boundedLatestDiff}
  * Merges the live 80degrees company & codebase context block into an agent's AGENTS.md
  * while preserving the underlying Agenta template's native skill/workflow playbook.
  */
+export interface AttachedSubagentSummary {
+  slug: string;
+  name: string;
+  initials?: string;
+  role?: string;
+  description?: string;
+  isCustom?: boolean;
+}
+
 export function mergeCompanyContextIntoAgentsMd(
   agent: {
     id: string;
@@ -942,12 +1023,33 @@ export function mergeCompanyContextIntoAgentsMd(
     instructionsPrompt?: (projectName: string, projectDesc?: string) => string;
   },
   bundle: ProjectContextBundle,
-  existingAgentsMd?: string
+  existingAgentsMd?: string,
+  attachedSubagents?: AttachedSubagentSummary[]
 ): string {
-  const rolePrompt =
+  const defaultRolePrompt =
     typeof agent.instructionsPrompt === "function"
       ? agent.instructionsPrompt(bundle.companyName, bundle.description).trim()
       : `# ${agent.name}\n\nYou are **${agent.name}** (${agent.role || agent.description || "Specialist Agent"}) for **${bundle.companyName}** (${bundle.description}).`;
+
+  let strippedExisting = (existingAgentsMd || "").trim();
+  if (
+    strippedExisting.includes(COMPANY_CONTEXT_START_MARKER) &&
+    strippedExisting.includes(COMPANY_CONTEXT_END_MARKER)
+  ) {
+    const startIdx = strippedExisting.indexOf(COMPANY_CONTEXT_START_MARKER);
+    const endIdx =
+      strippedExisting.indexOf(COMPANY_CONTEXT_END_MARKER) + COMPANY_CONTEXT_END_MARKER.length;
+    strippedExisting = (strippedExisting.slice(0, startIdx) + strippedExisting.slice(endIdx))
+      .replace(/^(?:\s*---\s*)+/, "")
+      .trim();
+  }
+
+  const rawPrimary = strippedExisting || defaultRolePrompt;
+  const primaryInstructions = rawPrimary.replace(
+    /- \*\*Direct Subagent Delegation \(Immediate Execution\)\*\*:[^\n]*/g,
+    "- **Direct Subagent Delegation (When Attached)**: Only invoke or claim specialist Subagents that are explicitly present in your current tool list; if none are attached, execute directly with your own tools or coordinate via `.tools/bin/blackboard`."
+  );
+
   const recentMilestonesPreview =
     bundle.recentPrompts.length > 0
       ? bundle.recentPrompts
@@ -956,24 +1058,37 @@ export function mergeCompanyContextIntoAgentsMd(
           .join("\n")
       : "  - Initial application scaffold";
 
-  const subagentRosterLines =
-    agent.id === "ops"
-      ? (bundle.roster || getCompanyRoster())
-          .filter((r) => r.id !== "ops" && !r.isEngineering)
-          .map(
-            (r) =>
-              `- **${r.name}** (\`${r.slug || r.id}\` / \`${r.initials}\`${r.isCustom ? ", Custom Agent" : ""}): ${r.role}`
-          )
-          .join("\n")
-      : "";
-  const subagentSection =
-    agent.id === "ops" && subagentRosterLines
-      ? `\n## Attached Subagents (1-Hop Direct Delegation)\nThe following specialist agents are wired into your **Subagents** tool list and can be called directly (and in parallel when independent) during your turn:\n${subagentRosterLines}\n- If a Subagent returns a clarifying question, answer it from \`agent-files/COMPANY.md\` / \`agent-files/project/\` and invoke the Subagent again; only ask the founder if human business input is required.\n`
-      : "";
+  const effectiveSubagents: AttachedSubagentSummary[] = Array.isArray(attachedSubagents)
+    ? attachedSubagents
+    : agent.id === "ops"
+    ? (bundle.roster || getCompanyRoster())
+        .filter((r) => r.id !== "ops" && !r.isEngineering)
+        .map((r) => ({
+          slug: r.slug || r.id,
+          name: r.name,
+          initials: r.initials,
+          role: r.role,
+          description: r.role,
+          isCustom: r.isCustom,
+        }))
+    : [];
+  const subagentRosterLines = effectiveSubagents
+    .map(
+      (r) =>
+        `- **${r.name}** (\`${r.slug}\`${r.initials ? ` / \`${r.initials}\`` : ""}${
+          r.isCustom ? ", Custom Agent" : ""
+        }): ${r.description || r.role || "Attached specialist subagent"}`
+    )
+    .join("\n");
 
-  const contextBlock = `${COMPANY_CONTEXT_START_MARKER}
-${rolePrompt}
-${subagentSection}
+  const subagentSection = subagentRosterLines
+    ? `\n## Attached Subagents (1-Hop Direct Delegation)\nOnly the following specialist subagents are currently attached in your configuration and callable as tools during your turn:\n${subagentRosterLines}\n- If a Subagent returns a clarifying question, answer it from \`agent-files/COMPANY.md\` / \`agent-files/project/\` and invoke the Subagent again; only ask the founder if human business input is required.\n`
+    : "";
+  const ownedDept = primaryDashboardForAgentId(agent.id);
+  const dashboardGuidance = ownedDept
+    ? `\n## Live Department Dashboard (\`agent-files/${dashboardMountPathFor(ownedDept)}\`)\n- Your department's live UI dashboard in 80degrees reads directly from \`agent-files/${dashboardMountPathFor(ownedDept)}\`.\n- Whenever you complete work, update KPIs, or produce deliverables, update \`agent-files/${dashboardMountPathFor(ownedDept)}\` (JSON keys: \`title\`, \`summary\`, \`updatedAt\`, \`kpis[]\`, \`sections[]\`) and save full Markdown/HTML artifacts under \`agent-files/artifacts/${ownedDept}/\`.\n`
+    : "";
+  const workspaceGuidanceBlock = `${COMPANY_CONTEXT_START_MARKER}${subagentSection}
 ## Live Company & Codebase Context (${bundle.companyName})
 - **Product**: ${bundle.description}
 ${bundle.htmlTitle ? `- **App Title**: ${bundle.htmlTitle}\n` : ""}${bundle.initialPrompt ? `- **Founder's Build Prompt**: "${bundle.initialPrompt}"\n` : ""}- **Tech Stack**: ${bundle.techStack.length > 0 ? bundle.techStack.join(", ") : "React, Vite, TypeScript/JavaScript"}
@@ -982,36 +1097,26 @@ ${recentMilestonesPreview}
 
 ## Workspace Files & Live Host Bridge
 Your workspace is pre-populated with the live project from 80degrees (\`crbn\`):
-- \`agent-files/COMPANY.md\` & \`agent-files/00-context/README.md\`: Product overview, milestones, and department roster.
+- \`agent-files/COMPANY.md\` & \`agent-files/00-context/README.md\`: Product overview, milestones, and company reference directory.
 - \`agent-files/project/CODEBASE_MAP.md\`: Full file tree, scripts, and entrypoint previews.
 - \`agent-files/project/GIT_HISTORY.md\`: Commit log (\`git log --stat\`) and latest diff.
 - \`agent-files/project/...\`: Synced source files (\`package.json\`, \`index.html\`, \`src/...\`, \`server/...\`).
-- \`.tools/bin/crbn-project <summary|tree|log|diff|read> [path]\`: Live query bridge to the host IDE.
-
+- \`.tools/bin/crbn-project <summary|tree|log|diff|read> [path]\`: Live query bridge to the host IDE.${
+    agent.id === "ops"
+      ? `\n- \`.tools/bin/crbn-engineering "<coding task>" [task_uuid]\`: Dispatch live coding work to the local 80degrees Engineering Agent (\`pi-harness\`) in parallel. The Engineering Agent will edit local source files, update the live preview, and call \`notify_chief_of_staff\` when finished.`
+      : ""
+  }${dashboardGuidance}
 ## Shared Blackboard CLI (\`.tools/bin/blackboard\`)
 Coordinate across departments and the Founder UI using \`.tools/bin/blackboard\`:
 - \`.tools/bin/blackboard briefing\` — Situational summary & counts
-- \`.tools/bin/blackboard agents\` — List all currently active company agents (baseline & custom) and their IDs
+- \`.tools/bin/blackboard agents\` — List active Blackboard agents and their IDs
 - \`.tools/bin/blackboard tasks [status]\` — List Kanban tasks
-- \`.tools/bin/blackboard task-create "<title>" "<desc>" [low|medium|high|urgent] [dep_uuid_csv] [assignee_slug_or_initials]\` — Create task and assign to an active specialist (e.g. \`ops\`, \`qa\`, \`growth\`, \`copywriter\`, \`engineering\`, or any custom agent slug/initials)
+- \`.tools/bin/blackboard task-create "<title>" "<desc>" [low|medium|high|urgent] [dep_uuid_csv] [assignee_slug_or_initials]\` — Create a Blackboard task
 - \`.tools/bin/blackboard task-update <task_id> <backlog|in_progress|review|done|blocked> [commit_hash] [assignee]\`
 - \`.tools/bin/blackboard artifacts [type]\` / \`artifact-create <type> "<title>" '<json>' [task_id]\`
 - \`.tools/bin/blackboard approval-request <deploy_prod|publish_post|send_campaign|refund> '<json>' [task_id]\`
 **CRITICAL**: Never ask the founder to fill out setup templates or describe ${bundle.companyName} from scratch—read \`agent-files/COMPANY.md\` and \`agent-files/project/\` directly.
 ${COMPANY_CONTEXT_END_MARKER}`;
 
-  let strippedExisting = (existingAgentsMd || "").trim();
-  if (strippedExisting.includes(COMPANY_CONTEXT_START_MARKER) && strippedExisting.includes(COMPANY_CONTEXT_END_MARKER)) {
-    const startIdx = strippedExisting.indexOf(COMPANY_CONTEXT_START_MARKER);
-    const endIdx = strippedExisting.indexOf(COMPANY_CONTEXT_END_MARKER) + COMPANY_CONTEXT_END_MARKER.length;
-    strippedExisting = (strippedExisting.slice(0, startIdx) + strippedExisting.slice(endIdx))
-      .replace(/^(?:\s*---\s*)+/, "")
-      .trim();
-  }
-  // Avoid duplicating if strippedExisting is identical to the bare rolePrompt
-  if (!strippedExisting || strippedExisting === rolePrompt) {
-    return contextBlock;
-  }
-
-  return `${contextBlock}\n\n---\n\n${strippedExisting}`;
+  return `${primaryInstructions}\n\n${workspaceGuidanceBlock}`;
 }

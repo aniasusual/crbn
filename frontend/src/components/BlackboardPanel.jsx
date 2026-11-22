@@ -481,15 +481,17 @@ export default function BlackboardPanel({
             >
               <ArrowClockwiseIcon size={14} />
             </button>
-            <button
-              type="button"
-              className="ag-bb-btn ag-bb-btn--ghost ag-bb-btn--icon-sm"
-              onClick={onClose}
-              title="Close"
-              aria-label="Close Blackboard"
-            >
-              <CloseIcon size={15} />
-            </button>
+            {typeof onClose === 'function' && (
+              <button
+                type="button"
+                className="ag-bb-btn ag-bb-btn--ghost ag-bb-btn--icon-sm"
+                onClick={onClose}
+                title="Close"
+                aria-label="Close Blackboard"
+              >
+                <CloseIcon size={15} />
+              </button>
+            )}
           </div>
         </div>
 
@@ -546,11 +548,6 @@ export default function BlackboardPanel({
             {(lastTaskDispatch?.dispatched || lastTaskDispatch?.needsModelSetup) && (
               <div
                 className="ag-bb-card"
-                style={{
-                  borderColor: lastTaskDispatch.needsModelSetup
-                    ? 'var(--ag-run-status-warning)'
-                    : 'var(--ag-run-status-processing)',
-                }}
               >
                 <div className="ag-bb-card__header">
                   <span className="ag-bb-card__title">
@@ -955,11 +952,6 @@ export default function BlackboardPanel({
             {lastContinuation && (
               <div
                 className="ag-bb-card"
-                style={{
-                  borderColor: lastContinuation.dispatched
-                    ? 'var(--ag-run-status-processing)'
-                    : 'var(--ag-run-status-error)',
-                }}
               >
                 <div className="ag-bb-card__header">
                   <span className="ag-bb-card__title" style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>

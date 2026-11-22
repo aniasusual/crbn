@@ -393,7 +393,7 @@ export default function BranchTreeModal({
               return (
                 <div key={b.name} className="branch-tree__legend-item">
                   <span className="branch-tree__legend-dot" style={{ background: color }} />
-                  <span style={{ color: isActive ? '#ffffff' : 'rgba(255,255,255,0.7)', fontWeight: isActive ? 600 : 400 }}>
+                  <span style={{ color: isActive ? 'var(--ink)' : 'var(--ink-2)', fontWeight: isActive ? 600 : 400 }}>
                     {b.name} {isActive && '• Active'}
                   </span>
                 </div>
@@ -548,7 +548,7 @@ export default function BranchTreeModal({
                         {node.isActiveBranch ? (
                           <span className="branch-tree__node-head-tag">• Active</span>
                         ) : (
-                          <span style={{ fontSize: '10px', color: 'rgba(255,255,255,0.35)' }}>
+                          <span style={{ fontSize: '10px', color: 'var(--ink-3)' }}>
                             {node.branchName}
                           </span>
                         )}

@@ -6,8 +6,8 @@
   position: relative;
   width: 100%;
   overflow: hidden;
-  font-family: var(--font-mono, monospace);
-  color: #ffffff;
+  font-family: var(--font-sans);
+  color: var(--ink);
 }
 
 .ilp-highlight {
@@ -17,7 +17,7 @@
   right: 0;
   top: 0;
   z-index: 10;
-  background-color: rgba(255, 255, 255, 0.065);
+  background-color: var(--app-surface);
   border-radius: 10px;
 }
 
@@ -41,12 +41,12 @@
 }
 
 .ilp-row--selected {
-  background: rgba(255, 255, 255, 0.11);
+  background: var(--app-surface-card);
   border-radius: 10px;
 }
 
 .ilp-row--selected:hover {
-  background: rgba(255, 255, 255, 0.13);
+  background: var(--app-surface-hover);
 }
 
 .ilp-cell {
@@ -58,26 +58,34 @@
 }
 
 .ilp-cell--client {
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: #ffffff;
+  font-family: var(--font-serif);
+  font-size: 15px;
+  font-weight: 450;
+  letter-spacing: -0.012em;
+  color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
+  transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ilp-row:hover .ilp-cell--client {
+  transform: translateX(3px);
 }
 
 .ilp-cell--platform {
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: rgba(255, 255, 255, 0.45);
-}
-
-.ilp-cell--services {
-  color: rgba(255, 255, 255, 0.45);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--red);
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.ilp-cell--services {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .ilp-cell--actions {
   text-align: right;
   padding-left: 8px;
@@ -103,8 +111,8 @@
   height: 24px;
   border-radius: 9999px;
   border: none;
-  background: rgba(255, 255, 255, 0.06);
-  color: rgba(255, 255, 255, 0.7);
+  background: var(--app-surface);
+  color: var(--ink-2);
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease;
   pointer-events: auto;
@@ -113,20 +121,20 @@
 }
 
 .ilp-action-btn:hover {
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
+  background: var(--app-surface-hover);
+  color: var(--ink);
 }
 
 .ilp-action-btn--delete:hover {
-  background: rgba(239, 68, 68, 0.2);
-  color: #fca5a5;
+  background: var(--status-red-bg);
+  color: var(--status-red-fg);
 }
 
 /* Coarse pointer (mobile/touch) split layout */
 .ilp-mobile-container {
   width: 100%;
-  font-family: var(--font-mono, monospace);
-  color: #ffffff;
+  font-family: var(--font-sans);
+  color: var(--ink);
 }
 
 .ilp-mobile-card {
@@ -138,7 +146,7 @@
 }
 
 .ilp-mobile-card:hover {
-  background-color: rgba(255, 255, 255, 0.05);
+  background-color: var(--app-surface);
 }
 
 .ilp-mobile-info {
