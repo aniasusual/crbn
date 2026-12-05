@@ -805,11 +805,21 @@ export function AgentaAutomationsSection({
     async (record) => {
       setOpenRowMenuKey(null);
       if (baseUrl && record.id) {
-        await fetch(`${baseUrl}/schedules/${encodeURIComponent(record.id)}/run`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: '{}',
-        }).catch(() => {});
+        try {
+          const res = await fetch(`${baseUrl}/schedules/${encodeURIComponent(record.id)}/run`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}',
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            window.alert(err?.detail || `Failed to trigger schedule (HTTP ${res.status}).`);
+            return;
+          }
+        } catch (err) {
+          window.alert(err instanceof Error ? err.message : 'Network error triggering schedule.');
+          return;
+        }
       }
       const msg = getScheduleMessagePreview(record.data?.inputs_fields);
       const label = record.name?.trim() || 'Scheduled run';
@@ -1413,7 +1423,7 @@ function AutomationModalDrawer({
 
   const [attempted, setAttempted] = useState(false);
   const [saving, setSaving] = useState(false);
-
+  const [saveError, setSaveError] = useState(null);
   // Fetch events for selectedAppKey when in 'event' mode
   useEffect(() => {
     if (kind !== 'event' || !baseUrl || !selectedAppKey) return;
@@ -1444,12 +1454,8 @@ function AutomationModalDrawer({
     const matchingConn = connections.find(
       (c) => String(c.integration_key || '').toLowerCase() === selectedAppKey
     );
-    if (matchingConn?.id) {
-      setConnectionId(matchingConn.id);
-    } else if (!connectionId) {
-      setConnectionId(`conn_${selectedAppKey}_default`);
-    }
-  }, [kind, selectedAppKey, connections, connectionId]);
+    setConnectionId(matchingConn?.id || '');
+  }, [kind, selectedAppKey, connections]);
 
   // Fetch event detail schema (trigger_config & payload) for selected eventKey
   useEffect(() => {
@@ -1560,10 +1566,18 @@ function AutomationModalDrawer({
       return;
     }
     if (!baseUrl) return;
+    if (kind === 'event' && !connectionId) {
+      setSaveError(
+        `Connect an authenticated ${selectedAppKey || 'integration'} account in Integrations before creating an event trigger.`
+      );
+      return;
+    }
     setSaving(true);
+    setSaveError(null);
     try {
       const effectiveName = name.trim() || generatedName;
       const inputsFields = buildInputsFieldsFromTemplate(instructionText, kind === 'event');
+      let res;
 
       if (kind === 'schedule') {
         const payload = {
@@ -1582,7 +1596,7 @@ function AutomationModalDrawer({
           isEdit && existingRecord?.id
             ? `${baseUrl}/schedules/${encodeURIComponent(existingRecord.id)}`
             : `${baseUrl}/schedules/`;
-        await fetch(url, {
+        res = await fetch(url, {
           method: isEdit ? 'PUT' : 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ schedule: payload }),
@@ -1592,7 +1606,7 @@ function AutomationModalDrawer({
           ...(isEdit && existingRecord?.id ? { id: existingRecord.id } : {}),
           name: effectiveName,
           description: existingRecord?.description || null,
-          connection_id: connectionId || `conn_${selectedAppKey}_default`,
+          connection_id: connectionId,
           flags: { is_active: isActive, is_valid: true },
           data: {
             event_key: eventKey,
@@ -1606,13 +1620,20 @@ function AutomationModalDrawer({
           isEdit && existingRecord?.id
             ? `${baseUrl}/subscriptions/${encodeURIComponent(existingRecord.id)}`
             : `${baseUrl}/subscriptions/`;
-        await fetch(url, {
+        res = await fetch(url, {
           method: isEdit ? 'PUT' : 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ subscription: payload }),
         });
       }
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        setSaveError(errBody?.detail || `Failed to save automation (HTTP ${res.status}).`);
+        return;
+      }
       await onSaved?.();
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Network error saving automation.');
     } finally {
       setSaving(false);
     }
@@ -1639,6 +1660,7 @@ function AutomationModalDrawer({
 
         {/* Drawer Body */}
         <div className="ag-auto-drawer__body">
+          {saveError && <div className="ag-int-error-banner">{saveError}</div>}
           {/* Title & Active Switch / Run Now Row */}
           <div className="ag-auto-drawer__title-row">
             <input

@@ -566,14 +566,22 @@ export function ConnectIntegrationModal({
   const [selectedMode, setSelectedMode] = useState(modes[0] || 'oauth');
   const [apiKeyVal, setApiKeyVal] = useState('');
   const [loading, setLoading] = useState(false);
+  const [waitingOauth, setWaitingOauth] = useState(false);
   const [error, setError] = useState(null);
+  const oauthPollRef = useRef(null);
 
   useEffect(() => {
     setName(seedName);
     setSelectedMode(modes[0] || 'oauth');
+    setWaitingOauth(false);
     setError(null);
+    return () => {
+      if (oauthPollRef.current) {
+        window.clearInterval(oauthPollRef.current);
+        oauthPollRef.current = null;
+      }
+    };
   }, [seedName, modes, open]);
-
   if (!open || !integration) return null;
 
   const slug = `${integration.key}-${name
@@ -640,28 +648,38 @@ export function ConnectIntegrationModal({
       if (typeof redirectUrl === 'string' && redirectUrl) {
         openExternalBrowser(redirectUrl);
         const connId = createdConn?.id;
-        if (connId) {
-          let ticks = 0;
-          const poll = window.setInterval(async () => {
-            ticks += 1;
-            if (ticks > 120) {
-              window.clearInterval(poll);
-              return;
-            }
-            try {
-              const checkRes = await fetch(
-                `${baseToolsUrl}/connections/${encodeURIComponent(connId)}`
-              );
-              if (checkRes.ok) {
-                const checkData = await checkRes.json().catch(() => null);
-                if (checkData?.connection?.flags?.is_valid === true) {
-                  window.clearInterval(poll);
-                  onConnected?.(checkData.connection, owner);
-                }
-              }
-            } catch {}
-          }, 1500);
+        if (!connId) {
+          throw new Error('OAuth redirect started, but no connection ID was returned to verify sign-in.');
         }
+        setWaitingOauth(true);
+        let ticks = 0;
+        if (oauthPollRef.current) window.clearInterval(oauthPollRef.current);
+        oauthPollRef.current = window.setInterval(async () => {
+          ticks += 1;
+          if (ticks > 120) {
+            window.clearInterval(oauthPollRef.current);
+            oauthPollRef.current = null;
+            setWaitingOauth(false);
+            setError('Browser sign-in timed out after 3 minutes. Please try connecting again.');
+            return;
+          }
+          try {
+            const checkRes = await fetch(
+              `${baseToolsUrl}/connections/${encodeURIComponent(connId)}`
+            );
+            if (checkRes.ok) {
+              const checkData = await checkRes.json().catch(() => null);
+              if (checkData?.connection?.flags?.is_valid === true) {
+                window.clearInterval(oauthPollRef.current);
+                oauthPollRef.current = null;
+                setWaitingOauth(false);
+                onConnected?.(checkData.connection, owner);
+                onClose();
+              }
+            }
+          } catch {}
+        }, 1500);
+        return;
       }
       onConnected?.(createdConn, owner);
       onClose();
@@ -790,6 +808,11 @@ export function ConnectIntegrationModal({
               </label>
             )}
 
+            {waitingOauth && (
+              <div className="ag-int-info-banner">
+                Waiting for you to finish signing in inside your browser…
+              </div>
+            )}
             {error && <div className="ag-int-error-banner">{error}</div>}
           </div>
 
@@ -797,16 +820,23 @@ export function ConnectIntegrationModal({
             <button
               type="button"
               className="ag-spec-inline-form__btn"
-              onClick={onClose}
+              onClick={() => {
+                if (oauthPollRef.current) {
+                  window.clearInterval(oauthPollRef.current);
+                  oauthPollRef.current = null;
+                }
+                setWaitingOauth(false);
+                onClose();
+              }}
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || waitingOauth}
               className="ag-spec-inline-form__btn ag-spec-inline-form__btn--primary"
             >
-              {loading ? 'Connecting…' : 'Connect'}
+              {waitingOauth ? 'Waiting for sign-in…' : loading ? 'Connecting…' : 'Connect'}
             </button>
           </div>
         </form>
@@ -1093,26 +1123,43 @@ export function AgentIntegrationDrawer({
 
   const handleDeleteConnection = async (connId) => {
     if (!connId || !projectName) return;
-    await fetch(
-      `${API_BASE_URL}/api/projects/${encodeURIComponent(
-        projectName
-      )}/company/tools/connections/${encodeURIComponent(connId)}`,
-      { method: 'DELETE' }
-    ).catch(() => {});
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/api/projects/${encodeURIComponent(
+          projectName
+        )}/company/tools/connections/${encodeURIComponent(connId)}`,
+        { method: 'DELETE' }
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        window.alert(err?.detail || `Failed to delete connection (HTTP ${res.status}).`);
+      }
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : 'Network error deleting connection.');
+    }
     onRefreshConnections?.();
   };
 
   const handleRefreshConnection = async (connId) => {
     if (!connId || !projectName) return;
-    await fetch(
-      `${API_BASE_URL}/api/projects/${encodeURIComponent(
-        projectName
-      )}/company/tools/connections/${encodeURIComponent(connId)}/refresh`,
-      { method: 'POST' }
-    ).catch(() => {});
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/api/projects/${encodeURIComponent(
+          projectName
+        )}/company/tools/connections/${encodeURIComponent(connId)}/refresh`,
+        { method: 'POST' }
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        window.alert(data?.detail || `Failed to refresh connection (HTTP ${res.status}).`);
+      } else if (typeof data?.connection?.data?.redirect_url === 'string') {
+        window.open(data.connection.data.redirect_url, '_blank', 'noopener,noreferrer');
+      }
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : 'Network error refreshing connection.');
+    }
     onRefreshConnections?.();
   };
-
   if (!open) return null;
 
   return (

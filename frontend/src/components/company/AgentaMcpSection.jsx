@@ -1543,24 +1543,50 @@ export function McpConnectJourneyModal({
           }
         );
         const connectData = await connectRes.json().catch(() => null);
+        if (!connectRes.ok) {
+          setScreen('form');
+          setVerifyError({
+            headline: connectData?.detail || `OAuth initiation failed (HTTP ${connectRes.status}).`,
+            advice: 'Verify the MCP server OAuth configuration and try again.',
+          });
+          return;
+        }
         if (connectData?.redirect_url && typeof window !== 'undefined') {
           if (typeof window.crbnDesktop?.openExternal === 'function') {
             window.crbnDesktop.openExternal(connectData.redirect_url);
           } else {
             window.open(connectData.redirect_url, '_blank', 'noopener,noreferrer');
           }
+          let pollTicks = 0;
+          const pollTimer = window.setInterval(async () => {
+            pollTicks += 1;
+            if (pollTicks > 90) {
+              window.clearInterval(pollTimer);
+              setScreen('form');
+              setVerifyError({
+                headline: 'OAuth sign-in timed out.',
+                advice: 'Complete browser sign-in and try connecting again.',
+              });
+              return;
+            }
+            try {
+              const epRes = await fetch(`${baseUrl}/endpoints/${encodeURIComponent(savedEndpoint.id)}`);
+              if (epRes.ok) {
+                const epData = await epRes.json().catch(() => null);
+                if (epData?.endpoint?.flags?.is_connected || epData?.endpoint?.status === 'connected') {
+                  window.clearInterval(pollTimer);
+                  onConnected?.({
+                    id: savedEndpoint.id,
+                    slug: savedEndpoint.slug,
+                    name: savedEndpoint.name,
+                  });
+                }
+              }
+            } catch {}
+          }, 2000);
+          return;
         }
       }
-
-      // 5. Record health check (`POST /endpoints/:id/check`)
-      await fetch(
-        `${baseUrl}/endpoints/${encodeURIComponent(savedEndpoint.id)}/check`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ok: true }),
-        }
-      ).catch(() => {});
 
       onConnected?.({
         id: savedEndpoint.id,

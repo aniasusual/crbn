@@ -270,12 +270,26 @@ export default function BlackboardPanel({
         { headers }
       );
       const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setExpandedChangelogById((prev) => ({
+          ...prev,
+          [artId]: {
+            open: true,
+            loading: false,
+            content:
+              res.status === 404
+                ? 'CHANGELOG.md has not been generated yet.'
+                : json?.detail || `Failed to load CHANGELOG.md (HTTP ${res.status}).`,
+          },
+        }));
+        return;
+      }
       setExpandedChangelogById((prev) => ({
         ...prev,
         [artId]: {
           open: true,
           loading: false,
-          content: json?.content || 'CHANGELOG.md is empty or not written yet.',
+          content: json?.content || 'CHANGELOG.md is empty.',
         },
       }));
     } catch {
@@ -339,8 +353,16 @@ export default function BlackboardPanel({
           const nextReadiness = await readinessRes.json().catch(() => null);
           if (nextReadiness) setReadiness(nextReadiness);
         }
-        setError(null);
-
+        const failedRes = [tasksRes, approvalsRes, artifactsRes, briefingRes].find((r) => !r.ok);
+        if (failedRes) {
+          const errData = await failedRes.json().catch(() => ({}));
+          setError(
+            errData?.detail ||
+              `Blackboard runtime unavailable (HTTP ${failedRes.status}). Verify Agenta is running and click Refresh.`
+          );
+        } else {
+          setError(null);
+        }
         const pendingCount = nextApprovals.filter((a) => a.status === 'pending').length;
         if (!userPickedTabRef.current && pendingCount > 0) {
           setActiveTab('approvals');
@@ -423,7 +445,12 @@ export default function BlackboardPanel({
         setNewTaskDepId('');
         setShowNewTaskForm(false);
         await fetchBlackboardData(true);
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        setError(errData?.detail || `Failed to create task (HTTP ${res.status}).`);
       }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Network error creating task.');
     } finally {
       setIsCreatingTask(false);
     }
@@ -450,9 +477,13 @@ export default function BlackboardPanel({
             ...disp,
           });
         }
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        setError(errData?.detail || `Failed to update task status (HTTP ${res.status}).`);
       }
       await fetchBlackboardData(true);
-    } catch {
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Network error updating task.');
       await fetchBlackboardData(true);
     }
   };
@@ -488,15 +519,20 @@ export default function BlackboardPanel({
     );
     try {
       const sessionHeaders = await getAgentaSessionHeaders();
-      await fetch(`${baseUrl}/tasks/${encodeURIComponent(taskId)}`, {
+      const res = await fetch(`${baseUrl}/tasks/${encodeURIComponent(taskId)}`, {
         method: 'PATCH',
         headers: { ...sessionHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           assignee_agent_id: nextAssigneeValue || null,
         }),
       });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        setError(errData?.detail || `Failed to reassign task (HTTP ${res.status}).`);
+      }
       await fetchBlackboardData(true);
-    } catch {
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Network error reassigning task.');
       await fetchBlackboardData(true);
     }
   };
@@ -560,7 +596,12 @@ export default function BlackboardPanel({
           });
         }
         await fetchBlackboardData(true);
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        setError(errData?.detail || `Approval execution failed (HTTP ${res.status}).`);
       }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Network error resolving approval.');
     } finally {
       setResolvingId(null);
     }

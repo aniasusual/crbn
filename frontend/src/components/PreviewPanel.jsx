@@ -13,7 +13,6 @@ import {
   DockIconMobile,
   DockIconRefresh,
   DockIconExternal,
-  DockIconDeploy,
 } from '@/components/ui/magnetic-dock';
 import './PreviewPanel.css';
 
@@ -126,6 +125,10 @@ export default function PreviewPanel({
           `${API_BASE_URL}/api/projects/${encodeURIComponent(projectName)}/company`,
           { headers: sessionHeaders }
         );
+        if (!res.ok && res.status !== 404) {
+          if (isMounted) setCompanyData(null);
+          return;
+        }
         const data = res.ok ? await res.json() : { exists: false };
         if (data.exists && data.company) {
           if (isMounted) {
@@ -136,7 +139,6 @@ export default function PreviewPanel({
           }
           return;
         }
-
         const formattedName = projectName
           .split(/[-_]+/)
           .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
@@ -369,7 +371,6 @@ export default function PreviewPanel({
     setTimeout(() => setIsReloading(false), 450);
   }, []);
 
-  const [deployNotice, setDeployNotice] = useState(false);
 
   // Dimensions & scale calculation (clean fitting without auto-fit toggle)
   const currentConfig = useMemo(() => {
@@ -691,22 +692,6 @@ export default function PreviewPanel({
 
       {/* Action Items Dock Positioned at Bottom Center */}
       <div className="preview-sooth__dock-bottom-center">
-        {deployNotice && (
-          <div className="preview-deploy-notice" role="status" aria-live="polite">
-            <span className="preview-deploy-notice__icon">
-              <DockIconDeploy className="w-3.5 h-3.5" />
-            </span>
-            <span className="preview-deploy-notice__text">Deployments coming soon, stay tuned!</span>
-            <button
-              type="button"
-              className="preview-deploy-notice__close"
-              onClick={() => setDeployNotice(false)}
-              aria-label="Dismiss notice"
-            >
-              ✕
-            </button>
-          </div>
-        )}
         <MagneticDock
           items={dockItems}
           iconSize={42}

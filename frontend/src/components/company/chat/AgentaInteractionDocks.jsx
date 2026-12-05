@@ -688,17 +688,25 @@ export function AgentaConnectionDock({
 
   const finishSuccess = async (finalSlug) => {
     if (settledForIdRef.current === front.interactionId) return;
-    settledForIdRef.current = front.interactionId;
     teardown();
-    setPhase('idle');
-    setErrorText(null);
     try {
       await onConnectedIntegration?.({
         provider,
         integration,
         slug: finalSlug,
       });
-    } catch {}
+    } catch (attachErr) {
+      setPhase('error');
+      setErrorText(
+        attachErr instanceof Error
+          ? attachErr.message
+          : 'Connected account, but failed to attach it to the agent configuration.'
+      );
+      return;
+    }
+    settledForIdRef.current = front.interactionId;
+    setPhase('idle');
+    setErrorText(null);
     await onSettle?.({
       interactionId: front.interactionId,
       toolCallId: front.toolCallId,
@@ -1014,6 +1022,7 @@ export function AgentaSecretDock({ secrets = [], onSaveSecret, onSettle }) {
   const front = secrets[0];
   const [secretValue, setSecretValue] = useState('');
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(null);
 
   if (!front) return null;
   const secretTitle = String(front.input?.name || front.input?.env_var || 'Secret').trim();
@@ -1029,6 +1038,7 @@ export function AgentaSecretDock({ secrets = [], onSaveSecret, onSettle }) {
   const handleSave = async () => {
     if (!secretValue.trim()) return;
     setSaving(true);
+    setSaveError(null);
     try {
       const slug = secretTitle.toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
       await onSaveSecret?.({
@@ -1049,6 +1059,8 @@ export function AgentaSecretDock({ secrets = [], onSaveSecret, onSettle }) {
         },
       });
       setSecretValue('');
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Failed to save secret to Vault.');
     } finally {
       setSaving(false);
     }
@@ -1060,6 +1072,7 @@ export function AgentaSecretDock({ secrets = [], onSaveSecret, onSettle }) {
         <span>🔑 Secret required · {envName}</span>
       </div>
       <p className="ag-dock-card__sentence">{desc}</p>
+      {saveError && <p className="ag-dock-card__error">{saveError}</p>}
       <input
         type="password"
         className="ag-dock-input"

@@ -176,7 +176,6 @@ export default function WelcomeView({
     },
   ]);
   const [selectedTemplate, setSelectedTemplate] = useState('node_react');
-  const [templateNotice, setTemplateNotice] = useState(null);
 
   const fetchTemplates = useCallback(() => {
     fetch(`${API_BASE_URL}/api/templates`)
@@ -954,41 +953,39 @@ export default function WelcomeView({
                 {!selectedRepo ? (
                   <div className="degrees-template-segments-bar">
                     <div className="degrees-template-segments" role="radiogroup" aria-label="Template">
-                      {templates.map((tpl) => {
-                        const isSelected = selectedTemplate === tpl.id || (tpl.id === 'game_3d' && selectedTemplate?.startsWith('game_'));
-                        return (
-                          <button
-                            key={tpl.id}
-                            type="button"
-                            className={`degrees-template-seg-btn ${
-                              isSelected ? 'degrees-template-seg-btn--active' : ''
-                            } ${tpl.comingSoon ? 'degrees-template-seg-btn--disabled' : ''}`}
-                            onClick={() => {
-                              if (tpl.comingSoon) {
-                                setTemplateNotice(`${tpl.name} coming soon`);
-                                setTimeout(() => setTemplateNotice(null), 2500);
-                                return;
-                              }
-                              setSelectedTemplate(tpl.id);
-                              trackUiEvent('template_tab_selected', { template: tpl.id, name: tpl.name });
-                            }}
-                            role="radio"
-                            aria-checked={isSelected}
-                            title={tpl.description}
-                          >
-                            {isSelected && <ChromeTabBackground />}
-                            <span className="degrees-template-seg-icon">{renderTemplateTabIcon(tpl)}</span>
-                            <span className="degrees-template-seg-name">{tpl.name}</span>
-                            {tpl.comingSoon && (
-                              <span className="degrees-template-seg-tag">Soon</span>
-                            )}
-                          </button>
-                        );
-                      })}
+                      {templates
+                        .filter((tpl) => !tpl.comingSoon)
+                        .map((tpl) => {
+                          const isSelected =
+                            selectedTemplate === tpl.id ||
+                            (tpl.id === 'game_3d' && selectedTemplate?.startsWith('game_'));
+                          return (
+                            <button
+                              key={tpl.id}
+                              type="button"
+                              className={`degrees-template-seg-btn ${
+                                isSelected ? 'degrees-template-seg-btn--active' : ''
+                              }`}
+                              onClick={() => {
+                                setSelectedTemplate(tpl.id);
+                                trackUiEvent('template_tab_selected', {
+                                  template: tpl.id,
+                                  name: tpl.name,
+                                });
+                              }}
+                              role="radio"
+                              aria-checked={isSelected}
+                              title={tpl.description}
+                            >
+                              {isSelected && <ChromeTabBackground />}
+                              <span className="degrees-template-seg-icon">
+                                {renderTemplateTabIcon(tpl)}
+                              </span>
+                              <span className="degrees-template-seg-name">{tpl.name}</span>
+                            </button>
+                          );
+                        })}
                     </div>
-                    {templateNotice && (
-                      <span className="degrees-template-notice-pill">{templateNotice}</span>
-                    )}
                   </div>
                 ) : (
                   <div />

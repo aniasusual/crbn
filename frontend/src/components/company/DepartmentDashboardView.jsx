@@ -885,10 +885,11 @@ export default function DepartmentDashboardView({
         updatedAt: new Date().toISOString(),
         sections: nextSections,
       };
+      const prevDashboard = dashboard;
       setDashboard(optimistic);
       try {
         const headers = await getAgentaSessionHeaders();
-        await fetch(
+        const res = await fetch(
           `${API_BASE_URL}/api/projects/${encodeURIComponent(
             projectName
           )}/company/dashboards/${encodeURIComponent(department)}`,
@@ -901,7 +902,12 @@ export default function DepartmentDashboardView({
             body: JSON.stringify(optimistic),
           }
         );
-      } catch {}
+        if (!res.ok) {
+          setDashboard(prevDashboard);
+        }
+      } catch {
+        setDashboard(prevDashboard);
+      }
     },
     [dashboard, projectName, department]
   );
@@ -1023,12 +1029,17 @@ export default function DepartmentDashboardView({
           }
         }
 
+        const serverErrStatus = [res, mountRes, projRes]
+          .map((r) => r.status)
+          .find((code) => code !== 404);
         setReaderState((prev) =>
           prev
             ? {
                 ...prev,
                 loading: false,
-                error: `This document has not been generated yet. Ask ${deptMeta.mentionHandle} in chat to draft it.`,
+                error: serverErrStatus
+                  ? `Failed to read '${normalizedPath}' (HTTP ${serverErrStatus}). Check backend connection and retry.`
+                  : `File '${normalizedPath}' does not exist on disk yet. Ask ${deptMeta.mentionHandle} in chat to generate it.`,
               }
             : null
         );

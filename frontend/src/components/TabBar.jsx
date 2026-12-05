@@ -152,19 +152,8 @@ export default function TabBar({
 
     const checkUpdates = async () => {
       try {
-        const isDevQuery = typeof window !== 'undefined' && (window.location.search.includes('mockUpdate') || window.location.search.includes('devUpdate'));
-        if (isDevQuery && isMounted) {
-          setUpdateInfo((prev) => prev || {
-            hasUpdate: true,
-            latestVersion: 'Next',
-            currentVersion: 'Current',
-            releaseName: 'Dev Preview',
-          });
-        }
-
-        const checkUrl = `${API_BASE_URL}/api/system/update/check${isDevQuery ? '?dev=1' : ''}`;
         const [checkRes, statusRes] = await Promise.all([
-          fetch(checkUrl).catch(() => null),
+          fetch(`${API_BASE_URL}/api/system/update/check`).catch(() => null),
           fetch(`${API_BASE_URL}/api/system/update/status`).catch(() => null),
         ]);
 
@@ -238,10 +227,20 @@ export default function TabBar({
       }
 
       // Poll status until ready or error
+      let pollFailures = 0;
       const pollInterval = setInterval(async () => {
         try {
           const statusRes = await fetch(`${API_BASE_URL}/api/system/update/status`);
-          if (!statusRes.ok) return;
+          if (!statusRes.ok) {
+            pollFailures += 1;
+            if (pollFailures >= 12) {
+              clearInterval(pollInterval);
+              setUpdateStatus('error');
+              setUpdateError(`Update status check failed (HTTP ${statusRes.status})`);
+            }
+            return;
+          }
+          pollFailures = 0;
           const status = await statusRes.json();
           if (status.state === 'downloading') {
             setUpdateStage(`Downloading ${status.progress || 0}%`);
@@ -257,7 +256,14 @@ export default function TabBar({
             setUpdateStatus('error');
             setUpdateError(status.error || 'Update failed');
           }
-        } catch {}
+        } catch (pollErr) {
+          pollFailures += 1;
+          if (pollFailures >= 12) {
+            clearInterval(pollInterval);
+            setUpdateStatus('error');
+            setUpdateError(pollErr instanceof Error ? pollErr.message : 'Lost connection during update');
+          }
+        }
       }, 500);
     } catch (err) {
       setUpdateStatus('error');
@@ -265,18 +271,6 @@ export default function TabBar({
     }
   };
 
-  const handleDevCycleState = (e) => {
-    if (import.meta.env.DEV) {
-      e.preventDefault();
-      const states = ['idle', 'updating', 'ready', 'error'];
-      const nextIdx = (states.indexOf(updateStatus) + 1) % states.length;
-      const nextState = states[nextIdx];
-      setUpdateStatus(nextState);
-      if (nextState === 'updating') setUpdateStage('Downloading 42%');
-      if (nextState === 'error') setUpdateError('Simulated error for styling test');
-      if (!updateInfo) setUpdateInfo({ latestVersion: 'Next', currentVersion: 'Current' });
-    }
-  };
   return (
     <div className="tab-bar">
       <div className="tab-bar__left">
@@ -460,8 +454,7 @@ export default function TabBar({
               type="button"
               className={`tab-bar__update-btn tab-bar__update-btn--${updateStatus}`}
               onClick={handleApplyUpdate}
-              onContextMenu={handleDevCycleState}
-              title={updateError || (updateStatus === 'ready' ? 'Restart to apply update' : (import.meta.env.DEV ? `Update to v${updateInfo.latestVersion} (Right-click to cycle styles in dev)` : `Update to v${updateInfo.latestVersion}`))}
+              title={updateError || (updateStatus === 'ready' ? 'Restart to apply update' : `Update to v${updateInfo.latestVersion}`)}
               aria-label={`Software Update ${updateInfo.latestVersion}`}
             >
               {updateStatus === 'idle' && (

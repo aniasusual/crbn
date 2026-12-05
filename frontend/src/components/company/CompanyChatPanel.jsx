@@ -855,7 +855,7 @@ export default function CompanyChatPanel({
           binding: { type: 'env', name: envName },
         },
       ];
-      await fetch(
+      const res = await fetch(
         `${API_BASE_URL}/api/projects/${encodeURIComponent(
           projectName
         )}/company/agents/${encodeURIComponent(activeAgentId)}/spec`,
@@ -868,7 +868,11 @@ export default function CompanyChatPanel({
             newVaultSecret: { name: envName, slug, value },
           }),
         }
-      ).catch(() => {});
+      );
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData?.detail || `Failed to save Vault secret (HTTP ${res.status}).`);
+      }
       setSpecRefreshToken((n) => n + 1);
     },
     [projectName, activeAgentId, liveSpec]
@@ -887,7 +891,7 @@ export default function CompanyChatPanel({
         connection: resolvedSlug,
         permissions: { ...DEFAULT_INTEGRATION_PERMISSIONS },
       });
-      await fetch(
+      const res = await fetch(
         `${API_BASE_URL}/api/projects/${encodeURIComponent(
           projectName
         )}/company/agents/${encodeURIComponent(activeAgentId)}/spec`,
@@ -896,7 +900,13 @@ export default function CompanyChatPanel({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ...liveSpec, tools: nextTools }),
         }
-      ).catch(() => {});
+      );
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(
+          errData?.detail || `Failed to bind integration '${resolvedIntegration}' (HTTP ${res.status}).`
+        );
+      }
       setSpecRefreshToken((n) => n + 1);
     },
     [projectName, activeAgentId, liveSpec]
@@ -949,7 +959,21 @@ export default function CompanyChatPanel({
               subtitle: data.dispatched ? cleanText : data.reason || 'Check connection',
             },
           ]);
-        } catch {}
+        } catch (err) {
+          if (typeof overridePrompt !== 'string') {
+            setComposerText(rawText);
+            setStagedFiles(filesToSend);
+          }
+          setBridgeNotices((prev) => [
+            ...prev.slice(-4),
+            {
+              id: `eng_dispatch_err_${Date.now()}`,
+              kind: 'to_engineering',
+              title: 'Failed to reach Engineering Agent',
+              subtitle: err instanceof Error ? err.message : 'Backend connection error',
+            },
+          ]);
+        }
         return;
       }
 
@@ -1023,7 +1047,21 @@ export default function CompanyChatPanel({
           files: filesToSend,
           ...(sidOverride ? { sessionIdOverride: sidOverride } : {}),
         });
-      } catch {}
+      } catch (sendErr) {
+        if (typeof overridePrompt !== 'string') {
+          setComposerText(rawText);
+          setStagedFiles(filesToSend);
+        }
+        setBridgeNotices((prev) => [
+          ...prev.slice(-4),
+          {
+            id: `send_err_${Date.now()}`,
+            kind: 'error',
+            title: 'Could not send message',
+            subtitle: sendErr instanceof Error ? sendErr.message : 'Request failed',
+          },
+        ]);
+      }
     },
     [
       composerText,
