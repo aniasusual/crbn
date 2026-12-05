@@ -85,17 +85,6 @@ export function createIdeWebSocketHandler(ctx: BackendRouteContext): WebSocketHa
       });
       ws.data.unsubscribeDevServer = unsubscribe;
 
-      send({
-        type: "context_telemetry",
-        telemetry: {
-          context_window: 1_000_000,
-          total_tokens: 0,
-          usage_pct: 0,
-          compact_threshold_pct: 80,
-          squash_threshold_pct: 70,
-          status: "normal",
-        },
-      });
     },
     message(ws, messageRaw) {
       const bridge = ws.data.bridge;

@@ -1,5 +1,9 @@
 import * as crypto from "node:crypto";
 import {
+  getBundledModels,
+  getBundledProviders,
+} from "../../../pi-harness/packages/catalog/src/models";
+import {
   dbGetCircuitBreakerForDate,
   dbGetSpendRowsForDate,
   dbInsertSpendRow,
@@ -342,27 +346,64 @@ export interface LlmTokenUsage {
   totalTokens: number;
 }
 
+let cachedBundledModelCosts: Map<string, { input: number; output: number }> | null = null;
+
+function getBundledModelCostsMap(): Map<string, { input: number; output: number }> {
+  if (cachedBundledModelCosts) return cachedBundledModelCosts;
+  const map = new Map<string, { input: number; output: number }>();
+  try {
+    for (const provider of getBundledProviders()) {
+      for (const m of getBundledModels(provider)) {
+        if (m.cost && typeof m.cost.input === "number" && typeof m.cost.output === "number") {
+          const rate = { input: m.cost.input, output: m.cost.output };
+          const idLower = m.id.toLowerCase();
+          map.set(`${provider.toLowerCase()}/${idLower}`, rate);
+          if (!map.has(idLower) && (rate.input > 0 || rate.output > 0)) {
+            map.set(idLower, rate);
+          }
+        }
+      }
+    }
+  } catch {}
+  cachedBundledModelCosts = map;
+  return map;
+}
+
 /**
- * Conservative USD cost estimate per 1M tokens for daily spend_ledger metering.
+ * Computes USD spend from real `pi-harness` ModelRegistry per-1M token rates (`$0` for local Ollama/LMStudio models).
  */
 export function estimateLlmCostUsd(
   model: string,
   promptTokens: number,
   completionTokens: number
 ): number {
-  const m = String(model || "").toLowerCase();
+  const raw = String(model || "").trim().toLowerCase();
+  if (!raw || raw.startsWith("ollama/") || raw.startsWith("local/") || raw.startsWith("lmstudio/")) {
+    return 0;
+  }
+  const strippedCrbn = raw.replace(/^crbn\//, "");
+  const bareModel = strippedCrbn.includes("/") ? strippedCrbn.split("/").slice(1).join("/") : strippedCrbn;
+  const catalogMap = getBundledModelCostsMap();
+  const exact = catalogMap.get(strippedCrbn) || catalogMap.get(bareModel);
+  if (exact) {
+    const cost =
+      (Math.max(0, promptTokens) / 1_000_000) * exact.input +
+      (Math.max(0, completionTokens) / 1_000_000) * exact.output;
+    return Number(cost.toFixed(6));
+  }
+
   let inPer1M = 2.5;
   let outPer1M = 10.0;
-  if (m.includes("mini") || m.includes("haiku") || m.includes("flash")) {
+  if (bareModel.includes("mini") || bareModel.includes("haiku") || bareModel.includes("flash")) {
     inPer1M = 0.3;
     outPer1M = 1.2;
-  } else if (m.includes("opus")) {
+  } else if (bareModel.includes("opus")) {
     inPer1M = 15.0;
     outPer1M = 75.0;
-  } else if (m.includes("sonnet")) {
+  } else if (bareModel.includes("sonnet")) {
     inPer1M = 3.0;
     outPer1M = 15.0;
-  } else if (m.includes("gpt-5") || m.includes("o3") || m.includes("o1")) {
+  } else if (bareModel.includes("gpt-5") || bareModel.includes("o3") || bareModel.includes("o1")) {
     inPer1M = 5.0;
     outPer1M = 20.0;
   }

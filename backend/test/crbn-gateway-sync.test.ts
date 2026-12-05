@@ -351,6 +351,7 @@ describe("Unified CRBN Gateway, omp Submodule Contract & Dynamic Company Sync", 
 
     const gatewayApp = createCrbnGatewayApp({
       dataDir: gatewayDir,
+      adminKey: "test-gw-admin-secret",
       enableRefresher: false,
       fetch: (async () => new Response(JSON.stringify({ data: [] }), { status: 200 })) as unknown as typeof fetch,
     });
@@ -407,9 +408,10 @@ describe("Unified CRBN Gateway, omp Submodule Contract & Dynamic Company Sync", 
     ]);
     const prevAdminUrl = process.env.CRBN_GATEWAY_ADMIN_URL;
     const prevInternalUrl = process.env.CRBN_GATEWAY_INTERNAL_URL;
+    const prevAdminKey = process.env.CRBN_GATEWAY_ADMIN_KEY;
     process.env.CRBN_GATEWAY_ADMIN_URL = "http://crbn-gateway.test";
     process.env.CRBN_GATEWAY_INTERNAL_URL = "http://crbn-gateway:8090";
-
+    process.env.CRBN_GATEWAY_ADMIN_KEY = "test-gw-admin-secret";
     const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (urlStr.startsWith("http://crbn-gateway.test")) {
@@ -685,6 +687,8 @@ describe("Unified CRBN Gateway, omp Submodule Contract & Dynamic Company Sync", 
       else process.env.CRBN_GATEWAY_ADMIN_URL = prevAdminUrl;
       if (prevInternalUrl === undefined) delete process.env.CRBN_GATEWAY_INTERNAL_URL;
       else process.env.CRBN_GATEWAY_INTERNAL_URL = prevInternalUrl;
+      if (prevAdminKey === undefined) delete process.env.CRBN_GATEWAY_ADMIN_KEY;
+      else process.env.CRBN_GATEWAY_ADMIN_KEY = prevAdminKey;
       gatewayApp.close();
       localStorage.close();
     }

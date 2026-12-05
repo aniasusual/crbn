@@ -636,7 +636,7 @@ export async function upsertLeads(
           source: input.source?.trim() || "manual",
           signal: input.signal?.trim() || null,
           signal_url: input.signal_url?.trim() || null,
-          icp_score: clampIcpScore(input.icp_score, 60),
+          icp_score: clampIcpScore(input.icp_score, 0),
           ...(input.score_breakdown ? { score_breakdown: input.score_breakdown } : {}),
           stage: stage || "new",
           social_links: { ...(input.social_links || {}) },
@@ -919,7 +919,7 @@ export function evaluateLeadIcpFit(params: {
   }
 
   // Axis 1: Category / Buyer Fit (0-40)
-  let categoryMatch = 30; // Neutral baseline when workspace has no target_buyer configured yet
+  let categoryMatch = 0; // Unverified until workspace defines target_buyer / ICP
   let disqualified = false;
   let disqualifyReason: string | undefined;
 
@@ -1383,22 +1383,39 @@ export async function enrichLead(
 
 export async function syncLeadsToCrm(
   projectPath: string,
-  options?: { provider?: "hubspot" | "attio"; fetchImpl?: typeof fetch }
+  options?: {
+    provider?: "hubspot" | "attio";
+    hubspotToken?: string;
+    attioKey?: string;
+    fetchImpl?: typeof fetch;
+  }
 ): Promise<{
   mode: "hubspot" | "attio" | "local_only";
+  connected: boolean;
   synced: number;
+  failed: number;
+  errors?: string[];
   detail: string;
 }> {
+  const fetchFn = options?.fetchImpl ?? globalThis.fetch;
+  const hubspotToken = options?.hubspotToken || process.env.HUBSPOT_ACCESS_TOKEN?.trim() || "";
+  const attioKey = options?.attioKey || process.env.ATTIO_API_KEY?.trim() || "";
   const leads = await listLeads(projectPath);
-  const hubspotToken = process.env.HUBSPOT_ACCESS_TOKEN?.trim();
-  const attioKey = process.env.ATTIO_API_KEY?.trim();
+  const syncableLeads = leads.filter(
+    (l) =>
+      l.contact_email &&
+      l.email_mx_valid !== false &&
+      l.stage !== "disqualified" &&
+      l.stage !== "bounced" &&
+      l.stage !== "unsubscribed" &&
+      l.stage !== "do_not_contact"
+  );
 
   if (options?.provider !== "attio" && hubspotToken) {
-    const fetchFn = options?.fetchImpl ?? globalThis.fetch;
     let synced = 0;
-    for (const lead of leads.filter(
-      (l) => l.contact_email && l.email_mx_valid !== false && !l.crm_external_id
-    )) {
+    let failed = 0;
+    const errors: string[] = [];
+    for (const lead of syncableLeads.filter((l) => !l.crm_external_id)) {
       try {
         const res = await fetchFn("https://api.hubapi.com/crm/v3/objects/contacts", {
           method: "POST",
@@ -1423,28 +1440,94 @@ export async function syncLeadsToCrm(
             ]);
             synced++;
           }
+        } else {
+          failed++;
+          const errBody = await res.text().catch(() => `HTTP ${res.status}`);
+          errors.push(`${lead.contact_email}: HTTP ${res.status} (${errBody.slice(0, 120)})`);
         }
-      } catch {}
+      } catch (err) {
+        failed++;
+        errors.push(`${lead.contact_email}: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
     return {
       mode: "hubspot",
+      connected: true,
       synced,
-      detail: `Synced ${synced} contact(s) to HubSpot.`,
+      failed,
+      ...(errors.length > 0 ? { errors } : {}),
+      detail:
+        failed > 0
+          ? `Synced ${synced} contact(s) to HubSpot; ${failed} failed.`
+          : `Synced ${synced} contact(s) to HubSpot.`,
     };
   }
 
   if (attioKey) {
+    let synced = 0;
+    let failed = 0;
+    const errors: string[] = [];
+    for (const lead of syncableLeads.filter((l) => !l.crm_external_id)) {
+      try {
+        const res = await fetchFn(
+          "https://api.attio.com/v2/objects/people/records?matching_attribute=email_addresses",
+          {
+            method: "PUT",
+            headers: {
+              Authorization: `Bearer ${attioKey}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              data: {
+                values: {
+                  email_addresses: [lead.contact_email],
+                  ...(lead.contact_name ? { name: lead.contact_name } : {}),
+                },
+              },
+            }),
+            signal: AbortSignal.timeout(5000),
+          }
+        );
+        if (res.ok) {
+          const data = (await res.json().catch(() => ({}))) as {
+            data?: { id?: { record_id?: string } };
+          };
+          const recId = data?.data?.id?.record_id;
+          if (recId) {
+            await upsertLeads(projectPath, [
+              { contact_email: lead.contact_email, domain: lead.domain, crm_external_id: recId },
+            ]);
+          }
+          synced++;
+        } else {
+          failed++;
+          const errBody = await res.text().catch(() => `HTTP ${res.status}`);
+          errors.push(`${lead.contact_email}: HTTP ${res.status} (${errBody.slice(0, 120)})`);
+        }
+      } catch (err) {
+        failed++;
+        errors.push(`${lead.contact_email}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
     return {
       mode: "attio",
-      synced: 0,
-      detail: `Attio API key detected; ${leads.length} local lead(s) ready for workspace sync.`,
+      connected: true,
+      synced,
+      failed,
+      ...(errors.length > 0 ? { errors } : {}),
+      detail:
+        failed > 0
+          ? `Synced ${synced} contact(s) to Attio; ${failed} failed.`
+          : `Synced ${synced} contact(s) to Attio.`,
     };
   }
 
   return {
     mode: "local_only",
+    connected: false,
     synced: 0,
-    detail: `Day-1 Zero-Account Mode: ${leads.length} deduplicated lead(s) stored in .80degrees/company.sqlite. Connect HubSpot or Attio to sync externally.`,
+    failed: 0,
+    detail: `No external CRM connected: ${leads.length} deduplicated lead(s) stored locally in .80degrees/company.sqlite. Configure HUBSPOT_ACCESS_TOKEN or ATTIO_API_KEY to sync externally.`,
   };
 }
 

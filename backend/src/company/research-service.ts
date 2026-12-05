@@ -148,7 +148,9 @@ export async function searchReddit(
     },
     signal: AbortSignal.timeout(8000),
   });
-  if (!res.ok) return [];
+  if (!res.ok) {
+    throw new Error(`Reddit research query failed (HTTP ${res.status}).`);
+  }
 
   const json = (await res.json()) as {
     data?: {
@@ -236,7 +238,9 @@ export async function searchHackerNews(
     headers: { Accept: "application/json" },
     signal: AbortSignal.timeout(8000),
   });
-  if (!res.ok) return [];
+  if (!res.ok) {
+    throw new Error(`Hacker News research query failed (HTTP ${res.status}).`);
+  }
 
   const json = (await res.json()) as {
     hits?: Array<{
@@ -285,7 +289,9 @@ export async function searchYouTube(
     },
     signal: AbortSignal.timeout(8000),
   });
-  if (!res.ok) return [];
+  if (!res.ok) {
+    throw new Error(`YouTube research query failed (HTTP ${res.status}).`);
+  }
   const html = await res.text();
 
   const items: ResearchResultItem[] = [];
@@ -333,7 +339,9 @@ export async function searchSerp(
     },
     signal: AbortSignal.timeout(8000),
   });
-  if (!res.ok) return [];
+  if (!res.ok) {
+    throw new Error(`SERP research query failed (HTTP ${res.status}).`);
+  }
   const html = await res.text();
 
   const items: ResearchResultItem[] = [];
@@ -475,23 +483,8 @@ export async function searchAdLibrary(
 
   if (items.length === 0) {
     return {
-      items: [
-        {
-          source: "ad-library",
-          title: `Meta Ad Library — Active ads for "${query}" (filter >= ${minDays}d)`,
-          url: metaSearchUrl,
-          snippet: `Direct Meta Ad Library search URL for "${query}". Connect Bright Data or Apify MCP for automated JS-rendered ad creative extraction if rate-limited.`,
-          metadata: { platform: "meta_ads", min_days_active: minDays },
-        },
-        {
-          source: "ad-library",
-          title: `TikTok Creative Center — Top ads for "${query}"`,
-          url: tiktokSearchUrl,
-          snippet: `Direct TikTok Top Ads discovery URL for "${query}".`,
-          metadata: { platform: "tiktok_ads", min_days_active: minDays },
-        },
-      ],
-      note: "Returned direct Ad Library lookup URLs (zero-key fallback). Connect Bright Data/Apify MCP for bulk JS-rendered ad scraping.",
+      items: [],
+      note: `Zero active ads extracted without a rendered ad-library scraper. Configure SCRAPECREATORS_API_KEY in Vault (or connect Bright Data / Apify MCP) to extract live Meta/TikTok ad creatives for "${query}".`,
     };
   }
 

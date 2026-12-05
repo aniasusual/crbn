@@ -351,8 +351,8 @@ describe("Phase 1: Agenta-Native Department Dashboards", () => {
       companyName: "Orbit CRM",
     });
     expect(fallbackFromCorrupt.department).toBe("sales");
-    expect(fallbackFromCorrupt.kpis.length).toBeGreaterThan(0);
-
+    expect(fallbackFromCorrupt.kpis).toEqual([]);
+    expect(fallbackFromCorrupt.sections).toEqual([]);
     const normalizedMessy = normalizeDashboard("product", {
       title: "Q4 Product Roadmap",
       kpis: [{ name: "Shipped PRDs", value: 4, status: "green" }],

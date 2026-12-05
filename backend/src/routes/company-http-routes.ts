@@ -212,9 +212,10 @@ export async function handleCompanyHttpRoutes(params: {
       }
       if (req.method === "POST" && subAction === "generate") {
         const dispatch = await companyService.triggerReleaseNotesRun(project.path, project.name);
+        const status = dispatch.dispatched ? 200 : dispatch.needsModelSetup ? 422 : 502;
         return Response.json(
           { success: dispatch.dispatched, dispatch },
-          { headers: CORS_HEADERS }
+          { status, headers: CORS_HEADERS }
         );
       }
     } catch (err) {

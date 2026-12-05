@@ -44,8 +44,8 @@ describe("WP8 Polish (Phases A-D): LLM Metering, Persisted Mount Cache, Event Au
       totalTokens: 120_000,
     });
     expect(estimateLlmCostUsd("claude-sonnet-4-5", 100_000, 20_000)).toBeCloseTo(0.6, 4);
-    expect(estimateLlmCostUsd("gpt-4o-mini", 1_000_000, 1_000_000)).toBeCloseTo(1.5, 4);
-
+    expect(estimateLlmCostUsd("gpt-4o-mini", 1_000_000, 1_000_000)).toBeCloseTo(0.75, 4);
+    expect(estimateLlmCostUsd("ollama/llama3.3", 1_000_000, 1_000_000)).toBe(0);
     const responsesApiUsage = extractLlmUsageFromPayload({
       model: "gpt-5",
       response: { usage: { input_tokens: 50_000, output_tokens: 10_000 } },

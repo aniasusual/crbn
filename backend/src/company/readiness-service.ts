@@ -155,33 +155,33 @@ export function buildMissingSdkActions(truth?: ProductTruth | null): MissingSdkW
   if (!sdks.analytics) {
     actions.push({
       id: "wire_analytics",
-      label: "Wire PostHog Analytics",
+      label: "Wire Product Analytics",
       department: "product",
-      taskTitle: "Wire PostHog analytics and UTM attribution",
+      taskTitle: "Wire product analytics and UTM attribution",
       taskDescription:
-        "Install posthog-js, initialize PostHog using VITE_POSTHOG_KEY, and capture pageviews + utm_source/utm_campaign/utm_content parameters on landing routes.",
+        "Instrument privacy-safe product analytics and UTM attribution matched to the application stack (ask the founder for preferred analytics provider and API key if unconfigured).",
       assignee_agent_id: LOCAL_ENGINEERING_UUID,
     });
   }
   if (!sdks.error_monitoring) {
     actions.push({
       id: "wire_sentry",
-      label: "Wire Sentry Error Monitoring",
+      label: "Wire Error Monitoring",
       department: "engineering",
-      taskTitle: "Wire Sentry client error monitoring",
+      taskTitle: "Wire runtime error monitoring",
       taskDescription:
-        "Install @sentry/react and initialize error boundary + exception capture guarded by VITE_SENTRY_DSN.",
+        "Add runtime error boundary and exception monitoring matched to the application stack (guarded by environment DSN).",
       assignee_agent_id: LOCAL_ENGINEERING_UUID,
     });
   }
-  if (!sdks.payments) {
+  if (!sdks.payments && truth.pricing_tiers.length > 0) {
     actions.push({
       id: "wire_stripe",
-      label: "Wire Stripe Billing",
+      label: "Wire Payment Checkout",
       department: "finance",
-      taskTitle: "Wire Stripe Checkout & billing webhook",
+      taskTitle: "Wire payment checkout & webhook verification",
       taskDescription:
-        "Add Stripe Checkout session creation route, pricing tier mapping, and webhook handler for subscription lifecycle events.",
+        "Implement checkout session creation and cryptographic webhook verification matched to the project's pricing tiers and chosen payment provider.",
       assignee_agent_id: LOCAL_ENGINEERING_UUID,
     });
   }

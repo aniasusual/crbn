@@ -37,7 +37,20 @@ const CORS_HEADERS: Record<string, string> = {
 const ENCODER = new TextEncoder();
 
 function verifyAdminKey(req: Request, adminKey?: string): boolean {
-  if (!adminKey) return true;
+  if (!adminKey) {
+    try {
+      const host = new URL(req.url).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+      return (
+        host === "127.0.0.1" ||
+        host === "localhost" ||
+        host === "::1" ||
+        host === "crbn-gateway" ||
+        host === "host.docker.internal"
+      );
+    } catch {
+      return false;
+    }
+  }
   const presented = readBearerToken(req);
   if (!presented) return false;
   return timingSafeEqual(ENCODER.encode(presented), ENCODER.encode(adminKey));

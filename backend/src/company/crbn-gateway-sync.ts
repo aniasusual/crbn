@@ -159,10 +159,6 @@ export function buildAgentaGatewayAllowlistModels(
     addModelSlug(m);
   }
 
-  // Agenta requires at least 1 model entry on a custom_provider secret to keep it valid before selection
-  if (ordered.size === 0) {
-    ordered.add("crbn/pending-model-selection");
-  }
 
   return Array.from(ordered).map((slug) => ({ slug }));
 }

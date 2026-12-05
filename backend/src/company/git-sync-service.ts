@@ -378,8 +378,16 @@ export async function applyWakeupSyncAction(
       return { success: false, action: "reject_branch", message: "No company/* branch specified." };
     }
     const remoteName = target.replace(/^origin\//, "");
-    await runGit(projectPath, ["push", "origin", "--delete", remoteName]);
-    await runGit(projectPath, ["branch", "-D", remoteName]);
+    const delRemoteRes = await runGit(projectPath, ["push", "origin", "--delete", remoteName]);
+    const delLocalRes = await runGit(projectPath, ["branch", "-D", remoteName]);
+    if (delRemoteRes.exitCode !== 0 && delLocalRes.exitCode !== 0) {
+      return {
+        success: false,
+        action: "reject_branch",
+        message: `Failed to delete branch ${remoteName}: ${delRemoteRes.stderr || delLocalRes.stderr}`,
+        status: before,
+      };
+    }
     const after = await inspectWakeupSyncState(projectPath, { fetchRemote: true });
     return {
       success: true,
@@ -421,7 +429,16 @@ export async function applyWakeupSyncAction(
         : [{ hash: headHash, subject: `Merged ${target}`, timestamp: new Date().toISOString() }]
     );
     const remoteName = target.replace(/^origin\//, "");
-    await runGit(projectPath, ["push", "origin", before.current_branch]);
+    const pushMainRes = await runGit(projectPath, ["push", "origin", before.current_branch]);
+    if (pushMainRes.exitCode !== 0) {
+      return {
+        success: false,
+        action: "merge_branch",
+        message: `Merged locally into ${before.current_branch}, but pushing to origin failed: ${pushMainRes.stderr}`,
+        imported_checkpoints: imported,
+        status: await inspectWakeupSyncState(projectPath, { fetchRemote: false }),
+      };
+    }
     await runGit(projectPath, ["push", "origin", "--delete", remoteName]);
     const after = await inspectWakeupSyncState(projectPath, { fetchRemote: true });
     return {
@@ -471,14 +488,50 @@ export async function applyWakeupSyncAction(
       return { success: false, action: "save_local_branch", message: "No remote tracking branch found." };
     }
     const backupBranch = `local-backup-${Date.now()}`;
-    await runGit(projectPath, ["checkout", "-b", backupBranch]);
+    const coBackup = await runGit(projectPath, ["checkout", "-b", backupBranch]);
+    if (coBackup.exitCode !== 0) {
+      return {
+        success: false,
+        action: "save_local_branch",
+        message: `Failed to create backup branch ${backupBranch}: ${coBackup.stderr}`,
+        status: before,
+      };
+    }
     if (before.is_dirty) {
       await runGit(projectPath, ["add", "-A"]);
-      await runGit(projectPath, ["commit", "-m", "WIP: Saved local edits before syncing cloud main"]);
+      const commitRes = await runGit(projectPath, [
+        "commit",
+        "-m",
+        "WIP: Saved local edits before syncing cloud main",
+      ]);
+      if (commitRes.exitCode !== 0) {
+        return {
+          success: false,
+          action: "save_local_branch",
+          message: `Failed to commit local changes onto ${backupBranch}: ${commitRes.stderr}`,
+          status: await inspectWakeupSyncState(projectPath, { fetchRemote: false }),
+        };
+      }
     }
-    await runGit(projectPath, ["checkout", before.current_branch]);
+    const coMain = await runGit(projectPath, ["checkout", before.current_branch]);
+    if (coMain.exitCode !== 0) {
+      return {
+        success: false,
+        action: "save_local_branch",
+        message: `Saved backup branch ${backupBranch}, but switching back to ${before.current_branch} failed: ${coMain.stderr}`,
+        backup_branch: backupBranch,
+      };
+    }
     const incoming = await listCommitsBetween(projectPath, "HEAD", before.remote_branch);
-    await runGit(projectPath, ["reset", "--hard", before.remote_branch]);
+    const resetRes = await runGit(projectPath, ["reset", "--hard", before.remote_branch]);
+    if (resetRes.exitCode !== 0) {
+      return {
+        success: false,
+        action: "save_local_branch",
+        message: `Failed to reset ${before.current_branch} to ${before.remote_branch}: ${resetRes.stderr}`,
+        backup_branch: backupBranch,
+      };
+    }
     const imported = await CheckpointManager.importCloudCommitsAsCheckpoints(projectPath, incoming);
     const after = await inspectWakeupSyncState(projectPath, { fetchRemote: false });
     return {
@@ -513,7 +566,15 @@ export async function applyWakeupSyncAction(
       };
     }
     if (stashed) {
-      await runGit(projectPath, ["stash", "pop"]);
+      const popRes = await runGit(projectPath, ["stash", "pop"]);
+      if (popRes.exitCode !== 0) {
+        return {
+          success: false,
+          action: "rebase_local",
+          message: `Rebased commits cleanly, but re-applying stashed uncommitted edits had a conflict: ${popRes.stderr}`,
+          status: await inspectWakeupSyncState(projectPath, { fetchRemote: false }),
+        };
+      }
     }
     const imported = await CheckpointManager.importCloudCommitsAsCheckpoints(projectPath, incoming);
     const after = await inspectWakeupSyncState(projectPath, { fetchRemote: false });

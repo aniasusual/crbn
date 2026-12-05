@@ -47,12 +47,6 @@ const DEFAULT_AGENTA_WEB_URL = process.env.AGENTA_WEB_URL || "http://localhost";
 export const DEFAULT_AGENTA_AUTH_KEY =
   process.env.AGENTA_AUTH_KEY ||
   "6755f8222e0a982a6a1d1d129529abcdab5ac5c45c1dc11fe32e6be52c71fb33";
-const DEFAULT_POSTGRES_CORE =
-  process.env.POSTGRES_URI_CORE ||
-  "postgresql://username:password@127.0.0.1:5432/agenta_oss_core";
-const DEFAULT_POSTGRES_TOKENS =
-  process.env.POSTGRES_URI_SUPERTOKENS ||
-  "postgresql://username:password@127.0.0.1:5432/agenta_oss_supertokens";
 
 export interface AgentaSessionHint {
   authState?: "authenticated" | "logged-out";
@@ -602,12 +596,8 @@ export class AgentaProvisioner {
             return null;
           }
         } else {
-          const rows = await dbTokens`SELECT user_id, expires_at FROM session_info 
-            WHERE expires_at > (extract(epoch from now()) * 1000)::bigint 
-            ORDER BY created_at_time DESC LIMIT 1`;
-          if (rows[0]?.user_id && typeof rows[0].user_id === "string") {
-            activeUid = rows[0].user_id;
-          }
+          // Never pick an arbitrary user's session from session_info when no sessionHint was supplied
+          return null;
         }
       } catch (tokenErr) {
         logCompany("Provisioner", "Could not read session_info from Postgres:", tokenErr);

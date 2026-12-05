@@ -233,17 +233,13 @@ export async function saveCompanyDepartmentDashboard(params: {
   const memKey = `${path.resolve(projectPath)}::${dept}`;
   inMemoryDashboards.set(memKey, dashboard);
 
-  let persistedToWorkspace = false;
-  try {
-    const dashboardFileAbs = path.join(projectPath, "company", "dashboards", `${dept}.json`);
-    await assertNoSymlinkChain(projectPath, dashboardFileAbs);
-    await fs.mkdir(path.dirname(dashboardFileAbs), { recursive: true });
-    const tmpFile = `${dashboardFileAbs}.crbn-tmp-${process.pid}-${Date.now()}`;
-    await fs.writeFile(tmpFile, JSON.stringify(dashboard, null, 2), "utf-8");
-    await fs.rename(tmpFile, dashboardFileAbs);
-    persistedToWorkspace = true;
-  } catch {}
-
+  const dashboardFileAbs = path.join(projectPath, "company", "dashboards", `${dept}.json`);
+  await assertNoSymlinkChain(projectPath, dashboardFileAbs);
+  await fs.mkdir(path.dirname(dashboardFileAbs), { recursive: true });
+  const tmpFile = `${dashboardFileAbs}.crbn-tmp-${process.pid}-${Date.now()}`;
+  await fs.writeFile(tmpFile, JSON.stringify(dashboard, null, 2), "utf-8");
+  await fs.rename(tmpFile, dashboardFileAbs);
+  const persistedToWorkspace = true;
   return {
     dashboard,
     persistedToAgenta: persistedToWorkspace,

@@ -624,289 +624,34 @@ export function normalizeDashboard(
 export function buildSeedDashboard(
   dept: DashboardDepartment,
   companyName: string,
-  projectDescription?: string,
+  _projectDescription?: string,
   ownerAgentId?: string
 ): DepartmentDashboard {
   const cleanCompany = (companyName || "Workspace").trim();
-  const _cleanDesc = (projectDescription || `Software application for ${cleanCompany}`).trim();
   const nowIso = new Date().toISOString();
   const descriptor = DEPARTMENT_DESCRIPTORS[dept];
   const resolvedOwner = ownerAgentId || descriptor.candidateAgentIds[0] || "ops";
 
-  switch (dept) {
-    case "hq":
-      return {
-        department: "hq",
-        title: `${cleanCompany} · Executive HQ`,
-        subtitle: descriptor.subtitle,
-        updatedAt: nowIso,
-        summary: `Cross-department priorities, approvals, and release health for ${cleanCompany}.`,
-        mountFilePath: dashboardMountPathFor("hq"),
-        ownerAgentId: resolvedOwner,
-        kpis: [
-          {
-            id: "active-depts",
-            label: "Departments Ready",
-            value: "6 / 6",
-            status: "on_track",
-          },
-          {
-            id: "open-priorities",
-            label: "Current Focus",
-            value: "MVP & Launch",
-            status: "neutral",
-          },
-          {
-            id: "governance",
-            label: "Approval Gate",
-            value: "Protected",
-            status: "on_track",
-          },
-        ],
-        sections: [
-          {
-            id: "hq-priorities",
-            type: "checklist",
-            title: "Company Milestones",
-            items: [
-              {
-                id: "m-1",
-                title: "Verify core product flow in Engineering preview",
-                status: "in_progress",
-                owner: "Engineering",
-              },
-              {
-                id: "m-2",
-                title: "Define next feature PRD and acceptance criteria",
-                status: "pending",
-                owner: "Product",
-              },
-              {
-                id: "m-3",
-                title: "Prepare launch positioning and distribution channels",
-                status: "pending",
-                owner: "Growth",
-              },
-            ],
-          },
-        ],
-      };
+  const titleByDept: Record<DashboardDepartment, string> = {
+    hq: `${cleanCompany} · Executive HQ`,
+    product: "Product & Design",
+    growth: "Growth & Launch",
+    sales: "Sales & Pipeline",
+    support: "Customer & Support",
+    finance: "Finance & Ops",
+  };
 
-    case "product":
-      return {
-        department: "product",
-        title: "Product & Design",
-        subtitle: descriptor.subtitle,
-        updatedAt: nowIso,
-        summary: `Roadmap priorities, product specs, and UX reviews for ${cleanCompany}.`,
-        mountFilePath: dashboardMountPathFor("product"),
-        ownerAgentId: resolvedOwner,
-        kpis: [
-          { id: "specs", label: "Active PRDs", value: "0", status: "neutral" },
-          { id: "ux-audits", label: "UX Reviews", value: "Ready", status: "on_track" },
-          { id: "research", label: "Market Insights", value: "0", status: "neutral" },
-        ],
-        sections: [
-          {
-            id: "prod-roadmap",
-            type: "checklist",
-            title: "Product & UX Queue",
-            items: [
-              {
-                id: "p-1",
-                title: "Write PRD with acceptance criteria for next milestone",
-                status: "pending",
-                owner: "Spec Writer",
-                artifactPath: "artifacts/product/next-milestone-prd.md",
-              },
-              {
-                id: "p-2",
-                title: "Audit UI hierarchy, spacing, and mobile responsiveness",
-                status: "pending",
-                owner: "UI/UX Designer",
-              },
-              {
-                id: "p-3",
-                title: "Compile competitor positioning teardown",
-                status: "pending",
-                owner: "Market Researcher",
-              },
-            ],
-          },
-        ],
-      };
-
-    case "growth":
-      return {
-        department: "growth",
-        title: "Growth & Launch",
-        subtitle: descriptor.subtitle,
-        updatedAt: nowIso,
-        summary: `Launch assets, acquisition channels, and SEO readiness for ${cleanCompany}.`,
-        mountFilePath: dashboardMountPathFor("growth"),
-        ownerAgentId: resolvedOwner,
-        kpis: [
-          { id: "launch-kit", label: "Launch Assets", value: "0 / 3", status: "neutral" },
-          { id: "seo-pages", label: "SEO Briefs", value: "0", status: "neutral" },
-          { id: "channels", label: "Primary Channel", value: "Organic", status: "on_track" },
-        ],
-        sections: [
-          {
-            id: "growth-campaigns",
-            type: "checklist",
-            title: "Launch & Content Pipeline",
-            items: [
-              {
-                id: "g-1",
-                title: "Draft ProductHunt & social launch announcement",
-                status: "pending",
-                owner: "Social Manager",
-                artifactPath: "artifacts/growth/launch-post.md",
-              },
-              {
-                id: "g-2",
-                title: "Build high-intent SEO keyword & landing page plan",
-                status: "pending",
-                owner: "SEO Strategist",
-                artifactPath: "artifacts/growth/seo-plan.md",
-              },
-              {
-                id: "g-3",
-                title: "Write 3-step user onboarding email sequence",
-                status: "pending",
-                owner: "Lifecycle Email",
-              },
-            ],
-          },
-          {
-            id: "growth-channels",
-            type: "table",
-            title: "Channel Playbook",
-            columns: ["Channel", "Deliverable", "Status"],
-            rows: [
-              ["Social / Launch", "Announcement thread & visuals", "Ready to draft"],
-              ["Organic SEO", "Comparison & use-case pages", "Ready to research"],
-              ["Lifecycle Email", "Welcome & activation sequence", "Ready to draft"],
-            ],
-          },
-        ],
-      };
-
-    case "sales":
-      return {
-        department: "sales",
-        title: "Sales & Pipeline",
-        subtitle: descriptor.subtitle,
-        updatedAt: nowIso,
-        summary: `Target account pipeline and outbound sequences for ${cleanCompany}.`,
-        mountFilePath: dashboardMountPathFor("sales"),
-        ownerAgentId: resolvedOwner,
-        kpis: [
-          { id: "prospects", label: "Target Accounts", value: "0", status: "neutral" },
-          { id: "sequences", label: "Outbound Drafts", value: "0", status: "neutral" },
-          { id: "proposals", label: "Deal Templates", value: "Ready", status: "on_track" },
-        ],
-        sections: [
-          {
-            id: "sales-actions",
-            type: "checklist",
-            title: "Sales Playbook Tasks",
-            items: [
-              {
-                id: "s-1",
-                title: "Define ICP criteria and enrich first 20 target accounts",
-                status: "pending",
-                owner: "Lead Prospector",
-              },
-              {
-                id: "s-2",
-                title: "Draft value-first outbound email sequence",
-                status: "pending",
-                owner: "Outbound SDR",
-                artifactPath: "artifacts/sales/outbound-sequence.md",
-              },
-            ],
-          },
-        ],
-      };
-
-    case "support":
-      return {
-        department: "support",
-        title: "Customer & Support",
-        subtitle: descriptor.subtitle,
-        updatedAt: nowIso,
-        summary: `Support escalations, bug triage, and help documentation for ${cleanCompany}.`,
-        mountFilePath: dashboardMountPathFor("support"),
-        ownerAgentId: resolvedOwner,
-        kpis: [
-          { id: "open-tickets", label: "Open Escalations", value: "0", status: "on_track" },
-          { id: "faq-docs", label: "Help Articles", value: "0", status: "neutral" },
-          { id: "bug-packs", label: "Bug Repros", value: "0", status: "on_track" },
-        ],
-        sections: [
-          {
-            id: "support-queue",
-            type: "checklist",
-            title: "Support & Triage Readiness",
-            items: [
-              {
-                id: "c-1",
-                title: "Generate starter FAQ & troubleshooting guide from codebase",
-                status: "pending",
-                owner: "Tier-1 Support",
-                artifactPath: "artifacts/support/faq.md",
-              },
-              {
-                id: "c-2",
-                title: "Audit user-facing error states and edge cases",
-                status: "pending",
-                owner: "Bug Triage",
-              },
-            ],
-          },
-        ],
-      };
-
-    case "finance":
-      return {
-        department: "finance",
-        title: "Finance & Ops",
-        subtitle: descriptor.subtitle,
-        updatedAt: nowIso,
-        summary: `Daily spend guardrails, pricing tiers, and legal compliance for ${cleanCompany}.`,
-        mountFilePath: dashboardMountPathFor("finance"),
-        ownerAgentId: resolvedOwner,
-        kpis: [
-          { id: "spend-cap", label: "Spend Guardrails", value: "Active", status: "on_track" },
-          { id: "pricing-model", label: "Pricing Tiers", value: "Draft", status: "neutral" },
-          { id: "compliance", label: "Terms & Privacy", value: "Pending", status: "warning" },
-        ],
-        sections: [
-          {
-            id: "finance-checklist",
-            type: "checklist",
-            title: "RevOps & Launch Compliance",
-            items: [
-              {
-                id: "f-1",
-                title: "Model unit economics and recommended pricing tiers",
-                status: "pending",
-                owner: "Bookkeeper",
-                artifactPath: "artifacts/finance/pricing-model.md",
-              },
-              {
-                id: "f-2",
-                title: "Draft Privacy Policy and Terms of Service checklist",
-                status: "pending",
-                owner: "Legal & Privacy",
-                artifactPath: "artifacts/finance/compliance-checklist.md",
-              },
-            ],
-          },
-        ],
-      };
-  }
+  return {
+    department: dept,
+    title: titleByDept[dept],
+    subtitle: descriptor.subtitle,
+    updatedAt: nowIso,
+    summary: descriptor.subtitle,
+    mountFilePath: dashboardMountPathFor(dept),
+    ownerAgentId: resolvedOwner,
+    kpis: [],
+    sections: [],
+  };
 }
 
 export function buildSeedDashboards(

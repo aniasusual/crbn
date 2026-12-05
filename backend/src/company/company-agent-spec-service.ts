@@ -591,35 +591,44 @@ export async function updateCompanyAgentSpec(params: {
   const apiKey = company.agentaApiKey || process.env.AGENTA_AUTH_KEY || "";
   const apiUrl = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
 
-  if (projId && workflowId && isValidUuid(workflowId) && workflowId !== LOCAL_ENGINEERING_UUID) {
-    try {
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-        ...(apiKey ? { Authorization: `ApiKey ${apiKey}` } : {}),
-      };
-      if (pendingVaultSecretValue && apiKey) {
-        const upsertedRes = await fetch(
-          `${apiUrl}/vault/v1/secrets/?project_id=${encodeURIComponent(projId)}`,
-          {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-              header: { name: pendingVaultSecretValue.name },
-              secret: {
-                kind: "custom_secret",
-                data: {
-                  secret: {
-                    format: "text",
-                    content: pendingVaultSecretValue.value,
-                  },
+  if (
+    projId &&
+    projId !== "00000000-0000-0000-0000-000000000001" &&
+    workflowId &&
+    isValidUuid(workflowId) &&
+    workflowId !== LOCAL_ENGINEERING_UUID
+  ) {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...(apiKey ? { Authorization: `ApiKey ${apiKey}` } : {}),
+    };
+    if (pendingVaultSecretValue && apiKey) {
+      const upsertedRes = await fetch(
+        `${apiUrl}/vault/v1/secrets/?project_id=${encodeURIComponent(projId)}`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            header: { name: pendingVaultSecretValue.name },
+            secret: {
+              kind: "custom_secret",
+              data: {
+                secret: {
+                  format: "text",
+                  content: pendingVaultSecretValue.value,
                 },
               },
-            }),
-            signal: AbortSignal.timeout(3500),
-          }
-        ).catch(() => null);
-        if (upsertedRes?.ok) {
-          const createdSec = (await upsertedRes.json().catch(() => ({}))) as {
+            },
+          }),
+          signal: AbortSignal.timeout(5000),
+        }
+      );
+      if (!upsertedRes.ok) {
+        const errText = await upsertedRes.text().catch(() => `HTTP ${upsertedRes.status}`);
+        throw new Error(`Failed to save secret '${pendingVaultSecretValue.name}' in Agenta Vault: ${errText}`);
+      }
+      {
+        const createdSec = (await upsertedRes.json().catch(() => ({}))) as {
             id?: string;
             slug?: string;
           };
@@ -664,7 +673,11 @@ export async function updateCompanyAgentSpec(params: {
           signal: AbortSignal.timeout(2500),
         }
       );
-      if (queryRes.ok) {
+      if (!queryRes.ok) {
+        const qErr = await queryRes.text().catch(() => `HTTP ${queryRes.status}`);
+        throw new Error(`Failed to query Agenta workflow revision for '${agentId}': ${qErr}`);
+      }
+      {
         const qData = (await queryRes.json()) as RevisionCommitQueryResponse;
         const latestRev = qData?.workflow_revisions?.[0];
         const variantId = latestRev?.workflow_variant_id || latestRev?.variant_id;
@@ -846,7 +859,7 @@ export async function updateCompanyAgentSpec(params: {
               : {}),
           };
 
-          await fetch(
+          const commitRes = await fetch(
             `${apiUrl}/workflows/revisions/commit?project_id=${encodeURIComponent(projId)}`,
             {
               method: "POST",
@@ -867,12 +880,15 @@ export async function updateCompanyAgentSpec(params: {
                   message: "Update agent configuration from 80degrees Company UI",
                 },
               }),
-              signal: AbortSignal.timeout(2500),
+              signal: AbortSignal.timeout(5000),
             }
           );
+          if (!commitRes.ok) {
+            const commitErr = await commitRes.text().catch(() => `HTTP ${commitRes.status}`);
+            throw new Error(`Agenta rejected workflow revision commit for '${agentId}': ${commitErr}`);
+          }
         }
       }
-    } catch {}
   }
 
   return await getCompanyAgentSpec({ projectPath, projectName, agentId, modelsService });
@@ -947,87 +963,100 @@ export async function createCustomCompanyAgentRecord(params: {
   const resolvedDepartment = inferDepartmentFromCategory(resolvedCategory, input.department);
   const resolvedParentId = input.parentId?.trim() || "ops";
 
-  let workflowId: string = crypto.randomUUID();
+  const isTestUnprovisioned =
+    !auth &&
+    companyObj.agentaProjectId === "00000000-0000-0000-0000-000000000001";
+  if (!auth && !isTestUnprovisioned) {
+    throw new Error(
+      "Cannot create custom agent: Agenta runtime is not connected or provisioned for this project."
+    );
+  }
+
+  let workflowId = "";
   if (auth) {
-    try {
-      const wfRes = await forwardAgentaJson(auth, "/workflows/", "POST", {
-        workflow: {
-          slug,
-          name: cleanName,
-          description: input.role?.trim() || "Specialist Agent",
-          flags: { is_application: true },
-          meta: {
-            mount_scope: "project",
-            crbn: {
-              department: resolvedDepartment,
-              parentId: resolvedParentId,
-              category: resolvedCategory,
+    const wfRes = await forwardAgentaJson(auth, "/workflows/", "POST", {
+      workflow: {
+        slug,
+        name: cleanName,
+        description: input.role?.trim() || "Specialist Agent",
+        flags: { is_application: true },
+        meta: {
+          mount_scope: "project",
+          crbn: {
+            department: resolvedDepartment,
+            parentId: resolvedParentId,
+            category: resolvedCategory,
+          },
+        },
+      },
+    });
+    const wfObj =
+      wfRes.status < 300 && isPlainRecord(wfRes.data) && isPlainRecord(wfRes.data.workflow)
+        ? wfRes.data.workflow
+        : null;
+    if (!wfObj || typeof wfObj.id !== "string") {
+      throw new Error(`Failed to create workflow in Agenta (HTTP ${wfRes.status}).`);
+    }
+    workflowId = wfObj.id;
+    if (typeof wfObj.slug === "string" && wfObj.slug) {
+      slug = wfObj.slug;
+    }
+    const varRes = await forwardAgentaJson(auth, "/workflows/variants/", "POST", {
+      workflow_variant: {
+        workflow_id: workflowId,
+        slug: "default",
+        name: "default",
+      },
+    });
+    const varObj =
+      varRes.status < 300 && isPlainRecord(varRes.data) && isPlainRecord(varRes.data.workflow_variant)
+        ? varRes.data.workflow_variant
+        : null;
+    if (!varObj || typeof varObj.id !== "string") {
+      throw new Error(`Failed to create workflow variant in Agenta (HTTP ${varRes.status}).`);
+    }
+    const revRes = await forwardAgentaJson(auth, "/workflows/revisions/commit", "POST", {
+      workflow_revision: {
+        workflow_id: workflowId,
+        workflow_variant_id: varObj.id,
+        slug: "v1",
+        name: "default",
+        message: "Initial custom agent revision",
+        data: {
+          uri: "agenta:builtin:agent:v0",
+          parameters: {
+            agent: {
+              ...(resolvedModelId
+                ? {
+                    llm: {
+                      model: resolvedModelId,
+                      provider: resolvedModelId.split("/")[0] || undefined,
+                    },
+                  }
+                : {}),
+              harness: { kind: "pi_core" },
+              instructions: { agents_md: defaultAgentsMd },
+              tools: [
+                {
+                  type: "agenta_tools",
+                  tools: { get_current_session: "allow", rename_session: "allow" },
+                },
+              ],
+              mcps: [],
+              skills: [],
+              runner: { kind: "sidecar", permissions: { default: "allow" } },
+              sandbox: { kind: "local" },
             },
           },
         },
-      });
-      const wfObj =
-        isPlainRecord(wfRes.data) && isPlainRecord(wfRes.data.workflow)
-          ? wfRes.data.workflow
-          : null;
-      if (wfObj && typeof wfObj.id === "string") {
-        workflowId = wfObj.id;
-        if (typeof wfObj.slug === "string" && wfObj.slug) {
-          slug = wfObj.slug;
-        }
-        const varRes = await forwardAgentaJson(auth, "/workflows/variants/", "POST", {
-          workflow_variant: {
-            workflow_id: workflowId,
-            slug: "default",
-            name: "default",
-          },
-        });
-        const varObj =
-          isPlainRecord(varRes.data) && isPlainRecord(varRes.data.workflow_variant)
-            ? varRes.data.workflow_variant
-            : null;
-        if (varObj && typeof varObj.id === "string") {
-          await forwardAgentaJson(auth, "/workflows/revisions/commit", "POST", {
-            workflow_revision: {
-              workflow_id: workflowId,
-              workflow_variant_id: varObj.id,
-              slug: "v1",
-              name: "default",
-              message: "Initial custom agent revision",
-              data: {
-                uri: "agenta:builtin:agent:v0",
-                parameters: {
-                  agent: {
-                    ...(resolvedModelId
-                      ? {
-                          llm: {
-                            model: resolvedModelId,
-                            provider: resolvedModelId.split("/")[0] || undefined,
-                          },
-                        }
-                      : {}),
-                    harness: { kind: "pi_core" },
-                    instructions: { agents_md: defaultAgentsMd },
-                    tools: [
-                      {
-                        type: "agenta_tools",
-                        tools: { get_current_session: "allow", rename_session: "allow" },
-                      },
-                    ],
-                    mcps: [],
-                    skills: [],
-                    runner: { kind: "sidecar", permissions: { default: "allow" } },
-                    sandbox: { kind: "local" },
-                  },
-                },
-              },
-            },
-          });
-        }
-      }
-    } catch {}
+      },
+    });
+    if (revRes.status >= 300) {
+      throw new Error(`Failed to commit initial workflow revision in Agenta (HTTP ${revRes.status}).`);
+    }
+  } else {
+    workflowId = crypto.randomUUID();
   }
-
   const created: CompanyAgentSummary = {
     id: slug,
     slug,
@@ -1152,18 +1181,36 @@ export async function deleteCompanyAgentRecord(params: {
   if (!fsSync.existsSync(companyFilePath)) {
     return { deleted: false, agentId };
   }
-  let companyObj: Record<string, unknown> = {};
-  try {
-    companyObj = JSON.parse(await fs.readFile(companyFilePath, "utf-8"));
-  } catch {
-    return { deleted: false, agentId };
-  }
+  const companyObj = JSON.parse(await fs.readFile(companyFilePath, "utf-8")) as Record<
+    string,
+    unknown
+  >;
   const agents: CompanyAgentSummary[] = Array.isArray(companyObj.agents)
     ? (companyObj.agents as CompanyAgentSummary[])
     : [];
   const removedAgent = agents.find(
     (a) => a.id === agentId || a.workflowId === agentId || a.slug === agentId
   );
+  if (
+    removedAgent?.workflowId &&
+    isValidUuid(removedAgent.workflowId) &&
+    !removedAgent.workflowId.startsWith("00000000-0000-")
+  ) {
+    const auth = await resolveAuth();
+    if (auth) {
+      const archRes = await forwardAgentaJson(
+        auth,
+        `/workflows/${encodeURIComponent(removedAgent.workflowId)}/archive`,
+        "POST",
+        {}
+      );
+      if (archRes.status >= 300 && archRes.status !== 404) {
+        throw new Error(
+          `Failed to archive workflow '${removedAgent.workflowId}' in Agenta (HTTP ${archRes.status}).`
+        );
+      }
+    }
+  }
   const nextAgents = agents.filter(
     (a) => a.id !== agentId && a.workflowId !== agentId && a.slug !== agentId
   );
@@ -1182,17 +1229,5 @@ export async function deleteCompanyAgentRecord(params: {
     "deletedAgentIds",
     "agentSpecs",
   ]);
-
-  if (removedAgent?.workflowId && isValidUuid(removedAgent.workflowId)) {
-    const auth = await resolveAuth();
-    if (auth) {
-      await forwardAgentaJson(
-        auth,
-        `/workflows/${encodeURIComponent(removedAgent.workflowId)}/archive`,
-        "POST",
-        {}
-      ).catch(() => {});
-    }
-  }
   return { deleted: true, agentId };
 }

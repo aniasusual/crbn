@@ -118,13 +118,14 @@ export async function proxyCompanyToolsRequest(params: {
 }): Promise<{ status: number; data: unknown }> {
   const { auth, subPath, method, body } = params;
   if (!auth) {
-    if (method === "GET" || subPath.includes("/query")) {
-      return {
-        status: 200,
-        data: { count: 0, connections: [], integrations: [], categories: [], providers: [] },
-      };
-    }
-    return { status: 503, data: { detail: "Agenta tools gateway is not connected." } };
+    return {
+      status: 503,
+      data: {
+        unprovisioned: true,
+        error: "agenta_not_provisioned",
+        detail: "Agenta tools gateway is not provisioned or connected for this project.",
+      },
+    };
   }
 
   const [rawPathOnly, rawQueryStr] = subPath.split("?");
@@ -205,7 +206,7 @@ export async function proxyCompanyToolsRequest(params: {
       const resolvedSlug = typeof chosen?.slug === "string" ? chosen.slug : null;
       if (!resolvedSlug) {
         return {
-          status: 200,
+          status: 422,
           data: {
             ok: false,
             code: "connection_required",
@@ -255,39 +256,24 @@ export async function proxyCompanyToolsRequest(params: {
       }
     }
     if (isUpstreamGatewayFailureStatus(agRes.status)) {
-      if (method === "GET" || subPath.includes("/query")) {
-        return {
-          status: 200,
-          data: {
-            offline: true,
-            count: 0,
-            connections: [],
-            integrations: [],
-            categories: [],
-            providers: [],
-          },
-        };
-      }
-      return { status: 503, data: { offline: true, detail: "Agenta tools gateway is offline." } };
-    }
-    return agRes;
-  } catch {
-    if (method === "GET" || subPath.includes("/query")) {
       return {
-        status: 200,
+        status: 503,
         data: {
           offline: true,
-          count: 0,
-          connections: [],
-          integrations: [],
-          categories: [],
-          providers: [],
+          error: "agenta_service_offline",
+          detail: `Agenta tools gateway is offline (HTTP ${agRes.status}).`,
         },
       };
     }
+    return agRes;
+  } catch (err) {
     return {
       status: 503,
-      data: { offline: true, detail: "Agenta tools gateway is offline." },
+      data: {
+        offline: true,
+        error: "agenta_service_offline",
+        detail: `Agenta tools gateway is unreachable: ${err instanceof Error ? err.message : String(err)}`,
+      },
     };
   }
 }
@@ -300,10 +286,14 @@ export async function proxyCompanyMcpRequest(params: {
 }): Promise<{ status: number; data: unknown }> {
   const { auth, subPath, method, body } = params;
   if (!auth) {
-    if (method === "GET" || subPath.includes("/query")) {
-      return { status: 200, data: { count: 0, endpoints: [], secrets: [] } };
-    }
-    return { status: 503, data: { detail: "Agenta MCP gateway is not connected." } };
+    return {
+      status: 503,
+      data: {
+        unprovisioned: true,
+        error: "agenta_not_provisioned",
+        detail: "Agenta MCP gateway is not provisioned or connected for this project.",
+      },
+    };
   }
 
   const [pathname] = subPath.split("?");
@@ -341,8 +331,15 @@ export async function proxyCompanyMcpRequest(params: {
               created_at: lifecycle.created_at,
             };
           });
-        if (isUpstreamGatewayFailureStatus(secRes.status)) {
-          return { status: 200, data: { offline: true, count: 0, secrets: [] } };
+        if (isUpstreamGatewayFailureStatus(secRes.status) || secRes.status >= 400) {
+          return {
+            status: isUpstreamGatewayFailureStatus(secRes.status) ? 503 : secRes.status,
+            data: {
+              offline: isUpstreamGatewayFailureStatus(secRes.status),
+              error: "agenta_vault_error",
+              detail: `Failed to query Agenta Vault secrets (HTTP ${secRes.status}).`,
+            },
+          };
         }
         return { status: 200, data: { count: secrets.length, secrets } };
       }
@@ -389,19 +386,24 @@ export async function proxyCompanyMcpRequest(params: {
 
     const mcpRes = await forwardAgentaJson(auth, `/gateways/mcps${subPath}`, method, body);
     if (isUpstreamGatewayFailureStatus(mcpRes.status)) {
-      if (method === "GET" || subPath.includes("/query")) {
-        return { status: 200, data: { offline: true, count: 0, endpoints: [], secrets: [] } };
-      }
-      return { status: 503, data: { offline: true, detail: "Agenta MCP gateway is offline." } };
+      return {
+        status: 503,
+        data: {
+          offline: true,
+          error: "agenta_service_offline",
+          detail: `Agenta MCP gateway is offline (HTTP ${mcpRes.status}).`,
+        },
+      };
     }
     return mcpRes;
-  } catch {
-    if (method === "GET" || subPath.includes("/query")) {
-      return { status: 200, data: { offline: true, count: 0, endpoints: [], secrets: [] } };
-    }
+  } catch (err) {
     return {
       status: 503,
-      data: { offline: true, detail: "Agenta MCP gateway is offline." },
+      data: {
+        offline: true,
+        error: "agenta_service_offline",
+        detail: `Agenta MCP gateway is unreachable: ${err instanceof Error ? err.message : String(err)}`,
+      },
     };
   }
 }
@@ -414,27 +416,36 @@ export async function proxyCompanySkillsRequest(params: {
 }): Promise<{ status: number; data: unknown }> {
   const { auth, subPath, method, body } = params;
   if (!auth) {
-    if (method === "GET" || subPath.includes("/query")) {
-      return { status: 200, data: { count: 0, skills: [], builtin: [] } };
-    }
-    return { status: 503, data: { detail: "Agenta skills registry is not connected." } };
+    return {
+      status: 503,
+      data: {
+        unprovisioned: true,
+        error: "agenta_not_provisioned",
+        detail: "Agenta skills registry is not provisioned or connected for this project.",
+      },
+    };
   }
   try {
     const skRes = await forwardAgentaJson(auth, `/skills${subPath}`, method, body);
     if (isUpstreamGatewayFailureStatus(skRes.status)) {
-      if (method === "GET" || subPath.includes("/query")) {
-        return { status: 200, data: { offline: true, count: 0, skills: [], builtin: [] } };
-      }
-      return { status: 503, data: { offline: true, detail: "Agenta skills registry is offline." } };
+      return {
+        status: 503,
+        data: {
+          offline: true,
+          error: "agenta_service_offline",
+          detail: `Agenta skills registry is offline (HTTP ${skRes.status}).`,
+        },
+      };
     }
     return skRes;
-  } catch {
-    if (method === "GET" || subPath.includes("/query")) {
-      return { status: 200, data: { offline: true, count: 0, skills: [], builtin: [] } };
-    }
+  } catch (err) {
     return {
       status: 503,
-      data: { offline: true, detail: "Agenta skills registry is offline." },
+      data: {
+        offline: true,
+        error: "agenta_service_offline",
+        detail: `Agenta skills registry is unreachable: ${err instanceof Error ? err.message : String(err)}`,
+      },
     };
   }
 }
@@ -447,20 +458,14 @@ export async function proxyCompanyTriggersRequest(params: {
 }): Promise<{ status: number; data: unknown }> {
   const { auth, subPath, method, body } = params;
   if (!auth) {
-    if (method === "GET" || subPath.includes("/query")) {
-      return {
-        status: 200,
-        data: {
-          count: 0,
-          schedules: [],
-          subscriptions: [],
-          deliveries: [],
-          connections: [],
-          integrations: [],
-        },
-      };
-    }
-    return { status: 503, data: { detail: "Agenta triggers service is not connected." } };
+    return {
+      status: 503,
+      data: {
+        unprovisioned: true,
+        error: "agenta_not_provisioned",
+        detail: "Agenta triggers service is not provisioned or connected for this project.",
+      },
+    };
   }
   const [pathname] = subPath.split("?");
   const upstreamPath = /^\/connections\/query\/?$/.test(pathname)
@@ -469,44 +474,24 @@ export async function proxyCompanyTriggersRequest(params: {
   try {
     const trigRes = await forwardAgentaJson(auth, upstreamPath, method, body);
     if (isUpstreamGatewayFailureStatus(trigRes.status)) {
-      if (method === "GET" || subPath.includes("/query")) {
-        return {
-          status: 200,
-          data: {
-            offline: true,
-            count: 0,
-            schedules: [],
-            subscriptions: [],
-            deliveries: [],
-            connections: [],
-            integrations: [],
-          },
-        };
-      }
       return {
         status: 503,
-        data: { offline: true, detail: "Agenta triggers service is offline." },
-      };
-    }
-    return trigRes;
-  } catch {
-    if (method === "GET" || subPath.includes("/query")) {
-      return {
-        status: 200,
         data: {
           offline: true,
-          count: 0,
-          schedules: [],
-          subscriptions: [],
-          deliveries: [],
-          connections: [],
-          integrations: [],
+          error: "agenta_service_offline",
+          detail: `Agenta triggers service is offline (HTTP ${trigRes.status}).`,
         },
       };
     }
+    return trigRes;
+  } catch (err) {
     return {
       status: 503,
-      data: { offline: true, detail: "Agenta triggers service is offline." },
+      data: {
+        offline: true,
+        error: "agenta_service_offline",
+        detail: `Agenta triggers service is unreachable: ${err instanceof Error ? err.message : String(err)}`,
+      },
     };
   }
 }
