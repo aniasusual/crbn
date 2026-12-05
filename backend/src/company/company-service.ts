@@ -90,6 +90,7 @@ import {
 } from "./company-events";
 import {
   readCompanyReleaseState,
+  validateOutreachCampaignPayload,
   type CompanyReleaseState,
 } from "./leads-service";
 import {
@@ -122,8 +123,10 @@ import {
   dbAcquireTaskCheckout,
   dbClaimDispatchCooldown,
   dbClearAllOpenTaskLocksAndCooldowns,
+  dbGetExecutionReceipt,
   dbReleaseTaskCheckout,
 } from "./company-state-db";
+import { executeApprovedCompanyAction } from "./approval-executor";
 import { workspaceTunnelManager } from "./workspace-tunnel-client";
 import {
   buildSeedDashboard,
@@ -1363,7 +1366,8 @@ export class CompanyService {
 
   private enrichBlackboardApproval(
     rawApproval: unknown,
-    activeAgents?: Array<Partial<ResolvedAgentMeta>>
+    activeAgents?: Array<Partial<ResolvedAgentMeta>>,
+    projectPath?: string
   ): Record<string, unknown> {
     if (!rawApproval || typeof rawApproval !== "object") return {};
     const approval = rawApproval as Record<string, unknown>;
@@ -1375,8 +1379,12 @@ export class CompanyService {
     const rawRole = typeof payload.agent_role === "string" ? payload.agent_role : null;
     const rawName = typeof payload.agent_name === "string" ? payload.agent_name : null;
     const meta = resolveAgentMetadata(rawAgentId || rawRole || rawName, activeAgents);
+    const approvalId = typeof approval.id === "string" ? approval.id : "";
+    const receipt =
+      projectPath && approvalId ? dbGetExecutionReceipt(projectPath, approvalId) : null;
     return {
       ...approval,
+      ...(receipt ? { execution_receipt: receipt } : {}),
       agent_role: meta?.id || rawRole || null,
       agent_name: meta?.name || rawName || null,
       agent_initials: meta?.initials || null,
@@ -1765,6 +1773,24 @@ export class CompanyService {
       const approvalPayloadRecord = isPlainRecord(outboundBody.payload)
         ? outboundBody.payload
         : {};
+      if (rawAction === "send_campaign") {
+        const outreachQa = await validateOutreachCampaignPayload(
+          projectPath,
+          approvalPayloadRecord
+        );
+        if (!outreachQa.valid) {
+          return {
+            status: 422,
+            data: {
+              error: "outreach_qa_failed",
+              detail: outreachQa.fixSummary,
+              word_count: outreachQa.wordCount,
+              recipient_count: outreachQa.recipientCount,
+              violations: outreachQa.violations,
+            },
+          };
+        }
+      }
       const approvalValidation = await validateCompanyDeliverable({
         projectPath,
         kind: rawAction,
@@ -1925,10 +1951,16 @@ export class CompanyService {
         }
       }
       if (Array.isArray(payload.approvals)) {
-        payload.approvals = payload.approvals.map((a) => this.enrichBlackboardApproval(a, activeAgents));
+        payload.approvals = payload.approvals.map((a) =>
+          this.enrichBlackboardApproval(a, activeAgents, projectPath)
+        );
       }
       if (payload.approval && typeof payload.approval === "object") {
-        const enrichedApproval = this.enrichBlackboardApproval(payload.approval, activeAgents);
+        const enrichedApproval = this.enrichBlackboardApproval(
+          payload.approval,
+          activeAgents,
+          projectPath
+        );
         if (isApprovalCreate && stagedAdPayload) {
           const approvalId =
             typeof enrichedApproval.id === "string" ? enrichedApproval.id : undefined;
@@ -2009,86 +2041,79 @@ export class CompanyService {
 
           const actionTypeLower = String(enrichedApproval.action_type || "").toLowerCase();
           const approvalStatusLower = String(enrichedApproval.status || "").toLowerCase();
-          if (
-            approvalStatusLower === "approved" &&
-            actionTypeLower === "launch_ad_campaign" &&
-            typeof enrichedApproval.id === "string"
-          ) {
-            const activated = await activateAdCampaignByApproval(
-              projectPath,
-              enrichedApproval.id
-            ).catch(() => null);
-            if (activated) {
-              payload.activated_campaign = activated;
-            }
-          }
+          const rawAppPayload =
+            enrichedApproval.payload && typeof enrichedApproval.payload === "object"
+              ? (enrichedApproval.payload as Record<string, unknown>)
+              : {};
+
           if (
             approvalStatusLower === "approved" &&
             (actionTypeLower === "approve_spec" || actionTypeLower === "spec_approval")
           ) {
-            const specPayload = isPlainRecord(enrichedApproval.payload)
-              ? enrichedApproval.payload
-              : {};
             await this.emitProjectCompanyEvent(
               projectPath,
               company.projectName || path.basename(projectPath),
               {
                 topic: "spec.approved",
-                producer: String(specPayload.agent_role || "product"),
+                producer: String(rawAppPayload.agent_role || "product"),
                 payload: {
                   approval_id: enrichedApproval.id || null,
-                  title: specPayload.title || "Approved Spec",
-                  markdown_path: specPayload.markdown_path || specPayload.file_path || null,
+                  title: rawAppPayload.title || "Approved Spec",
+                  markdown_path: rawAppPayload.markdown_path || rawAppPayload.file_path || null,
                 },
               }
             ).catch(() => {});
           }
-          if (
-            approvalStatusLower === "approved" &&
-            actionTypeLower === "publish_release" &&
-            this.githubReleaseBridge
-          ) {
-            const rawRel =
-              enrichedApproval.payload && typeof enrichedApproval.payload === "object"
-                ? (enrichedApproval.payload as Record<string, unknown>)
-                : {};
-            const tagName = String(rawRel.tag_name || rawRel.tagName || rawRel.version || "").trim();
-            const title = String(rawRel.title || rawRel.name || tagName).trim();
-            let bodyText = typeof rawRel.body === "string" ? rawRel.body : "";
-            if (!bodyText.trim()) {
-              const clPath = path.join(projectPath, "company", "CHANGELOG.md");
-              if (fsSync.existsSync(clPath)) {
-                bodyText = await fs.readFile(clPath, "utf-8").catch(() => "");
-              }
+
+          let shouldDispatchContinuation = approvalStatusLower === "rejected";
+          if (approvalStatusLower === "approved" && typeof enrichedApproval.id === "string") {
+            const execOutcome = await executeApprovedCompanyAction({
+              projectPath,
+              projectName: company.projectName || path.basename(projectPath),
+              approvalId: enrichedApproval.id,
+              actionType: actionTypeLower,
+              payload: rawAppPayload,
+              auth: {
+                projId: company.agentaProjectId,
+                apiKey: company.agentaApiKey || process.env.AGENTA_AUTH_KEY || "",
+                apiUrl: (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, ""),
+              },
+              githubReleaseBridge: this.githubReleaseBridge,
+            });
+            enrichedApproval.execution_receipt = execOutcome.receipt;
+            payload.execution_receipt = execOutcome.receipt;
+            if (execOutcome.activatedCampaign) {
+              payload.activated_campaign = execOutcome.activatedCampaign;
             }
-            const targetCommitish =
-              typeof rawRel.target_commitish === "string"
-                ? rawRel.target_commitish
-                : typeof rawRel.commit_sha === "string"
-                ? rawRel.commit_sha
-                : undefined;
-            try {
-              const published = await this.githubReleaseBridge.createRelease(
-                company.projectName || path.basename(projectPath),
-                {
-                  tagName,
-                  name: title || tagName,
-                  body: bodyText,
-                  targetCommitish,
-                  draft: Boolean(rawRel.draft),
-                  prerelease: Boolean(rawRel.prerelease),
-                }
-              );
-              payload.published_release = published;
+            if (execOutcome.publishedRelease) {
+              payload.published_release = execOutcome.publishedRelease;
               if (enrichedApproval.payload && typeof enrichedApproval.payload === "object") {
                 (enrichedApproval.payload as Record<string, unknown>).published_release_url =
-                  published.html_url;
+                  execOutcome.publishedRelease.html_url;
               }
-            } catch (relErr) {
-              payload.publish_release_error =
-                relErr instanceof Error ? relErr.message : String(relErr);
+            }
+            if (
+              execOutcome.receipt.status === "execution_failed" &&
+              execOutcome.receipt.error &&
+              actionTypeLower === "publish_release"
+            ) {
+              payload.publish_release_error = execOutcome.receipt.error;
+            }
+            shouldDispatchContinuation = execOutcome.shouldDispatchAgentContinuation;
+            if (!shouldDispatchContinuation) {
+              const nonDispatchedSummary = {
+                dispatched: false,
+                mode: execOutcome.receipt.mode,
+                status: execOutcome.receipt.status,
+                summary: execOutcome.receipt.summary,
+                externalUrl: execOutcome.receipt.external_url || null,
+                launchPackPath: execOutcome.receipt.launch_pack_path || null,
+              };
+              enrichedApproval.continuation = nonDispatchedSummary;
+              payload.continuation = nonDispatchedSummary;
             }
           }
+
           const inferredRoleFromAction =
             actionTypeLower === "publish_release"
               ? "changelog"
@@ -2111,11 +2136,7 @@ export class CompanyService {
             (typeof enrichedApproval.agent_name === "string" && enrichedApproval.agent_name) ||
             (typeof linkedTask?.assignee_agent_id === "string" && linkedTask.assignee_agent_id) ||
             inferredRoleFromAction;
-          if (targetAgent) {
-            const rawAppPayload =
-              enrichedApproval.payload && typeof enrichedApproval.payload === "object"
-                ? (enrichedApproval.payload as Record<string, unknown>)
-                : {};
+          if (targetAgent && shouldDispatchContinuation) {
             const sessionId =
               typeof rawAppPayload.session_id === "string" ? rawAppPayload.session_id : undefined;
             const continuationPrompt = this.buildApprovalContinuationPrompt(
@@ -2248,7 +2269,7 @@ export class CompanyService {
         }
         if (Array.isArray(payload.pending_approvals)) {
           payload.pending_approvals = payload.pending_approvals.map((a) =>
-            this.enrichBlackboardApproval(a, activeAgents)
+            this.enrichBlackboardApproval(a, activeAgents, projectPath)
           );
         }
         if (Array.isArray(payload.recent_artifacts)) {
@@ -3656,7 +3677,13 @@ export class CompanyService {
     let checked = 0;
     let pausedTotal = 0;
     for (const camp of campaigns) {
-      if (camp.status !== "ACTIVE") continue;
+      if (
+        camp.status !== "LIVE_ON_PLATFORM" &&
+        camp.status !== "APPROVED_READY_TO_EXPORT" &&
+        camp.status !== "ACTIVE"
+      ) {
+        continue;
+      }
       const metrics = metricsByCampaignId[camp.id];
       if (!Array.isArray(metrics) || metrics.length === 0) continue;
       checked++;

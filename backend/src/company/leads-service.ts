@@ -1447,3 +1447,259 @@ export async function syncLeadsToCrm(
     detail: `Day-1 Zero-Account Mode: ${leads.length} deduplicated lead(s) stored in .80degrees/company.sqlite. Connect HubSpot or Attio to sync externally.`,
   };
 }
+
+// ============================================================================
+// Code-Enforced Pre-Approval Outreach QA Gate (Step 3 / WS-4)
+// ============================================================================
+
+export interface OutreachQaViolation {
+  gate:
+    | "missing_outreach_copy"
+    | "touch1_word_limit"
+    | "banned_outreach_opener"
+    | "disqualified_or_suppressed_lead"
+    | "missing_signal_personalization"
+    | "missing_opt_out";
+  message: string;
+}
+
+export interface OutreachQaResult {
+  valid: boolean;
+  wordCount: number;
+  recipientCount: number;
+  violations: OutreachQaViolation[];
+  fixSummary?: string;
+}
+
+const BANNED_OUTREACH_OPENERS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
+  { label: "I hope this finds you well", pattern: /\bhope\s+this\s+(?:email\s+|message\s+|note\s+)?finds\s+you\s+well\b/i },
+  { label: "I am reaching out", pattern: /\b(?:i\s+am|i'm|im|just)\s+reaching\s+out\b/i },
+  { label: "just wanted to reach out", pattern: /\bjust\s+wanted\s+to\s+(?:reach\s+out|touch\s+base|check\s+in)\b/i },
+  { label: "excited/thrilled to introduce", pattern: /\b(?:excited|thrilled|delighted)\s+to\s+(?:introduce|share|announce)\b/i },
+  { label: "My name is X and I work at", pattern: /^\s*(?:hi|hello|hey)[^.\n]{0,30},?\s*my\s+name\s+is\b/im },
+];
+
+function extractTouch1Body(payload: Record<string, unknown>): string {
+  const seqCandidates = [payload.emails, payload.sequence, payload.touches, payload.steps];
+  for (const cand of seqCandidates) {
+    if (Array.isArray(cand) && cand.length > 0) {
+      const first = cand[0];
+      if (typeof first === "string" && first.trim()) return first.trim();
+      if (first && typeof first === "object" && !Array.isArray(first)) {
+        const rec = first as Record<string, unknown>;
+        for (const k of ["body", "text", "content", "message"]) {
+          if (typeof rec[k] === "string" && rec[k].trim()) return rec[k].trim();
+        }
+      }
+    }
+  }
+  for (const k of ["touch_1", "touch1", "body", "email_body", "text", "content", "message"]) {
+    if (typeof payload[k] === "string" && payload[k].trim()) {
+      return payload[k].trim();
+    }
+  }
+  return "";
+}
+
+function countBodyWords(rawBody: string): number {
+  const stripped = rawBody
+    .replace(/^\s*subject\s*:[^\n]*$/gim, "")
+    .replace(/^\s*(?:ps|p\.s\.)?\s*.*(?:unsubscribe|opt[- ]?out|reply\s+["']?stop["']?).*$/gim, "")
+    .trim();
+  if (!stripped) return 0;
+  return stripped.split(/\s+/).filter(Boolean).length;
+}
+
+function extractOutreachRecipients(payload: Record<string, unknown>): Array<{
+  email?: string;
+  domain?: string;
+  leadId?: string;
+}> {
+  const out: Array<{ email?: string; domain?: string; leadId?: string }> = [];
+  const pushRaw = (val: unknown) => {
+    if (typeof val === "string" && val.trim()) {
+      const clean = val.trim().toLowerCase();
+      if (clean.includes("@")) {
+        out.push({ email: clean, domain: clean.split("@")[1] });
+      } else if (clean.startsWith("lead_")) {
+        out.push({ leadId: clean });
+      } else if (clean.includes(".")) {
+        out.push({ domain: normalizeLeadDomain(clean) || clean });
+      }
+      return;
+    }
+    if (val && typeof val === "object" && !Array.isArray(val)) {
+      const rec = val as Record<string, unknown>;
+      const email =
+        (typeof rec.contact_email === "string" && rec.contact_email.trim().toLowerCase()) ||
+        (typeof rec.email === "string" && rec.email.trim().toLowerCase()) ||
+        undefined;
+      const rawDom =
+        (typeof rec.domain === "string" && rec.domain.trim()) ||
+        (email ? email.split("@")[1] : "") ||
+        "";
+      const domain = rawDom ? normalizeLeadDomain(rawDom) || rawDom.toLowerCase() : undefined;
+      const leadId = typeof rec.id === "string" ? rec.id : typeof rec.lead_id === "string" ? rec.lead_id : undefined;
+      if (email || domain || leadId) {
+        out.push({ email, domain, leadId });
+      }
+    }
+  };
+
+  for (const key of ["recipients", "to", "leads", "lead_ids", "contacts"]) {
+    const field = payload[key];
+    if (Array.isArray(field)) {
+      for (const item of field) pushRaw(item);
+    } else if (field) {
+      pushRaw(field);
+    }
+  }
+  for (const singleKey of ["recipient", "contact_email", "email", "target_domain", "domain", "lead_id"]) {
+    if (payload[singleKey]) pushRaw(payload[singleKey]);
+  }
+  return out;
+}
+
+export async function validateOutreachCampaignPayload(
+  projectPath: string,
+  payload: Record<string, unknown>
+): Promise<OutreachQaResult> {
+  const violations: OutreachQaViolation[] = [];
+  const channel = String(payload.channel || payload.campaign_type || "email").trim().toLowerCase();
+  // Lifecycle/newsletter broadcasts created by copywriter (`lifecycle: true` or `newsletter`) skip B2B cold-prospecting gates
+  const isColdOutbound =
+    payload.lifecycle !== true &&
+    channel !== "newsletter" &&
+    channel !== "changelog_digest";
+
+  const touch1Body = extractTouch1Body(payload);
+  const wordCount = countBodyWords(touch1Body);
+  const recipients = extractOutreachRecipients(payload);
+
+  if (!touch1Body) {
+    violations.push({
+      gate: "missing_outreach_copy",
+      message:
+        "Include the Touch-1 email copy in `body`, `touch_1`, or `sequence[0].body` before requesting `send_campaign` approval.",
+    });
+    return {
+      valid: false,
+      wordCount: 0,
+      recipientCount: recipients.length,
+      violations,
+      fixSummary: violations.map((v) => v.message).join(" "),
+    };
+  }
+
+  if (isColdOutbound && wordCount > 90) {
+    violations.push({
+      gate: "touch1_word_limit",
+      message: `Cold outreach Touch 1 is ${wordCount} words (max 90 words). Cut filler and lead directly with the buyer signal and concrete outcome.`,
+    });
+  }
+
+  for (const rule of BANNED_OUTREACH_OPENERS) {
+    if (rule.pattern.test(touch1Body)) {
+      violations.push({
+        gate: "banned_outreach_opener",
+        message: `Remove generic AI cold-email cliché ("${rule.label}"). Open with a specific verified account signal instead.`,
+      });
+    }
+  }
+
+  const allLeads = dbReadAllLeads<CompanyLeadRecord>(projectPath);
+  const suppressedHashes = dbGetSuppressedKeyHashes(projectPath);
+  let matchedVerifiedSignal = false;
+
+  for (const r of recipients) {
+    if (r.email && suppressedHashes.has(computeLeadSuppressionHash(r.email))) {
+      violations.push({
+        gate: "disqualified_or_suppressed_lead",
+        message: `Recipient "${r.email}" is on the permanent Do-Not-Contact suppression list.`,
+      });
+      continue;
+    }
+    if (r.domain && suppressedHashes.has(computeLeadSuppressionHash(r.domain))) {
+      violations.push({
+        gate: "disqualified_or_suppressed_lead",
+        message: `Domain "${r.domain}" is on the permanent Do-Not-Contact suppression list.`,
+      });
+      continue;
+    }
+    const matchedLead = allLeads.find(
+      (l) =>
+        (r.leadId && l.id === r.leadId) ||
+        (r.email && l.contact_email?.toLowerCase() === r.email) ||
+        (r.domain && l.domain?.toLowerCase() === r.domain)
+    );
+    if (matchedLead) {
+      if (
+        matchedLead.stage === "disqualified" ||
+        matchedLead.stage === "bounced" ||
+        matchedLead.stage === "unsubscribed" ||
+        matchedLead.stage === "do_not_contact"
+      ) {
+        violations.push({
+          gate: "disqualified_or_suppressed_lead",
+          message: `Lead "${matchedLead.company}" (${matchedLead.domain || matchedLead.contact_email || matchedLead.id}) has stage="${matchedLead.stage}" and cannot be contacted.`,
+        });
+      } else if (matchedLead.email_mx_valid === false) {
+        violations.push({
+          gate: "disqualified_or_suppressed_lead",
+          message: `Lead "${matchedLead.company}" (${matchedLead.domain || matchedLead.contact_email}) failed DNS MX verification (email_mx_valid=false) and cannot be queued for outreach.`,
+        });
+      }
+      if (matchedLead.signal && matchedLead.signal.trim().length >= 6) {
+        matchedVerifiedSignal = true;
+      }
+    }
+  }
+
+  if (isColdOutbound) {
+    const explicitSignal =
+      (typeof payload.signal === "string" && payload.signal.trim()) ||
+      (typeof payload.personalization === "string" && payload.personalization.trim()) ||
+      (typeof payload.personalization_hook === "string" && payload.personalization_hook.trim()) ||
+      (typeof payload.why_now === "string" && payload.why_now.trim()) ||
+      "";
+    const hasTemplateSignalToken = /\{\{\s*(?:signal|why_now|pain_signal|trigger|custom_opener)\s*\}\}/i.test(
+      touch1Body
+    );
+    if (!explicitSignal && !matchedVerifiedSignal && !hasTemplateSignalToken) {
+      violations.push({
+        gate: "missing_signal_personalization",
+        message:
+          "Cold outreach requires a concrete buyer/account `signal` (or `personalization_hook` / enriched lead with `signal` in `crbn_leads`) so emails are never generic blasts.",
+      });
+    }
+
+    const isMultiRecipientOrSequence =
+      recipients.length >= 2 ||
+      (Array.isArray(payload.sequence) && payload.sequence.length >= 2) ||
+      (Array.isArray(payload.emails) && payload.emails.length >= 2);
+    const fullText = JSON.stringify(payload);
+    const hasOptOut =
+      payload.opt_out_included === true ||
+      /\b(?:unsubscribe|opt[- ]?out|reply\s+["']?stop["']?|no\s+longer\s+wish|remove\s+me)\b/i.test(
+        fullText
+      ) ||
+      /\{\{\s*unsubscribe[a-z_]*\s*\}\}/i.test(fullText);
+    if (isMultiRecipientOrSequence && !hasOptOut) {
+      violations.push({
+        gate: "missing_opt_out",
+        message:
+          "Multi-recipient or multi-step cold sequences must include an opt-out/unsubscribe instruction (e.g. `Reply stop to opt out` or `{{unsubscribe_url}}`).",
+      });
+    }
+  }
+
+  return {
+    valid: violations.length === 0,
+    wordCount,
+    recipientCount: recipients.length,
+    violations,
+    ...(violations.length > 0
+      ? { fixSummary: violations.map((v) => `[${v.gate}] ${v.message}`).join(" | ") }
+      : {}),
+  };
+}

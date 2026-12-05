@@ -205,14 +205,17 @@ describe("WP5: Readiness Machine, Pre-Ad Preflight, Staged Campaign Lifecycle & 
     );
     expect(blockedRes.status).toBe(422);
 
-    // 2. Stage campaign directly in PAUSED state, activate on approval, then evaluate kill-switch
+    // 2. Stage campaign in STAGED_DRAFT state, activate live when connected, then evaluate kill-switch
     const staged = await stageAdCampaign(tempDir, adPayload, "appr-ad-001");
-    expect(staged.status).toBe("PAUSED");
+    expect(staged.status).toBe("STAGED_DRAFT");
     expect(staged.variants.length).toBe(3);
     expect(staged.variants.every((v) => v.status === "PAUSED")).toBe(true);
 
-    const activated = await activateAdCampaignByApproval(tempDir, "appr-ad-001");
-    expect(activated?.status).toBe("ACTIVE");
+    const activated = await activateAdCampaignByApproval(tempDir, "appr-ad-001", {
+      providerConnected: true,
+      externalCampaignId: "meta_camp_99",
+    });
+    expect(activated?.status).toBe("LIVE_ON_PLATFORM");
     expect(activated?.variants.every((v) => v.status === "ACTIVE")).toBe(true);
 
     // Evaluate metrics: var_1 low CTR (0.4% after 1200 impr), var_2 high CPA ($65 > $40), var_3 healthy (CTR 2.3%, CPA $18)
@@ -224,7 +227,7 @@ describe("WP5: Readiness Machine, Pre-Ad Preflight, Staged Campaign Lifecycle & 
     expect(ksRes).not.toBeNull();
     expect(ksRes!.auto_paused.map((p) => p.variant_id)).toEqual(["var_1", "var_2"]);
     expect(ksRes!.still_active).toEqual(["var_3"]);
-    expect(ksRes!.campaign_status).toBe("ACTIVE");
+    expect(ksRes!.campaign_status).toBe("LIVE_ON_PLATFORM");
 
     // Verify persisted state reflects AUTO_PAUSED variants
     const persisted = await listAdCampaigns(tempDir);
@@ -232,7 +235,7 @@ describe("WP5: Readiness Machine, Pre-Ad Preflight, Staged Campaign Lifecycle & 
     expect(persisted[0]?.variants.find((v) => v.id === "var_2")?.status).toBe("AUTO_PAUSED");
     expect(persisted[0]?.variants.find((v) => v.id === "var_3")?.status).toBe("ACTIVE");
 
-    // Verify approval resolve via proxyBlackboardRequest flips campaign to ACTIVE cleanly
+    // Verify unconnected approval resolve via proxyBlackboardRequest marks APPROVED_READY_TO_EXPORT (never fake ACTIVE)
     const origCallBb = agentaProvisioner.callBlackboardApi.bind(agentaProvisioner);
     const origDispatch = agentaProvisioner.dispatchAgentTurn.bind(agentaProvisioner);
     const staged2 = await stageAdCampaign(tempDir, adPayload, "appr-ad-002");
@@ -264,7 +267,8 @@ describe("WP5: Readiness Machine, Pre-Ad Preflight, Staged Campaign Lifecycle & 
       );
       expect(resolved.status).toBe(200);
       const after = (await listAdCampaigns(tempDir)).find((c) => c.id === staged2.id);
-      expect(after?.status).toBe("ACTIVE");
+      expect(after?.status).toBe("APPROVED_READY_TO_EXPORT");
+      expect(after?.launch_pack_path).toContain("variants-upload.csv");
     } finally {
       agentaProvisioner.callBlackboardApi = origCallBb;
       agentaProvisioner.dispatchAgentTurn = origDispatch;

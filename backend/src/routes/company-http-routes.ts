@@ -44,7 +44,10 @@ import {
   type LeadUpsertInput,
 } from "../company/leads-service";
 import {
+  assertNoSymlinkChain,
+  isProtectedWorkspaceRelPath,
   LocalWorkspaceExecutor,
+  normalizeWorkspaceRelPath,
   type WorkspaceToolName,
 } from "../company/local-workspace-executor";
 import { logCompany } from "../company/logger";
@@ -1285,6 +1288,61 @@ export async function handleCompanyHttpRoutes(params: {
         detail: body.detail,
       });
       return Response.json(res, { headers: CORS_HEADERS });
+    } catch (err) {
+      return Response.json(
+        { detail: err instanceof Error ? err.message : String(err) },
+        { status: 500, headers: CORS_HEADERS }
+      );
+    }
+  }
+
+  if (
+    url.pathname.match(/^\/api\/projects\/[^/]+\/company\/launch-pack\/?$/) &&
+    req.method === "GET"
+  ) {
+    const parts = url.pathname.split("/");
+    const projectName = decodeURIComponent(parts[3]);
+    const rawRel = (url.searchParams.get("path") || "").trim();
+    if (!rawRel) {
+      return Response.json(
+        { detail: "path query parameter is required" },
+        { status: 400, headers: CORS_HEADERS }
+      );
+    }
+    try {
+      const project = await projectManager.getProject(projectName);
+      const normalized = normalizeWorkspaceRelPath(project.path, rawRel);
+      if (!normalized || isProtectedWorkspaceRelPath(normalized) || !normalized.startsWith("company/")) {
+        return Response.json(
+          { detail: "Launch pack path must reside under company/" },
+          { status: 403, headers: CORS_HEADERS }
+        );
+      }
+      const absPath = path.join(project.path, normalized);
+      await assertNoSymlinkChain(project.path, absPath);
+      if (!fsSync.existsSync(absPath)) {
+        return Response.json(
+          { detail: `Launch pack file not found: ${normalized}` },
+          { status: 404, headers: CORS_HEADERS }
+        );
+      }
+      const bytes = await fs.readFile(absPath);
+      const ext = path.extname(normalized).toLowerCase();
+      const contentType =
+        ext === ".csv"
+          ? "text/csv; charset=utf-8"
+          : ext === ".json"
+          ? "application/json; charset=utf-8"
+          : "text/markdown; charset=utf-8";
+      const fileName = path.basename(normalized).replace(/[^a-zA-Z0-9._-]/g, "_");
+      return new Response(bytes, {
+        status: 200,
+        headers: {
+          ...CORS_HEADERS,
+          "Content-Type": contentType,
+          "Content-Disposition": `attachment; filename="${fileName}"`,
+        },
+      });
     } catch (err) {
       return Response.json(
         { detail: err instanceof Error ? err.message : String(err) },

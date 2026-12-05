@@ -1,4 +1,6 @@
 import * as crypto from "node:crypto";
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
 import {
   validateAgainstProductTruth,
   type ProductTruth,
@@ -54,12 +56,23 @@ export interface PreAdPreflightResult {
   } | null;
 }
 
+export type AdVariantStatus = "PAUSED" | "READY_TO_EXPORT" | "ACTIVE" | "AUTO_PAUSED";
+
+export type StagedAdCampaignStatus =
+  | "STAGED_DRAFT"
+  | "APPROVED_READY_TO_EXPORT"
+  | "LIVE_ON_PLATFORM"
+  | "PAUSED"
+  | "ACTIVE"
+  | "AUTO_PAUSED";
+
 export interface AdVariantRecord {
   id: string;
   name: string;
   hook?: string;
   format?: string;
-  status: "PAUSED" | "ACTIVE" | "AUTO_PAUSED";
+  utm_url?: string;
+  status: AdVariantStatus;
   pause_reason?: string;
   paused_at?: string;
 }
@@ -69,7 +82,7 @@ export interface StagedAdCampaignRecord {
   approval_id?: string;
   name: string;
   platform: AdPlatform;
-  status: "PAUSED" | "ACTIVE" | "AUTO_PAUSED";
+  status: StagedAdCampaignStatus;
   destination_url: string;
   daily_budget_usd: number;
   kill_switch: AdKillSwitchConfig;
@@ -77,6 +90,10 @@ export interface StagedAdCampaignRecord {
   headlines: string[];
   primary_texts: string[];
   targeting_summary?: string;
+  external_campaign_id?: string | null;
+  external_url?: string | null;
+  launch_pack_path?: string | null;
+  launch_pack_readme_path?: string | null;
   variants: AdVariantRecord[];
   created_at: string;
   updated_at: string;
@@ -101,7 +118,7 @@ export interface AdKillSwitchEvaluation {
     cpa_usd: number | null;
   }>;
   still_active: string[];
-  campaign_status: "PAUSED" | "ACTIVE" | "AUTO_PAUSED";
+  campaign_status: StagedAdCampaignStatus;
 }
 
 const DEFAULT_DAILY_AD_BUDGET_CAP_USD = 20;
@@ -276,32 +293,64 @@ export async function stageAdCampaign(
   payload: AdCampaignPayload,
   approvalId?: string
 ): Promise<StagedAdCampaignRecord> {
-  // Insert directly into SQLite ad_campaigns table without clobbering concurrent campaigns
-
   const now = new Date().toISOString();
+  const campaignId = `camp_${crypto.randomBytes(5).toString("hex")}`;
+  const slug =
+    (payload.name || payload.platform)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 40) || "campaign";
+
+  const buildUtmUrl = (variantId: string): string => {
+    try {
+      const u = new URL(payload.destination_url);
+      u.searchParams.set("utm_source", payload.platform.replace(/_ads$/, ""));
+      u.searchParams.set("utm_medium", "paid_social");
+      u.searchParams.set("utm_campaign", slug);
+      u.searchParams.set("utm_content", variantId);
+      return u.toString();
+    } catch {
+      const sep = payload.destination_url.includes("?") ? "&" : "?";
+      return `${payload.destination_url}${sep}utm_source=${encodeURIComponent(
+        payload.platform.replace(/_ads$/, "")
+      )}&utm_medium=paid_social&utm_campaign=${encodeURIComponent(
+        slug
+      )}&utm_content=${encodeURIComponent(variantId)}`;
+    }
+  };
+
   const variants: AdVariantRecord[] =
     Array.isArray(payload.variants) && payload.variants.length > 0
-      ? payload.variants.map((v, idx) => ({
-          id: v.id || `var_${idx + 1}`,
-          name: v.name || `Hook Variant ${idx + 1}`,
-          hook: v.hook,
-          format: v.format || (idx % 2 === 0 ? "9:16" : "4:5"),
-          status: "PAUSED",
-        }))
-      : (payload.headlines || ["Primary Hook"]).slice(0, 6).map((h, idx) => ({
-          id: `var_${idx + 1}`,
-          name: `Variant ${idx + 1}`,
-          hook: h,
-          format: idx % 2 === 0 ? "9:16" : "4:5",
-          status: "PAUSED",
-        }));
+      ? payload.variants.map((v, idx) => {
+          const vid = v.id || `var_${idx + 1}`;
+          return {
+            id: vid,
+            name: v.name || `Hook Variant ${idx + 1}`,
+            hook: v.hook,
+            format: v.format || (idx % 2 === 0 ? "9:16" : "4:5"),
+            utm_url: buildUtmUrl(vid),
+            status: "PAUSED",
+          };
+        })
+      : (payload.headlines || ["Primary Hook"]).slice(0, 6).map((h, idx) => {
+          const vid = `var_${idx + 1}`;
+          return {
+            id: vid,
+            name: `Variant ${idx + 1}`,
+            hook: h,
+            format: idx % 2 === 0 ? "9:16" : "4:5",
+            utm_url: buildUtmUrl(vid),
+            status: "PAUSED",
+          };
+        });
 
   const record: StagedAdCampaignRecord = {
-    id: `camp_${crypto.randomBytes(5).toString("hex")}`,
+    id: campaignId,
     ...(approvalId ? { approval_id: approvalId } : {}),
     name: payload.name?.trim() || `${payload.platform} Campaign`,
     platform: payload.platform,
-    status: "PAUSED",
+    status: "STAGED_DRAFT",
     destination_url: payload.destination_url,
     daily_budget_usd: payload.daily_budget_usd,
     kill_switch: payload.kill_switch,
@@ -318,26 +367,144 @@ export async function stageAdCampaign(
   return record;
 }
 
+function csvCell(value: unknown): string {
+  const str = String(value ?? "");
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+export async function writeAdCampaignLaunchPack(
+  projectPath: string,
+  campaign: StagedAdCampaignRecord
+): Promise<{ csvRelPath: string; jsonRelPath: string; readmeRelPath: string }> {
+  const relDir = `company/artifacts/growth/launch-packs/${campaign.id}`;
+  const absDir = path.join(projectPath, relDir);
+  await fs.mkdir(absDir, { recursive: true });
+
+  const csvHeader = [
+    "campaign_id",
+    "campaign_name",
+    "platform",
+    "variant_id",
+    "variant_name",
+    "format",
+    "headline_or_hook",
+    "primary_text",
+    "media_asset_path",
+    "destination_utm_url",
+    "daily_budget_usd",
+    "max_cpa_usd",
+    "min_ctr_pct_after_1000_impressions",
+  ].join(",");
+
+  const rows = campaign.variants.map((v, idx) => {
+    const headline = v.hook || campaign.headlines[idx % Math.max(1, campaign.headlines.length)] || "";
+    const primaryText =
+      campaign.primary_texts[idx % Math.max(1, campaign.primary_texts.length)] || "";
+    const mediaAsset =
+      campaign.media_paths[idx % Math.max(1, campaign.media_paths.length)] || "";
+    return [
+      campaign.id,
+      campaign.name,
+      campaign.platform,
+      v.id,
+      v.name,
+      v.format || "9:16",
+      headline,
+      primaryText,
+      mediaAsset,
+      v.utm_url || campaign.destination_url,
+      campaign.daily_budget_usd,
+      campaign.kill_switch.max_cpa_usd,
+      campaign.kill_switch.min_ctr_pct_after_1000_impressions,
+    ]
+      .map(csvCell)
+      .join(",");
+  });
+
+  const csvRelPath = `${relDir}/variants-upload.csv`;
+  const jsonRelPath = `${relDir}/launch-pack.json`;
+  const readmeRelPath = `${relDir}/README.md`;
+
+  const readmeMd = [
+    `# Launch Pack — ${campaign.name} (\`${campaign.platform}\`)`,
+    "",
+    "- **Status:** Approved by Founder (`APPROVED_READY_TO_EXPORT` — no external ad account connected yet)",
+    `- **Daily Budget Cap:** $${campaign.daily_budget_usd}/day`,
+    `- **Kill-Switch Guardrails:** Pause any variant with CPA > $${campaign.kill_switch.max_cpa_usd} or CTR < ${campaign.kill_switch.min_ctr_pct_after_1000_impressions}% after 1,000 impressions`,
+    "",
+    "## Files Included",
+    `- \`${csvRelPath}\`: Ready-to-upload variant matrix with pre-tagged UTM destination URLs`,
+    `- \`${jsonRelPath}\`: Full structured campaign + creative manifest`,
+    ...(campaign.media_paths.length > 0
+      ? ["", "## Attached Creative Assets", ...campaign.media_paths.map((p) => `- \`${p}\``)]
+      : []),
+    "",
+  ].join("\n");
+
+  await Promise.all([
+    fs.writeFile(path.join(projectPath, csvRelPath), `${[csvHeader, ...rows].join("\n")}\n`, "utf-8"),
+    fs.writeFile(path.join(projectPath, jsonRelPath), JSON.stringify(campaign, null, 2), "utf-8"),
+    fs.writeFile(path.join(projectPath, readmeRelPath), readmeMd, "utf-8"),
+  ]);
+
+  return { csvRelPath, jsonRelPath, readmeRelPath };
+}
+
+export interface ActivateAdCampaignOptions {
+  providerConnected?: boolean;
+  externalCampaignId?: string | null;
+  externalUrl?: string | null;
+}
+
 export async function activateAdCampaignByApproval(
   projectPath: string,
-  approvalId: string
+  approvalId: string,
+  options?: ActivateAdCampaignOptions
 ): Promise<StagedAdCampaignRecord | null> {
-  return dbMutateAdCampaign<StagedAdCampaignRecord, StagedAdCampaignRecord>(
+  const isLiveConnected = Boolean(options?.externalCampaignId || options?.providerConnected);
+  const relDir = (campaignId: string) => `company/artifacts/growth/launch-packs/${campaignId}`;
+
+  const mutated = dbMutateAdCampaign<StagedAdCampaignRecord, StagedAdCampaignRecord>(
     projectPath,
     (c) => c.approval_id === approvalId || c.id === approvalId,
     (campaign) => {
       const now = new Date().toISOString();
+      const nextCampaignStatus: StagedAdCampaignStatus = isLiveConnected
+        ? "LIVE_ON_PLATFORM"
+        : "APPROVED_READY_TO_EXPORT";
+      const nextVariantStatus: AdVariantStatus = isLiveConnected ? "ACTIVE" : "READY_TO_EXPORT";
+      const baseDir = relDir(campaign.id);
       const updated: StagedAdCampaignRecord = {
         ...campaign,
-        status: "ACTIVE",
+        status: nextCampaignStatus,
+        ...(options?.externalCampaignId
+          ? { external_campaign_id: options.externalCampaignId }
+          : {}),
+        ...(options?.externalUrl ? { external_url: options.externalUrl } : {}),
+        ...(!isLiveConnected
+          ? {
+              launch_pack_path: `${baseDir}/variants-upload.csv`,
+              launch_pack_readme_path: `${baseDir}/README.md`,
+            }
+          : {}),
         variants: campaign.variants.map((v) =>
-          v.status === "PAUSED" ? { ...v, status: "ACTIVE" } : v
+          v.status === "PAUSED" || v.status === "READY_TO_EXPORT"
+            ? { ...v, status: nextVariantStatus }
+            : v
         ),
         updated_at: now,
       };
       return { updatedCampaign: updated, result: updated };
     }
   );
+
+  if (mutated && !isLiveConnected) {
+    await writeAdCampaignLaunchPack(projectPath, mutated).catch(() => {});
+  }
+  return mutated;
 }
 
 /**
@@ -359,50 +526,60 @@ export async function evaluateAdKillSwitch(
       const autoPaused: AdKillSwitchEvaluation["auto_paused"] = [];
       const stillActive: string[] = [];
 
-  const nextVariants: AdVariantRecord[] = campaign.variants.map((variant) => {
-    const m = metricsByVariant.get(variant.id);
-    if (!m || variant.status !== "ACTIVE") {
-      if (variant.status === "ACTIVE") stillActive.push(variant.id);
-      return variant;
-    }
+      const isEvaluableVariant = (status: AdVariantStatus) =>
+        status === "ACTIVE" || status === "READY_TO_EXPORT";
 
-    const ctrPct = m.impressions > 0 ? (m.clicks / m.impressions) * 100 : 0;
-    const cpaUsd = m.conversions > 0 ? m.spend_usd / m.conversions : null;
-    let reason: string | null = null;
+      const nextVariants: AdVariantRecord[] = campaign.variants.map((variant) => {
+        const m = metricsByVariant.get(variant.id);
+        if (!m || !isEvaluableVariant(variant.status)) {
+          if (isEvaluableVariant(variant.status)) stillActive.push(variant.id);
+          return variant;
+        }
 
-    if (m.impressions >= 1000 && ctrPct < min_ctr_pct_after_1000_impressions) {
-      reason = `CTR ${ctrPct.toFixed(2)}% fell below ${min_ctr_pct_after_1000_impressions}% threshold after ${m.impressions} impressions`;
-    } else if (cpaUsd !== null && cpaUsd > max_cpa_usd) {
-      reason = `CPA $${cpaUsd.toFixed(2)} exceeded $${max_cpa_usd.toFixed(2)} limit`;
-    } else if (m.conversions === 0 && m.spend_usd >= max_cpa_usd * 2) {
-      reason = `Spent $${m.spend_usd.toFixed(2)} with 0 conversions (>= 2x max CPA $${max_cpa_usd.toFixed(2)})`;
-    }
+        const ctrPct = m.impressions > 0 ? (m.clicks / m.impressions) * 100 : 0;
+        const cpaUsd = m.conversions > 0 ? m.spend_usd / m.conversions : null;
+        let reason: string | null = null;
 
-    if (reason) {
-      autoPaused.push({
-        variant_id: variant.id,
-        name: variant.name,
-        reason,
-        ctr_pct: Number(ctrPct.toFixed(2)),
-        cpa_usd: cpaUsd !== null ? Number(cpaUsd.toFixed(2)) : null,
+        if (m.impressions >= 1000 && ctrPct < min_ctr_pct_after_1000_impressions) {
+          reason = `CTR ${ctrPct.toFixed(
+            2
+          )}% fell below ${min_ctr_pct_after_1000_impressions}% threshold after ${
+            m.impressions
+          } impressions`;
+        } else if (cpaUsd !== null && cpaUsd > max_cpa_usd) {
+          reason = `CPA $${cpaUsd.toFixed(2)} exceeded $${max_cpa_usd.toFixed(2)} limit`;
+        } else if (m.conversions === 0 && m.spend_usd >= max_cpa_usd * 2) {
+          reason = `Spent $${m.spend_usd.toFixed(
+            2
+          )} with 0 conversions (>= 2x max CPA $${max_cpa_usd.toFixed(2)})`;
+        }
+
+        if (reason) {
+          autoPaused.push({
+            variant_id: variant.id,
+            name: variant.name,
+            reason,
+            ctr_pct: Number(ctrPct.toFixed(2)),
+            cpa_usd: cpaUsd !== null ? Number(cpaUsd.toFixed(2)) : null,
+          });
+          return {
+            ...variant,
+            status: "AUTO_PAUSED",
+            pause_reason: reason,
+            paused_at: now,
+          };
+        }
+
+        stillActive.push(variant.id);
+        return variant;
       });
-      return {
-        ...variant,
-        status: "AUTO_PAUSED",
-        pause_reason: reason,
-        paused_at: now,
-      };
-    }
 
-    stillActive.push(variant.id);
-    return variant;
-  });
-
-  const nextStatus: StagedAdCampaignRecord["status"] =
-    nextVariants.length > 0 && nextVariants.every((v) => v.status !== "ACTIVE") && autoPaused.length > 0
-      ? "AUTO_PAUSED"
-      : campaign.status;
-
+      const nextStatus: StagedAdCampaignStatus =
+        nextVariants.length > 0 &&
+        nextVariants.every((v) => !isEvaluableVariant(v.status)) &&
+        autoPaused.length > 0
+          ? "AUTO_PAUSED"
+          : campaign.status;
       const updatedCampaign: StagedAdCampaignRecord = {
         ...campaign,
         status: nextStatus,

@@ -393,7 +393,7 @@ describe("Task 7 — Full 11-Agent Lifecycle Eval Suite (idea_only -> building -
         approval: { id: string };
         staged_campaign: { id: string; status: string };
       };
-      expect(adApprData.staged_campaign.status).toBe("PAUSED");
+      expect(adApprData.staged_campaign.status).toBe("STAGED_DRAFT");
 
       const adResolved = await companyService.proxyBlackboardRequest(
         tempDir,

@@ -474,12 +474,25 @@ export default function DepartmentOpsPanels({
         </div>
         <div className="dept-campaign-list">
           {campaigns.map((camp) => {
-            const tone =
-              camp.status === 'ACTIVE'
-                ? 'success'
-                : camp.status === 'AUTO_PAUSED'
-                ? 'error'
-                : 'warning';
+            const isLive = camp.status === 'LIVE_ON_PLATFORM' || camp.status === 'ACTIVE';
+            const isExportReady = camp.status === 'APPROVED_READY_TO_EXPORT';
+            const isAutoPaused = camp.status === 'AUTO_PAUSED';
+            const tone = isLive
+              ? 'success'
+              : isAutoPaused
+              ? 'error'
+              : 'warning';
+            const badgeText = isAutoPaused
+              ? 'Auto-paused'
+              : isLive
+              ? 'Live on Platform'
+              : isExportReady
+              ? 'Approved · Ready to Export'
+              : 'Staged Draft';
+            const launchPackHref =
+              camp.launch_pack_path && projectName
+                ? `${API_BASE_URL}/api/projects/${encodeURIComponent(projectName)}/company/launch-pack?path=${encodeURIComponent(camp.launch_pack_path)}`
+                : null;
             return (
               <div key={camp.id} className="dept-campaign-row">
                 <div className="dept-campaign-row__main">
@@ -496,12 +509,27 @@ export default function DepartmentOpsPanels({
                       {camp.variants.length} variant{camp.variants.length > 1 ? 's' : ''}
                     </span>
                   )}
+                  {camp.external_url && (
+                    <a
+                      href={camp.external_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="dept-text-btn"
+                    >
+                      View live ↗
+                    </a>
+                  )}
+                  {!isLive && launchPackHref && (
+                    <a
+                      href={launchPackHref}
+                      download
+                      className="dept-text-btn"
+                    >
+                      Download Launch Pack
+                    </a>
+                  )}
                   <span className={`dept-badge dept-badge--${tone}`}>
-                    {camp.status === 'AUTO_PAUSED'
-                      ? 'Auto-paused'
-                      : camp.status === 'ACTIVE'
-                      ? 'Active'
-                      : 'Paused'}
+                    {badgeText}
                   </span>
                 </div>
               </div>

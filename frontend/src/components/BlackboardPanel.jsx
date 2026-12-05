@@ -546,13 +546,17 @@ export default function BlackboardPanel({
       if (res.ok) {
         const data = await res.json().catch(() => null);
         const cont = data?.continuation || data?.approval?.continuation;
-        if (cont) {
-          setContinuationByApprovalId((prev) => ({ ...prev, [approvalId]: cont }));
+        const receipt = data?.execution_receipt || data?.approval?.execution_receipt || null;
+        if (cont || receipt) {
+          if (cont) {
+            setContinuationByApprovalId((prev) => ({ ...prev, [approvalId]: cont }));
+          }
           setLastContinuation({
             approvalId,
             status: resolutionStatus,
             actionType: data?.approval?.action_type || 'action',
-            ...cont,
+            receipt,
+            ...(cont || {}),
           });
         }
         await fetchBlackboardData(true);
@@ -1087,68 +1091,103 @@ export default function BlackboardPanel({
         {/* TAB 2: FOUNDER APPROVALS */}
         {activeTab === 'approvals' && (
           <div className="ag-bb-stack">
-            {lastContinuation && (
-              <div
-                className="ag-bb-card"
-              >
-                <div className="ag-bb-card__header">
-                  <span className="ag-bb-card__title" style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                    <span
-                      className="ag-bb-status-dot"
-                      style={{
-                        background: lastContinuation.dispatched
-                          ? 'var(--ag-run-status-processing)'
-                          : 'var(--ag-run-status-error)',
-                      }}
-                    />
-                    <span>
-                      {lastContinuation.dispatched
-                        ? `${
-                            lastContinuation.agentInitials
-                              ? `${lastContinuation.agentInitials} · ${lastContinuation.agentName || 'Agent'}`
-                              : lastContinuation.agentName || 'Agent'
-                          } is now executing your ${
-                            lastContinuation.status === 'approved' ? 'approved' : 'rejected'
-                          } decision`
-                        : `Could not auto-wake ${lastContinuation.agentName || 'agent'}`}
+            {lastContinuation && (() => {
+              const rcpt = lastContinuation.receipt;
+              const isLiveExec = rcpt?.status === 'executed_live';
+              const isExportPack = rcpt?.status === 'approved_ready_to_export';
+              const isFailed = rcpt?.status === 'execution_failed' || (!lastContinuation.dispatched && !isLiveExec && !isExportPack);
+              const dotColor = isLiveExec
+                ? 'var(--ag-run-status-success, #22c55e)'
+                : isExportPack
+                ? 'var(--ag-run-status-warning, #f59e0b)'
+                : lastContinuation.dispatched
+                ? 'var(--ag-run-status-processing)'
+                : 'var(--ag-run-status-error)';
+              const launchPackHref =
+                rcpt?.launch_pack_path && projectName
+                  ? `${API_BASE_URL}/api/projects/${encodeURIComponent(projectName)}/company/launch-pack?path=${encodeURIComponent(rcpt.launch_pack_path)}`
+                  : null;
+
+              return (
+                <div className="ag-bb-card">
+                  <div className="ag-bb-card__header">
+                    <span className="ag-bb-card__title" style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                      <span className="ag-bb-status-dot" style={{ background: dotColor }} />
+                      <span>
+                        {isLiveExec
+                          ? `Executed live${rcpt?.integration ? ` on ${rcpt.integration}` : ''}`
+                          : isExportPack
+                          ? `Approved & exported Launch Pack${rcpt?.integration ? ` (${rcpt.integration} not connected)` : ''}`
+                          : lastContinuation.dispatched
+                          ? `${
+                              lastContinuation.agentInitials
+                                ? `${lastContinuation.agentInitials} · ${lastContinuation.agentName || 'Agent'}`
+                                : lastContinuation.agentName || 'Agent'
+                            } is now executing your ${
+                              lastContinuation.status === 'approved' ? 'approved' : 'rejected'
+                            } decision`
+                          : isFailed
+                          ? `Execution failed${rcpt?.integration ? ` on ${rcpt.integration}` : ''}`
+                          : 'Decision recorded'}
+                      </span>
                     </span>
-                  </span>
-                  {typeof onOpenSpecialistChat === 'function' && lastContinuation.workflowId && (
-                    <button
-                      type="button"
-                      className="ag-bb-btn ag-bb-btn--primary ag-bb-btn--xs"
-                      onClick={() =>
-                        onOpenSpecialistChat({
-                          id: lastContinuation.agentId,
-                          name: lastContinuation.agentName,
-                          initials: lastContinuation.agentInitials,
-                          workflowId: lastContinuation.workflowId,
-                          sessionId: lastContinuation.sessionId,
-                        })
-                      }
-                    >
-                      <span>Watch live session</span>
-                      <ArrowUpRightIcon size={11} />
-                    </button>
-                  )}
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      {rcpt?.external_url && (
+                        <a
+                          href={rcpt.external_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="ag-bb-btn ag-bb-btn--primary ag-bb-btn--xs"
+                        >
+                          <span>View live</span>
+                          <ArrowUpRightIcon size={11} />
+                        </a>
+                      )}
+                      {launchPackHref && (
+                        <a
+                          href={launchPackHref}
+                          download
+                          className="ag-bb-btn ag-bb-btn--outline ag-bb-btn--xs"
+                        >
+                          <span>Download Launch Pack</span>
+                        </a>
+                      )}
+                      {typeof onOpenSpecialistChat === 'function' && lastContinuation.workflowId && lastContinuation.dispatched && (
+                        <button
+                          type="button"
+                          className="ag-bb-btn ag-bb-btn--primary ag-bb-btn--xs"
+                          onClick={() =>
+                            onOpenSpecialistChat({
+                              id: lastContinuation.agentId,
+                              name: lastContinuation.agentName,
+                              initials: lastContinuation.agentInitials,
+                              workflowId: lastContinuation.workflowId,
+                              sessionId: lastContinuation.sessionId,
+                            })
+                          }
+                        >
+                          <span>Watch live session</span>
+                          <ArrowUpRightIcon size={11} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="ag-bb-card__desc">
+                    {rcpt?.summary ? (
+                      <>{rcpt.summary}</>
+                    ) : lastContinuation.dispatched ? (
+                      <>
+                        Sent <code>{lastContinuation.status.toUpperCase()}</code> continuation turn for{' '}
+                        <code>{lastContinuation.actionType}</code> into session{' '}
+                        <code>{String(lastContinuation.sessionId || '').slice(0, 8)}</code>.
+                      </>
+                    ) : (
+                      <>{lastContinuation.error || 'Agent invocation did not start.'}</>
+                    )}
+                  </div>
                 </div>
-                <div className="ag-bb-card__desc">
-                  {lastContinuation.dispatched ? (
-                    <>
-                      Sent <code>{lastContinuation.status.toUpperCase()}</code> continuation turn for{' '}
-                      <code>{lastContinuation.actionType}</code> into session{' '}
-                      <code>{String(lastContinuation.sessionId || '').slice(0, 8)}</code>. Click{' '}
-                      <strong>Watch live session</strong> to view the agent&apos;s execution in real time.
-                    </>
-                  ) : (
-                    <>
-                      {lastContinuation.error || 'Agent invocation did not start.'} Click{' '}
-                      <strong>Watch live session</strong> to open the agent directly.
-                    </>
-                  )}
-                </div>
-              </div>
-            )}
+              );
+            })()}
 
             {pendingApprovals.length === 0 ? (
               <div className="ag-bb-empty-box">
@@ -1343,8 +1382,29 @@ export default function BlackboardPanel({
                     {resolvedApprovals.map((item) => {
                       const summary = summarizeApprovalPayload(item);
                       const cont = continuationByApprovalId[item.id] || item.continuation;
+                      const rcpt = item.execution_receipt || null;
                       const sessId = cont?.sessionId || item.payload?.session_id;
                       const wfId = cont?.workflowId || item.agent_workflow_id;
+                      const launchPackHref =
+                        rcpt?.launch_pack_path && projectName
+                          ? `${API_BASE_URL}/api/projects/${encodeURIComponent(projectName)}/company/launch-pack?path=${encodeURIComponent(rcpt.launch_pack_path)}`
+                          : null;
+                      const badgeClass =
+                        item.status !== 'approved' || rcpt?.status === 'execution_failed'
+                          ? 'ag-bb-chip--error'
+                          : rcpt?.status === 'approved_ready_to_export'
+                          ? 'ag-bb-chip--warning'
+                          : 'ag-bb-chip--success';
+                      const badgeLabel =
+                        item.status !== 'approved'
+                          ? 'Rejected'
+                          : rcpt?.status === 'executed_live'
+                          ? 'Published Live'
+                          : rcpt?.status === 'approved_ready_to_export'
+                          ? 'Export Ready'
+                          : rcpt?.status === 'execution_failed'
+                          ? 'Delivery Failed'
+                          : 'Approved';
                       return (
                         <div key={item.id} className="ag-bb-card">
                           <div className="ag-bb-card__header">
@@ -1361,47 +1421,63 @@ export default function BlackboardPanel({
                                   {item.agent_initials}
                                 </span>
                               )}
-                              <span
-                                className={`ag-bb-chip ${
-                                  item.status === 'approved'
-                                    ? 'ag-bb-chip--success'
-                                    : 'ag-bb-chip--error'
-                                }`}
-                              >
-                                {item.status === 'approved' ? 'Approved' : 'Rejected'}
-                              </span>
+                              <span className={`ag-bb-chip ${badgeClass}`}>{badgeLabel}</span>
                             </div>
                           </div>
-                          {item.founder_notes && (
-                            <div className="ag-bb-card__desc">{item.founder_notes}</div>
-                          )}
-                          {typeof onOpenSpecialistChat === 'function' && wfId && (
-                            <div className="ag-bb-card__meta">
-                              <span className="ag-bb-card__meta-text">
-                                {item.agent_name || summary.actionLabel}
-                              </span>
-                              <button
-                                type="button"
-                                className="ag-bb-btn ag-bb-btn--outline ag-bb-btn--xs"
-                                onClick={() =>
-                                  onOpenSpecialistChat({
-                                    id: item.agent_role,
-                                    name: item.agent_name,
-                                    initials: item.agent_initials,
-                                    workflowId: wfId,
-                                    sessionId: sessId,
-                                  })
-                                }
-                              >
-                                <span>
-                                  {item.agent_initials
-                                    ? `Open in ${item.agent_initials}`
-                                    : 'View session'}
-                                </span>
-                                <ArrowUpRightIcon size={11} />
-                              </button>
+                          {(rcpt?.summary || item.founder_notes) && (
+                            <div className="ag-bb-card__desc">
+                              {rcpt?.summary || item.founder_notes}
                             </div>
                           )}
+                          <div className="ag-bb-card__meta">
+                            <span className="ag-bb-card__meta-text">
+                              {item.agent_name || summary.actionLabel}
+                            </span>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                              {rcpt?.external_url && (
+                                <a
+                                  href={rcpt.external_url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="ag-bb-btn ag-bb-btn--outline ag-bb-btn--xs"
+                                >
+                                  <span>View live</span>
+                                  <ArrowUpRightIcon size={11} />
+                                </a>
+                              )}
+                              {launchPackHref && (
+                                <a
+                                  href={launchPackHref}
+                                  download
+                                  className="ag-bb-btn ag-bb-btn--outline ag-bb-btn--xs"
+                                >
+                                  <span>Download Pack</span>
+                                </a>
+                              )}
+                              {typeof onOpenSpecialistChat === 'function' && wfId && (
+                                <button
+                                  type="button"
+                                  className="ag-bb-btn ag-bb-btn--outline ag-bb-btn--xs"
+                                  onClick={() =>
+                                    onOpenSpecialistChat({
+                                      id: item.agent_role,
+                                      name: item.agent_name,
+                                      initials: item.agent_initials,
+                                      workflowId: wfId,
+                                      sessionId: sessId,
+                                    })
+                                  }
+                                >
+                                  <span>
+                                    {item.agent_initials
+                                      ? `Open in ${item.agent_initials}`
+                                      : 'View session'}
+                                  </span>
+                                  <ArrowUpRightIcon size={11} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
                         </div>
                       );
                     })}

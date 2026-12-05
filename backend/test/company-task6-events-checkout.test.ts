@@ -195,7 +195,7 @@ describe("Task 6 — Event Bus Producer Coverage & Atomic Task Execution Checkou
               id: "appr-founder-1",
               action_type: "publish_post",
               status: "approved",
-              payload: { agent_role: "copywriter", body: "Approved post" },
+              payload: { agent_role: "copywriter", body: "Approved post", connected_integrations: ["twitter"] },
             },
           },
         };

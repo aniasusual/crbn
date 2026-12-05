@@ -455,9 +455,13 @@ describe("Agent 1 — changelog (Release Manager) Native-Git & Watermark Pipelin
       expect(resolveRes.status).toBe(200);
       expect(createdReleases.length).toBe(1);
       expect(createdReleases[0]?.tag_name).toBe("v0.2.0");
-      const resData = resolveRes.data as { continuation?: { agentId?: string }; published_release?: { html_url?: string } };
+      const resData = resolveRes.data as {
+        execution_receipt?: { status?: string; external_url?: string };
+        published_release?: { html_url?: string };
+      };
       expect(resData.published_release?.html_url).toBe("https://github.com/acme/chairpulse/releases/tag/v0.2.0");
-      expect(resData.continuation?.agentId).toBe("changelog");
+      expect(resData.execution_receipt?.status).toBe("executed_live");
+      expect(resData.execution_receipt?.external_url).toBe("https://github.com/acme/chairpulse/releases/tag/v0.2.0");
     } finally {
       agentaProvisioner.callBlackboardApi = origCallBb;
     }

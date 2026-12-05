@@ -280,6 +280,7 @@ describe("CompanyService & Template Scaffolding", () => {
               text: "Launching Super Analytics!",
               agent_role: "copywriter",
               session_id: "sess_cw_live_999",
+              connected_integrations: ["twitter"],
             },
           },
         },

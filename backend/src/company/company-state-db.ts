@@ -114,6 +114,22 @@ function initSchema(db: Database): void {
       dispatched_at INTEGER NOT NULL,
       PRIMARY KEY (project_id, task_id)
     );
+
+    CREATE TABLE IF NOT EXISTS execution_receipts (
+      approval_id TEXT PRIMARY KEY,
+      action_type TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      status TEXT NOT NULL,
+      provider TEXT,
+      integration TEXT,
+      external_id TEXT,
+      external_url TEXT,
+      launch_pack_path TEXT,
+      summary TEXT,
+      error TEXT,
+      executed_at TEXT NOT NULL,
+      record_json TEXT NOT NULL
+    );
   `);
 }
 
@@ -956,4 +972,100 @@ export function dbGetSuppressedKeyHashes(projectPath: string): Set<string> {
     .query<{ key_hash: string }, []>("SELECT key_hash FROM lead_suppressions")
     .all();
   return new Set(rows.map((r) => r.key_hash));
+}
+
+// ============================================================================
+// Deterministic Approval Execution Receipts (Step 3 / WS-6)
+// ============================================================================
+
+export interface ExecutionReceiptRecord {
+  approval_id: string;
+  action_type: string;
+  mode: "live" | "draft_only";
+  status: "executed_live" | "dispatched_connected" | "approved_ready_to_export" | "execution_failed";
+  provider?: string | null;
+  integration?: string | null;
+  external_id?: string | null;
+  external_url?: string | null;
+  launch_pack_path?: string | null;
+  summary: string;
+  error?: string | null;
+  executed_at: string;
+}
+
+export function dbUpsertExecutionReceipt(
+  projectPath: string,
+  receipt: ExecutionReceiptRecord
+): ExecutionReceiptRecord {
+  const db = getCompanyStateDb(projectPath);
+  db.prepare(`
+    INSERT INTO execution_receipts (
+      approval_id, action_type, mode, status, provider, integration,
+      external_id, external_url, launch_pack_path, summary, error, executed_at, record_json
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(approval_id) DO UPDATE SET
+      action_type = excluded.action_type,
+      mode = excluded.mode,
+      status = excluded.status,
+      provider = excluded.provider,
+      integration = excluded.integration,
+      external_id = excluded.external_id,
+      external_url = excluded.external_url,
+      launch_pack_path = excluded.launch_pack_path,
+      summary = excluded.summary,
+      error = excluded.error,
+      executed_at = excluded.executed_at,
+      record_json = excluded.record_json
+  `).run(
+    receipt.approval_id,
+    receipt.action_type,
+    receipt.mode,
+    receipt.status,
+    receipt.provider ?? null,
+    receipt.integration ?? null,
+    receipt.external_id ?? null,
+    receipt.external_url ?? null,
+    receipt.launch_pack_path ?? null,
+    receipt.summary,
+    receipt.error ?? null,
+    receipt.executed_at,
+    JSON.stringify(receipt)
+  );
+  return receipt;
+}
+
+export function dbGetExecutionReceipt(
+  projectPath: string,
+  approvalId: string
+): ExecutionReceiptRecord | null {
+  if (!approvalId) return null;
+  const db = getCompanyStateDb(projectPath);
+  const row = db
+    .query<{ record_json: string }, [string]>(
+      "SELECT record_json FROM execution_receipts WHERE approval_id = ?"
+    )
+    .get(approvalId);
+  if (!row) return null;
+  try {
+    return JSON.parse(row.record_json) as ExecutionReceiptRecord;
+  } catch {
+    return null;
+  }
+}
+
+export function dbListExecutionReceipts(projectPath: string): ExecutionReceiptRecord[] {
+  const db = getCompanyStateDb(projectPath);
+  const rows = db
+    .query<{ record_json: string }, []>(
+      "SELECT record_json FROM execution_receipts ORDER BY executed_at DESC, rowid DESC"
+    )
+    .all();
+  const out: ExecutionReceiptRecord[] = [];
+  for (const r of rows) {
+    try {
+      out.push(JSON.parse(r.record_json) as ExecutionReceiptRecord);
+    } catch {}
+  }
+  return out;
 }

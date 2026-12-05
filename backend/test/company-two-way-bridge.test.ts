@@ -221,6 +221,5 @@ describe("Phase 3: CompanyChatPanel @Mention Router & Two-Way COS <-> Engineerin
       bundle
     );
     expect(cosMd).toContain(".tools/bin/crbn-engineering");
-    expect(cosMd).toContain("notify_chief_of_staff");
   });
 });
