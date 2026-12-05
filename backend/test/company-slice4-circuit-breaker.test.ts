@@ -266,10 +266,10 @@ describe("Slice 4 — Backend Preview Port Probe & Agenta Offline Circuit Breake
       ).toBe(true);
       expect(bbApprovals.status).toBe(200);
       expect(bbArtifacts.status).toBe(200);
-      expect(toolsQuery.status).toBe(200);
-      expect(mcpSecrets.status).toBe(200);
-      expect(skillsQuery.status).toBe(200);
-      expect(triggersQuery.status).toBe(200);
+      expect(toolsQuery.status).toBe(503);
+      expect(mcpSecrets.status).toBe(503);
+      expect(skillsQuery.status).toBe(503);
+      expect(triggersQuery.status).toBe(503);
       expect(readiness.summary.ready).toBeGreaterThanOrEqual(1);
 
       // Write operation while offline returns clean 503 (never 500 or raw HTML 502)

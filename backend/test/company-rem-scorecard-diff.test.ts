@@ -132,6 +132,12 @@ describe("REM Phase 2.4 — 21-Channel Scorecard, Pixel Likely Fallback, Multi-R
   });
 
   test("enrichLead extracts GTM ad pixels, ABM visitor-ID tech stack, and JSON-LD founder details", async () => {
+    await fs.mkdir(path.join(tempDir, "company"), { recursive: true });
+    await fs.writeFile(
+      path.join(tempDir, "company", "PRODUCT_TRUTH.json"),
+      JSON.stringify({ target_buyer: "B2B pipeline SaaS teams" }),
+      "utf-8"
+    );
     const res = await enrichLead(tempDir, "acme-abm.io", {
       fetchImpl: (async (rawUrl: string | URL | Request) => {
         const u = new URL(typeof rawUrl === "string" ? rawUrl : rawUrl.toString());
