@@ -183,19 +183,36 @@ export const AGENTA_TOOLS_CATALOG = [
    Playground Build Kit (`BuildKitUiState` in `buildKitPolicy.ts` & `build_kit.py`)
    -------------------------------------------------------------------------- */
 
+export const UNSUPPORTED_SHARED_WORKSPACE_OPS = [
+  'create_app',
+  'list_starters',
+  'validate_template',
+];
+
 export const DEFAULT_BUILD_KIT_UI_STATE = {
-  enabled: true,
-  disabledOps: [],
+  enabled: false,
+  disabledOps: [...UNSUPPORTED_SHARED_WORKSPACE_OPS],
 };
 
 export function normalizeBuildKitState(entry) {
-  if (!isRecord(entry)) return { ...DEFAULT_BUILD_KIT_UI_STATE };
+  if (!isRecord(entry)) {
+    return {
+      enabled: DEFAULT_BUILD_KIT_UI_STATE.enabled,
+      disabledOps: [...DEFAULT_BUILD_KIT_UI_STATE.disabledOps],
+    };
+  }
   const { enabled, disabledOps, permissionDefault, permissionOverrides } = entry;
+  const normalizedDisabled = Array.isArray(disabledOps)
+    ? Array.from(
+        new Set([
+          ...disabledOps.filter((op) => typeof op === 'string'),
+          ...UNSUPPORTED_SHARED_WORKSPACE_OPS,
+        ])
+      )
+    : [...UNSUPPORTED_SHARED_WORKSPACE_OPS];
   return {
-    enabled: typeof enabled === 'boolean' ? enabled : true,
-    disabledOps: Array.isArray(disabledOps)
-      ? disabledOps.filter((op) => typeof op === 'string')
-      : [],
+    enabled: typeof enabled === 'boolean' ? enabled : DEFAULT_BUILD_KIT_UI_STATE.enabled,
+    disabledOps: normalizedDisabled,
     ...(permissionDefault === 'allow' ||
     permissionDefault === 'ask' ||
     permissionDefault === 'allow_reads'
@@ -858,6 +875,7 @@ export function AgentaAdvancedDrawer({
       newVaultSecret = {
         slug,
         name: newSecretName.trim(),
+        value: newSecretValue.trim(),
         defaultEnvVar: trimmedEnv,
         owner: newSecretOwner,
         createdAt: new Date().toISOString(),
@@ -1161,7 +1179,7 @@ export function AgentaAdvancedDrawer({
                     }
                     setDraftBuildKit({
                       enabled: true,
-                      disabledOps: [],
+                      disabledOps: [...UNSUPPORTED_SHARED_WORKSPACE_OPS],
                       permissionOverrides: {},
                       permissionDefault:
                         preset === 'always_ask'

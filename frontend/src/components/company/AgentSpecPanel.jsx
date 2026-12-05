@@ -3,6 +3,7 @@ import { API_BASE_URL } from '../../config';
 import './AgentSpecPanel.css';
 import { bareModelId } from './AgentaModelPicker';
 import ReasoningEffortSelector, { findModelInCatalog } from '../ReasoningEffortSelector';
+import ModelSelector from '../ModelSelector';
 import { InstructionsFileRow, InstructionsDrawer } from './AgentaInstructionsSection';
 import {
   ToolManagementList,
@@ -129,7 +130,7 @@ You are **${agent?.name || 'Agent'}** (${agent?.role || 'Autonomous Specialist'}
 ${agent?.description || agent?.role || 'Execute assigned domain tasks with high precision.'}
 
 ## Execution Rules
-- **Ground Truth First**: Inspect \`agent-files/COMPANY.md\`, \`agent-files/project/CODEBASE_MAP.md\`, and \`agent-files/project/GIT_HISTORY.md\` before drafting outputs.
+- **Ground Truth First**: Inspect \`company/PRODUCT_TRUTH.json\`, \`company/COMPANY.md\`, and live workspace files / read-only \`git log\` before drafting outputs.
 - **Concrete Deliverables**: Produce implementation-ready artifacts, code diffs, or playbooks directly in the workspace folder.
 - **Department Coordination**: Only invoke Subagents or external tools that are attached in your active configuration; otherwise coordinate via \`.tools/bin/blackboard\`.
 
@@ -148,9 +149,11 @@ export default function AgentSpecPanel({
   allAgents = [],
   inheritedModelId = '',
   reasoningEffort = null,
-  onSelectReasoningEffort = null,
+  onSelectReasoningEffort: _onSelectReasoningEffort = null,
   models = [],
-  onOpenModelSelector = null,
+  providers = [],
+  onRefreshModels = null,
+  onOpenModelSelector: _onOpenModelSelector = null,
   isDrawer = false,
   onCloseDrawer,
   onSelectAgent,
@@ -159,6 +162,8 @@ export default function AgentSpecPanel({
   refreshRevisionToken = 0,
   externalSpec = null,
   onSpecChange = null,
+  agentSpecSyncEvent = null,
+  onUserSpecMutated = null,
   focusRequest = null,
 }) {
   const agentId = agent?.id || 'ops';
@@ -172,8 +177,11 @@ export default function AgentSpecPanel({
   externalSpecRef.current = externalSpec;
   const onSpecChangeRef = useRef(onSpecChange);
   onSpecChangeRef.current = onSpecChange;
+  const onUserSpecMutatedRef = useRef(onUserSpecMutated);
+  onUserSpecMutatedRef.current = onUserSpecMutated;
   const saveSeqRef = useRef(0);
   const [saveStatus, setSaveStatus] = useState('idle');
+  const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
   const [specState, setSpecState] = useState(() =>
     externalSpec && externalSpec.agentId === agentId ? externalSpec : null
   );
@@ -235,7 +243,12 @@ export default function AgentSpecPanel({
           const next = {
             ...current,
             agentId: remote.agentId || agentId,
+            workflowVariantId: remote.workflowVariantId ?? current.workflowVariantId ?? null,
+            workflowRevisionId: remote.workflowRevisionId ?? current.workflowRevisionId ?? null,
             modelId: remote.modelId || current.modelId,
+            hasCustomModel: Boolean(remote.hasCustomModel),
+            defaultModelId: remote.defaultModelId ?? current.defaultModelId ?? null,
+            reasoningEffort: remote.reasoningEffort ?? current.reasoningEffort ?? null,
             provider: remote.provider ?? current.provider ?? null,
             mode: remote.mode || current.mode || 'agenta',
             slug: remote.slug ?? current.slug ?? null,
@@ -284,6 +297,23 @@ export default function AgentSpecPanel({
     }
   }, [specState]);
 
+  useEffect(() => {
+    if (
+      !agentSpecSyncEvent ||
+      agentSpecSyncEvent.source === 'panel' ||
+      !agentSpecSyncEvent.agentId ||
+      String(agentSpecSyncEvent.agentId).toLowerCase() !== String(agentId).toLowerCase() ||
+      !agentSpecSyncEvent.spec
+    ) {
+      return;
+    }
+    setSpecState((prev) => ({
+      ...(prev || {}),
+      ...agentSpecSyncEvent.spec,
+      agentId,
+    }));
+  }, [agentSpecSyncEvent, agentId]);
+
   const updateSpec = useCallback(
     (updater) => {
       const mySeq = ++saveSeqRef.current;
@@ -312,6 +342,9 @@ export default function AgentSpecPanel({
             Array.isArray(patched.tools) || Boolean(patched.hasConfiguredTools),
         };
         // Authoritative state lives on backend `/spec`; do not write shadow copies to localStorage
+        if (typeof onUserSpecMutatedRef.current === 'function') {
+          onUserSpecMutatedRef.current(next.agentId, next);
+        }
 
         if (projectName && agent?.id) {
           fetch(
@@ -329,6 +362,7 @@ export default function AgentSpecPanel({
                 namespace: next.namespace,
                 harness: next.harness,
                 llm: next.llm,
+                reasoningEffort: next.reasoningEffort,
                 agentsMd: next.agentsMd,
                 tools: next.tools,
                 integrations: next.integrations,
@@ -345,9 +379,23 @@ export default function AgentSpecPanel({
               }),
             }
           )
-            .then((res) => {
+            .then(async (res) => {
+              const payload = res.ok ? await res.json().catch(() => null) : null;
               if (saveSeqRef.current === mySeq) {
                 setSaveStatus(res.ok ? 'saved' : 'error');
+                if (payload?.spec) {
+                  setSpecState((cur) => ({
+                    ...(cur || {}),
+                    ...payload.spec,
+                    agentId: agent?.id || payload.spec.agentId || 'ops',
+                  }));
+                  if (typeof onUserSpecMutatedRef.current === 'function') {
+                    onUserSpecMutatedRef.current(
+                      agent?.id || payload.spec.agentId || 'ops',
+                      payload.spec
+                    );
+                  }
+                }
               }
             })
             .catch(() => {
@@ -689,9 +737,11 @@ export default function AgentSpecPanel({
 
       <div className="ag-spec-scroll">
         <div className="ag-spec-sections">
-          {/* 1. Model Section (Read-only — inherited from CRBN single model selection) */}
+          {/* 1. Model Section (Per-Agent Model Selection with Initial Workspace Default Inheritance) */}
           {(() => {
-            const effectiveId = String(inheritedModelId || currentSpec.modelId || '').trim();
+            const effectiveId = String(
+              currentSpec.modelId || currentSpec.defaultModelId || inheritedModelId || ''
+            ).trim();
             const matchedModel = findModelInCatalog(models, effectiveId);
             const displayLabel =
               matchedModel?.name ||
@@ -761,8 +811,12 @@ export default function AgentSpecPanel({
                           }}
                         >
                           {effectiveId
-                            ? `${providerLabel ? `${providerLabel} · ` : ''}Synced from CRBN`
-                            : 'Select once in CRBN Studio'}
+                            ? `${providerLabel ? `${providerLabel} · ` : ''}${
+                                currentSpec.hasCustomModel
+                                  ? `Custom for ${agent?.name || 'this agent'}`
+                                  : 'Default workspace model'
+                              }`
+                            : 'Select a model for this agent'}
                         </div>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
@@ -770,18 +824,30 @@ export default function AgentSpecPanel({
                           modelObj={matchedModel}
                           models={models}
                           selectedModel={effectiveId}
-                          selectedEffort={reasoningEffort || currentSpec.reasoningEffort}
-                          onSelectEffort={onSelectReasoningEffort}
+                          selectedEffort={currentSpec.reasoningEffort || reasoningEffort}
+                          onSelectEffort={(eff) => updateSpec({ reasoningEffort: eff || '' })}
                         />
-                        {typeof onOpenModelSelector === 'function' && (
-                          <button
-                            type="button"
-                            className="ag-dock-btn"
-                            onClick={onOpenModelSelector}
-                          >
-                            {effectiveId ? 'Change' : 'Select'}
-                          </button>
-                        )}
+                        {currentSpec.hasCustomModel &&
+                          currentSpec.defaultModelId &&
+                          currentSpec.modelId !== currentSpec.defaultModelId && (
+                            <button
+                              type="button"
+                              className="ag-dock-btn"
+                              onClick={() =>
+                                updateSpec({ modelId: '', hasCustomModel: false, llm: null })
+                              }
+                              title="Revert this agent to the default workspace model"
+                            >
+                              Default
+                            </button>
+                          )}
+                        <button
+                          type="button"
+                          className="ag-dock-btn"
+                          onClick={() => setIsModelPickerOpen(true)}
+                        >
+                          {effectiveId ? 'Change' : 'Select'}
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -1315,6 +1381,20 @@ export default function AgentSpecPanel({
         }}
       />
 
+      <ModelSelector
+        isOpen={isModelPickerOpen}
+        onClose={() => setIsModelPickerOpen(false)}
+        selectedModel={String(
+          currentSpec.modelId || currentSpec.defaultModelId || inheritedModelId || ''
+        ).trim()}
+        onSelectModel={(mId) => {
+          updateSpec({ modelId: mId, hasCustomModel: true, llm: null });
+          setIsModelPickerOpen(false);
+        }}
+        models={models}
+        providers={providers}
+        onRefreshModels={onRefreshModels}
+      />
     </div>
   );
 }

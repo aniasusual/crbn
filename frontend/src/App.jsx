@@ -12,6 +12,7 @@ import {
   onAuthUnauthorized,
   resolveAuthenticatedWsUrl,
   signOutSession,
+  startSessionKeepAlive,
 } from './lib/app-auth';
 import './index.css';
 import './theme-modes.css';
@@ -47,6 +48,7 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
   const [dashboardUpdateSignal, setDashboardUpdateSignal] = useState(null);
   const [runningCompanyDeptsByProject, setRunningCompanyDeptsByProject] = useState({});
   const [cosNotificationSignal, setCosNotificationSignal] = useState(null);
+  const [agentSpecUpdateSignal, setAgentSpecUpdateSignal] = useState(null);
   const [isTransitioning, setIsTransitioning] = useState(false);
   const [creationProgress, setCreationProgress] = useState(null);
   const [hardwareInfo, setHardwareInfo] = useState(null);
@@ -465,8 +467,18 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
             return;
           }
 
-          if (data.type === 'file_changed') {
-            updateTab(tabId, { lastChangeTimestamp: Date.now() });
+          if (data.type === 'file_changed' || data.type === 'workspace_files_changed') {
+            updateTab(tabId, (t) => {
+              if (data.project && t.projectName && data.project !== t.projectName) {
+                return {};
+              }
+              return { lastChangeTimestamp: Date.now() };
+            });
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent('crbn:workspace-files-changed', { detail: data })
+              );
+            }
             return;
           }
           if (data.type === 'company_dashboard_updated') {
@@ -475,6 +487,16 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
               department: data.department,
               dashboard: data.dashboard,
               timestamp: data.timestamp || Date.now(),
+            });
+            return;
+          }
+          if (data.type === 'company_agent_spec_updated') {
+            setAgentSpecUpdateSignal({
+              project: data.project,
+              agentId: data.agentId,
+              spec: data.spec,
+              seq: data.timestamp || Date.now(),
+              source: 'ws',
             });
             return;
           }
@@ -522,8 +544,13 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
           }
 
           if (data.type === 'checkpoint_timeline') {
-            updateTab(tabId, {
-              checkpointTimeline: Array.isArray(data.steps) ? data.steps : [],
+            updateTab(tabId, (t) => {
+              if (data.project && t.projectName && data.project !== t.projectName) {
+                return {};
+              }
+              return {
+                checkpointTimeline: Array.isArray(data.steps) ? data.steps : [],
+              };
             });
             return;
           }
@@ -1934,6 +1961,7 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
           onClearContext={handleClearContext}
           onUndoClear={handleUndoClear}
           previewData={activeTab.previewData}
+          lastChangeTimestamp={activeTab.lastChangeTimestamp}
           onStopPreview={handleStopPreview}
           onGoBack={() => setCurrentView('welcome')}
           projectName={activeTab.projectName}
@@ -1998,6 +2026,11 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
               ? cosNotificationSignal
               : null
           }
+          agentSpecUpdateSignal={
+            agentSpecUpdateSignal?.project === activeTab.projectName
+              ? agentSpecUpdateSignal
+              : null
+          }
           onOpenModelSelector={() => setIsGlobalModelSelectorOpen(true)}
           onSendTaskToEngineering={handleSendTaskToEngineering}
         />
@@ -2058,10 +2091,18 @@ export default function App() {
         oauthError: res.oauthError || null,
       });
     });
-    const unsub = onAuthUnauthorized(() => {
+    const unsub = onAuthUnauthorized((reason) => {
       setAuthState((prev) =>
         prev.authRequired
-          ? { ...prev, status: 'unauthenticated', user: null }
+          ? {
+              ...prev,
+              status: 'unauthenticated',
+              user: null,
+              oauthError:
+                typeof reason === 'string' && reason
+                  ? reason
+                  : 'Your session expired. Please sign in again.',
+            }
           : prev
       );
     });
@@ -2071,6 +2112,10 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (authState.status !== 'authenticated' || !authState.authRequired) return undefined;
+    return startSessionKeepAlive();
+  }, [authState.status, authState.authRequired]);
   const handleSignOut = useCallback(async () => {
     await signOutSession();
     setAuthState((prev) => ({

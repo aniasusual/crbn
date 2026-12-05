@@ -33,12 +33,13 @@ export const DEPARTMENT_DOCK_ITEMS = [
       color: '#2563EB',
     },
     specialists: [
-      { id: 'lead-product', name: 'Product Lead', initials: 'PLD', role: 'Product & Design' },
+      { id: 'product', name: 'Product Lead', initials: 'PRD', role: 'Product & PRDs', templateKey: '' },
       { id: 'engineering', name: 'Engineering', initials: 'ENG', role: 'App & Codebase', isEngineering: true },
-      { id: 'lead-growth', name: 'Growth Lead', initials: 'GRL', role: 'Launch & SEO' },
-      { id: 'lead-sales', name: 'Sales Lead', initials: 'SLD', role: 'Pipeline & Deals' },
-      { id: 'lead-customer', name: 'Customer Lead', initials: 'CLD', role: 'Support & Triage' },
-      { id: 'lead-finance-ops', name: 'Finance & Ops', initials: 'FNL', role: 'Spend & Legal' },
+      { id: 'growth', name: 'Growth Lead', initials: 'GM', role: 'SEO, Intel & Ads', templateKey: 'seo-content-agent' },
+      { id: 'sales', name: 'Sales Lead', initials: 'SO', role: 'Pipeline & Deals', templateKey: 'outbound-prospecting' },
+      { id: 'support', name: 'Support Lead', initials: 'CS', role: 'Support & Triage', templateKey: 'support-reply-drafter' },
+      { id: 'finance', name: 'Finance Lead', initials: 'FIN', role: 'Billing & Legal', templateKey: '' },
+      { id: 'qa', name: 'QA & Security', initials: 'QA', role: 'Diffs, E2E & Security', templateKey: 'pr-reviewer' },
     ],
   },
   {
@@ -60,8 +61,8 @@ export const DEPARTMENT_DOCK_ITEMS = [
       isEngineering: true,
     },
     specialists: [
-      { id: 'qa', name: 'Code Reviewer & QA', initials: 'QA', role: 'Diffs & Regressions' },
-      { id: 'changelog', name: 'Release Manager', initials: 'RM', role: 'Release Notes' },
+      { id: 'qa', name: 'QA & Security', initials: 'QA', role: 'Diffs, E2E & Security' },
+      { id: 'changelog', name: 'Release Manager', initials: 'RM', role: 'Release Notes & Docs' },
     ],
   },
   {
@@ -71,20 +72,16 @@ export const DEPARTMENT_DOCK_ITEMS = [
     leadName: 'Product Lead',
     leadRole: 'PRDs, Roadmap & UI/UX Specs',
     mentionHandle: '@Product',
-    candidateAgentIds: ['lead-product', 'prod-spec-writer', 'prod-ui-ux-designer', 'ops'],
+    candidateAgentIds: ['product', 'lead-product', 'ops'],
     defaultAgent: {
-      id: 'lead-product',
-      name: 'Product Lead',
-      role: 'Product Strategy, Specs & Design Lead',
+      id: 'product',
+      name: 'Product, Research & PRD Lead',
+      role: 'Product Strategy, Market Research & PRD Lead',
       category: 'Product',
-      initials: 'PLD',
+      initials: 'PRD',
       color: '#9333EA',
     },
-    specialists: [
-      { id: 'prod-spec-writer', name: 'Spec Writer', initials: 'PSW', role: 'PRDs & Criteria' },
-      { id: 'prod-ui-ux-designer', name: 'UI/UX Designer', initials: 'UUB', role: 'Design & Visual QA' },
-      { id: 'prod-market-researcher', name: 'Market Researcher', initials: 'MUR', role: 'Competitor Intel' },
-    ],
+    specialists: [],
   },
   {
     id: 'growth',
@@ -93,18 +90,19 @@ export const DEPARTMENT_DOCK_ITEMS = [
     leadName: 'Growth Lead',
     leadRole: 'Campaigns, SEO & Social Launch',
     mentionHandle: '@Growth',
-    candidateAgentIds: ['lead-growth', 'growth', 'copywriter', 'ops'],
+    candidateAgentIds: ['growth', 'lead-growth', 'copywriter', 'creative', 'ops'],
     defaultAgent: {
       id: 'growth',
-      name: 'Growth Lead',
-      role: 'Acquisition, Content & Launch Orchestrator',
+      name: 'Growth, SEO & Ads Lead',
+      role: 'Growth Strategy, SEO/GEO, Social Intel & Paid Ads Lead',
       category: 'Marketing',
-      initials: 'GRL',
+      initials: 'GM',
       color: '#059669',
     },
     specialists: [
-      { id: 'growth', name: 'SEO Strategist', initials: 'SEO', role: 'Search & Content' },
-      { id: 'copywriter', name: 'Social & Copy', initials: 'CW', role: 'Launch Posts & Email' },
+      { id: 'copywriter', name: 'Social & Copywriter', initials: 'CW', role: '8-Channel Posts & Email' },
+      { id: 'creative', name: 'Creative Producer', initials: 'CR', role: 'Demo Videos & Ad Visuals' },
+      { id: 'changelog', name: 'Release Manager', initials: 'RM', role: 'Release Notes & Docs' },
     ],
   },
   {
@@ -114,18 +112,16 @@ export const DEPARTMENT_DOCK_ITEMS = [
     leadName: 'Sales Lead',
     leadRole: 'Prospecting, Outbound & Proposals',
     mentionHandle: '@Sales',
-    candidateAgentIds: ['lead-sales', 'sales', 'ops'],
+    candidateAgentIds: ['sales', 'lead-sales', 'ops'],
     defaultAgent: {
       id: 'sales',
-      name: 'Sales Lead',
-      role: 'Pipeline, Outbound & Deal Desk Lead',
+      name: 'Sales, Prospecting & Proposals Lead',
+      role: 'ICP Prospecting, Signal Outreach & Deal Desk Lead',
       category: 'Sales',
-      initials: 'SLD',
+      initials: 'SO',
       color: '#EA580C',
     },
-    specialists: [
-      { id: 'sales', name: 'Outbound SDR', initials: 'SDR', role: 'Prospecting & Outreach' },
-    ],
+    specialists: [],
   },
   {
     id: 'support',
@@ -134,18 +130,16 @@ export const DEPARTMENT_DOCK_ITEMS = [
     leadName: 'Customer Lead',
     leadRole: 'Support Triage, Bug Packs & Retention',
     mentionHandle: '@Support',
-    candidateAgentIds: ['lead-customer', 'support', 'ops'],
+    candidateAgentIds: ['support', 'lead-customer', 'ops'],
     defaultAgent: {
       id: 'support',
-      name: 'Customer Lead',
-      role: 'Support Triage, CSAT & Retention Lead',
+      name: 'Support & Bug Triage Lead',
+      role: 'Technical Support & Deterministic Bug Triage Lead',
       category: 'Support',
-      initials: 'CLD',
+      initials: 'CS',
       color: '#4F46E5',
     },
-    specialists: [
-      { id: 'support', name: 'Support Responder', initials: 'CS', role: 'Tickets & FAQ' },
-    ],
+    specialists: [],
   },
   {
     id: 'finance',
@@ -154,18 +148,16 @@ export const DEPARTMENT_DOCK_ITEMS = [
     leadName: 'Finance & Ops Lead',
     leadRole: 'Unit Economics, Spend & Compliance',
     mentionHandle: '@Finance',
-    candidateAgentIds: ['lead-finance-ops', 'finance', 'ops'],
+    candidateAgentIds: ['finance', 'lead-finance-ops', 'ops'],
     defaultAgent: {
-      id: 'lead-finance-ops',
-      name: 'Finance & Ops Lead',
-      role: 'Net Burn, RevOps & Compliance Lead',
-      category: 'Operations',
-      initials: 'FNL',
+      id: 'finance',
+      name: 'Finance, Billing & Legal Ops Lead',
+      role: 'Revenue Operations, Unit Economics & Legal Compliance Lead',
+      category: 'Finance',
+      initials: 'FIN',
       color: '#475569',
     },
-    specialists: [
-      { id: 'ops', name: 'Operations Controller', initials: 'OPS', role: 'Spend & Compliance' },
-    ],
+    specialists: [],
   },
 ];
 
@@ -315,7 +307,11 @@ function DepartmentDockButton({
       className={`dept-dock-item ${isActive ? 'dept-dock-item--active' : ''}`}
       aria-label={item.label}
       aria-current={isActive ? 'page' : undefined}
-      onClick={() => onSelect(item.id)}
+      onClick={() => {
+        setFocused(false);
+        setHovered(false);
+        onSelect(item.id);
+      }}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onFocus={(e) => {

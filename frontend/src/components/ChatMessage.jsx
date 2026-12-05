@@ -522,6 +522,8 @@ export default function ChatMessage({
   _onToolResponse,
   onRewindToStep,
   onBranchFromStep,
+  onOpenFile = null,
+  onOpenSubagent = null,
 }) {
   const [isDebugOpen, setIsDebugOpen] = useState(false);
   const [isExpanded, setIsExpanded] = useState(!message.collapsed);
@@ -766,7 +768,18 @@ export default function ChatMessage({
                     {fileList.length > 0 && (
                       <div className="chat-msg__file-badges">
                         {fileList.map((fp, i) => (
-                          <span key={i} className="chat-msg__file-badge">
+                          <span
+                            key={i}
+                            className="chat-msg__file-badge"
+                            onClick={(e) => {
+                              if (typeof onOpenFile === 'function') {
+                                e.stopPropagation();
+                                onOpenFile(fp);
+                              }
+                            }}
+                            style={typeof onOpenFile === 'function' ? { cursor: 'pointer' } : undefined}
+                            title={typeof onOpenFile === 'function' ? `Open ${fp}` : undefined}
+                          >
                             <FileIcon /> {fp}
                           </span>
                         ))}
@@ -1005,7 +1018,18 @@ export default function ChatMessage({
                     {extractTargetFiles(message, resultStr).length > 0 && (
                       <div className="chat-msg__file-badges">
                         {extractTargetFiles(message, resultStr).map((fp, i) => (
-                          <span key={i} className="chat-msg__file-badge">
+                          <span
+                            key={i}
+                            className="chat-msg__file-badge"
+                            onClick={(e) => {
+                              if (typeof onOpenFile === 'function') {
+                                e.stopPropagation();
+                                onOpenFile(fp);
+                              }
+                            }}
+                            style={typeof onOpenFile === 'function' ? { cursor: 'pointer' } : undefined}
+                            title={typeof onOpenFile === 'function' ? `Open ${fp}` : undefined}
+                          >
                             <FileIcon /> {fp}
                           </span>
                         ))}
@@ -1082,7 +1106,7 @@ export default function ChatMessage({
               <AgentIcon />
             </div>
             <div className="chat-msg__content">
-              <MarkdownRenderer content={message.content} />
+              <MarkdownRenderer content={message.content} onOpenFile={onOpenFile} />
             </div>
           </div>
           <MessageFooter

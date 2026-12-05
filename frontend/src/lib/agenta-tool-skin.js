@@ -2,6 +2,8 @@
  * Agenta Tool Display, Verb Conjugation, Reference Skin & Approval Describer Engine.
  */
 
+import { normalizeChatFilePath } from './agenta-chat-links';
+
 const SANDBOX_ROOT_RE =
   /(?:\/var\/lib|\/home\/sandbox|\/tmp)\/agenta[\w-]*\/(?:mounts\/)?(?:(?=[\w-]*\d)[\w-]{8,}\/)*/g;
 const LEADING_CD_RE = /^cd\s+\S+\s*&&\s*/;
@@ -23,6 +25,12 @@ const BUILTIN_DISPLAY = {
     done: (target) => (target ? `Read ${target}` : 'Read file'),
     extractFile: true,
   },
+  read_file: {
+    icon: 'file',
+    active: (target) => (target ? `Reading ${target}` : 'Reading file'),
+    done: (target) => (target ? `Read ${target}` : 'Read file'),
+    extractFile: true,
+  },
   write: {
     icon: 'file',
     active: (target) => (target ? `Writing ${target}` : 'Writing file'),
@@ -30,7 +38,84 @@ const BUILTIN_DISPLAY = {
     extractFile: true,
     writesFile: true,
   },
+  write_file: {
+    icon: 'file',
+    active: (target) => (target ? `Writing ${target}` : 'Writing file'),
+    done: (target) => (target ? `Wrote ${target}` : 'Wrote file'),
+    extractFile: true,
+    writesFile: true,
+  },
+  create_file: {
+    icon: 'file',
+    active: (target) => (target ? `Creating ${target}` : 'Creating file'),
+    done: (target) => (target ? `Created ${target}` : 'Created file'),
+    extractFile: true,
+    writesFile: true,
+  },
+  save_file: {
+    icon: 'file',
+    active: (target) => (target ? `Saving ${target}` : 'Saving file'),
+    done: (target) => (target ? `Saved ${target}` : 'Saved file'),
+    extractFile: true,
+    writesFile: true,
+  },
+  put_file: {
+    icon: 'file',
+    active: (target) => (target ? `Writing ${target}` : 'Writing file'),
+    done: (target) => (target ? `Wrote ${target}` : 'Wrote file'),
+    extractFile: true,
+    writesFile: true,
+  },
   edit: {
+    icon: 'file',
+    active: (target) => (target ? `Editing ${target}` : 'Editing file'),
+    done: (target) => (target ? `Edited ${target}` : 'Edited file'),
+    extractFile: true,
+    writesFile: true,
+  },
+  edit_file: {
+    icon: 'file',
+    active: (target) => (target ? `Editing ${target}` : 'Editing file'),
+    done: (target) => (target ? `Edited ${target}` : 'Edited file'),
+    extractFile: true,
+    writesFile: true,
+  },
+  multiedit: {
+    icon: 'file',
+    active: (target) => (target ? `Editing ${target}` : 'Editing file'),
+    done: (target) => (target ? `Edited ${target}` : 'Edited file'),
+    extractFile: true,
+    writesFile: true,
+  },
+  multi_edit: {
+    icon: 'file',
+    active: (target) => (target ? `Editing ${target}` : 'Editing file'),
+    done: (target) => (target ? `Edited ${target}` : 'Edited file'),
+    extractFile: true,
+    writesFile: true,
+  },
+  str_replace: {
+    icon: 'file',
+    active: (target) => (target ? `Editing ${target}` : 'Editing file'),
+    done: (target) => (target ? `Edited ${target}` : 'Edited file'),
+    extractFile: true,
+    writesFile: true,
+  },
+  str_replace_editor: {
+    icon: 'file',
+    active: (target) => (target ? `Editing ${target}` : 'Editing file'),
+    done: (target) => (target ? `Edited ${target}` : 'Edited file'),
+    extractFile: true,
+    writesFile: true,
+  },
+  apply_patch: {
+    icon: 'file',
+    active: (target) => (target ? `Patching ${target}` : 'Patching file'),
+    done: (target) => (target ? `Patched ${target}` : 'Patched file'),
+    extractFile: true,
+    writesFile: true,
+  },
+  search_replace: {
     icon: 'file',
     active: (target) => (target ? `Editing ${target}` : 'Editing file'),
     done: (target) => (target ? `Edited ${target}` : 'Edited file'),
@@ -237,15 +322,20 @@ export function extractFilePathFromInput(input) {
     input.path ||
     input.file_path ||
     input.filePath ||
+    input.notebook_path ||
     input.filename ||
     input.target_file;
   if (typeof candidate === 'string' && candidate.trim()) {
     const first = candidate.split(';')[0].split(':')[0].trim();
-    return first || null;
+    if (!first) return null;
+    return normalizeChatFilePath(first) || first;
   }
   if (typeof input.input === 'string' && input.input.includes('[')) {
     const match = input.input.match(/\[([^#\]\r\n]+)(?:#[0-9a-fA-F]+)?\]/);
-    if (match?.[1]) return match[1].trim();
+    if (match?.[1]) {
+      const raw = match[1].trim();
+      return normalizeChatFilePath(raw) || raw;
+    }
   }
   return null;
 }
@@ -268,9 +358,14 @@ function shortShellCommand(rawCommand) {
   if (bbMatch) {
     return `blackboard ${bbMatch[1]}`;
   }
-  const cpMatch = unwrapped.match(/\.tools\/bin\/crbn-project\s+([a-z-]+)(?:\s+(.*))?/i);
-  if (cpMatch) {
-    return `crbn-project ${cpMatch[1]}`;
+  const relMatch = unwrapped.match(/\.tools\/bin\/crbn-release(?:\s+([a-z-]+))?/i);
+  if (relMatch) {
+    return `crbn-release ${relMatch[1] || 'context'}`;
+  }
+  const gitMatch = unwrapped.match(/^git(?:\s+--no-pager)?\s+([a-z-]+)(?:\s+(.*))?/i);
+  if (gitMatch) {
+    const arg = (gitMatch[2] || '').trim().split(/\s+/)[0] || '';
+    return clampText(`git ${gitMatch[1]}${arg ? ` ${arg}` : ''}`, 42);
   }
 
   return clampText(unwrapped, 48);

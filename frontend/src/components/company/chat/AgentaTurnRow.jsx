@@ -1,6 +1,20 @@
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import MarkdownRenderer from '../../MarkdownRenderer';
 import AgentaActivityTimeline from './AgentaActivityTimeline';
+import { openExternalUrl } from '../../../lib/agenta-chat-links';
+import { downloadAuthenticatedUrl } from '../../../lib/app-auth';
+const CopyIcon = () => (
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+  </svg>
+);
+
+const CheckIcon = () => (
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+    <polyline points="20 6 9 17 4 12"></polyline>
+  </svg>
+);
 
 const ClipIcon = () => (
   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -24,9 +38,12 @@ const FileCodeIcon = ({ created = false }) => (
 );
 
 function formatTimestamp(iso) {
-  if (!iso) return '';
+  const parsed = iso ? new Date(iso) : new Date();
+  const timeValue = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
   try {
-    return new Date(iso).toLocaleTimeString([], {
+    return timeValue.toLocaleString([], {
+      month: 'short',
+      day: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
     });
@@ -53,7 +70,7 @@ function formatCost(usage) {
 
 export default function AgentaTurnRow({
   turn,
-  agent,
+  agent: _agent,
   waitingOnUser = false,
   onRewind = null,
   onOpenFile = null,
@@ -63,14 +80,32 @@ export default function AgentaTurnRow({
   const [copied, setCopied] = useState(false);
   const [userExpanded, setUserExpanded] = useState(false);
 
+  const knownFiles = useMemo(
+    () =>
+      Array.isArray(turn?.writtenFiles)
+        ? turn.writtenFiles.map((f) => f.path).filter(Boolean)
+        : [],
+    [turn?.writtenFiles]
+  );
+
   if (turn.hidden) return null;
 
-  const handleCopy = () => {
-    const text = turn.copyText || '';
-    if (!text) return;
-    navigator.clipboard?.writeText(text).catch(() => {});
+  const timeString = formatTimestamp(turn.createdAt);
+  const copyableText =
+    turn.copyText ||
+    turn.text ||
+    (Array.isArray(turn.answerTexts)
+      ? turn.answerTexts.map((a) => a.text).join('\n\n').trim()
+      : '') ||
+    turn.runError?.message ||
+    '';
+
+  const handleCopy = (e) => {
+    e?.stopPropagation?.();
+    if (!copyableText) return;
+    navigator.clipboard?.writeText(copyableText).catch(() => {});
     setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+    setTimeout(() => setCopied(false), 2000);
   };
 
   if (turn.isUser) {
@@ -79,78 +114,81 @@ export default function AgentaTurnRow({
       isLongText && !userExpanded ? `${turn.text.slice(0, 520)}…` : turn.text;
 
     return (
-      <article className="ln-turn ln-turn--user">
-        <div className="ln-turn__header">
-          <div className="ln-turn__identity">
-            <span className="ln-turn__user-avatar">FD</span>
-            <span className="ln-turn__author">You</span>
-          </div>
-          {turn.createdAt && (
-            <span className="ln-turn__time">{formatTimestamp(turn.createdAt)}</span>
-          )}
-        </div>
+      <article className="chat-msg chat-msg--user">
+        <div className="chat-msg__user-row">
+          <div className="chat-msg__box chat-msg__box--user">
+            {turn.files?.length > 0 && (
+              <div className="ag-turn-attachments">
+                {turn.files.map((file, idx) => {
+                  const isImage = String(file.mediaType || '').startsWith('image/');
+                  return (
+                    <a
+                      key={idx}
+                      href={file.url || '#'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="ag-turn-attachment-card"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (file.url) {
+                          if (String(file.url).includes('/api/')) {
+                            downloadAuthenticatedUrl(file.url, file.name || 'attachment').catch(() => {});
+                          } else {
+                            openExternalUrl(file.url);
+                          }
+                        } else if (typeof onOpenFile === 'function' && file.name) {
+                          onOpenFile(file.path || file.name);
+                        }
+                      }}
+                    >
+                      {isImage && file.url ? (
+                        <img
+                          src={file.url}
+                          alt={file.name}
+                          className="ag-turn-attachment-card__thumb"
+                        />
+                      ) : (
+                        <ClipIcon />
+                      )}
+                      <span>{file.name}</span>
+                    </a>
+                  );
+                })}
+              </div>
+            )}
 
-        {turn.files?.length > 0 && (
-          <div className="ag-turn-attachments">
-            {turn.files.map((file, idx) => {
-              const isImage = String(file.mediaType || '').startsWith('image/');
-              return (
-                <a
-                  key={idx}
-                  href={file.url || '#'}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="ag-turn-attachment-card"
-                >
-                  {isImage && file.url ? (
-                    <img
-                      src={file.url}
-                      alt={file.name}
-                      className="ag-turn-attachment-card__thumb"
-                    />
-                  ) : (
-                    <ClipIcon />
-                  )}
-                  <span>{file.name}</span>
-                </a>
-              );
-            })}
-          </div>
-        )}
-
-        {shownText && (
-          <div className="ln-turn__body">
-            <MarkdownRenderer content={shownText} />
-            {isLongText && (
-              <button
-                type="button"
-                className="ag-dock-card__details-toggle"
-                onClick={() => setUserExpanded((v) => !v)}
-              >
-                {userExpanded ? 'Show less' : 'Show more'}
-              </button>
+            {shownText && (
+              <div className="chat-msg__content ln-turn__body">
+                <MarkdownRenderer
+                  content={shownText}
+                  onOpenFile={onOpenFile}
+                  knownFiles={knownFiles}
+                />
+                {isLongText && (
+                  <button
+                    type="button"
+                    className="ag-dock-card__details-toggle"
+                    onClick={() => setUserExpanded((v) => !v)}
+                  >
+                    {userExpanded ? 'Show less' : 'Show more'}
+                  </button>
+                )}
+              </div>
             )}
           </div>
-        )}
-
-        <div className="ag-turn-footer">
-          {turn.copyText && (
+        </div>
+        <div className="chat-msg__footer ag-turn-footer ag-turn-footer--user">
+          <span className="chat-msg__time">{timeString}</span>
+          {copyableText && (
             <button
               type="button"
-              className="ag-turn-footer__btn"
+              className="chat-msg__copy"
               onClick={handleCopy}
+              title="Copy text"
+              aria-label={copied ? 'Copied' : 'Copy text'}
             >
-              {copied ? 'Copied' : 'Copy'}
-            </button>
-          )}
-          {typeof onRewind === 'function' && (
-            <button
-              type="button"
-              className="ag-turn-footer__btn"
-              onClick={() => onRewind(turn)}
-              title="Edit and re-run from this message"
-            >
-              Rewind here
+              {copied ? <CheckIcon /> : <CopyIcon />}
             </button>
           )}
         </div>
@@ -162,27 +200,8 @@ export default function AgentaTurnRow({
   const tokenLabel = formatTokens(turn.usage);
   const costLabel = formatCost(turn.usage);
   const hasAnswer = turn.answerTexts.length > 0;
-
   return (
-    <article className="ln-turn ln-turn--assistant">
-      <div className="ln-turn__header">
-        <div className="ln-turn__identity">
-          <span
-            className="ln-agent-chip"
-            style={{ '--agent-color': agent?.color || '#5e6ad2' }}
-          >
-            {agent?.initials || 'AG'}
-          </span>
-          <span className="ln-turn__author">{agent?.name || 'Agent'}</span>
-          {agent?.category && (
-            <span className="ln-turn__role">{agent.category}</span>
-          )}
-        </div>
-        {turn.createdAt && (
-          <span className="ln-turn__time">{formatTimestamp(turn.createdAt)}</span>
-        )}
-      </div>
-
+    <article className="chat-msg chat-msg--assistant ln-turn ln-turn--assistant">
       <AgentaActivityTimeline
         steps={turn.steps}
         streaming={turn.isStreamingTurn}
@@ -196,11 +215,15 @@ export default function AgentaTurnRow({
       {hasAnswer && (
         <div className="ln-turn__body">
           {turn.answerTexts.map((ans) => (
-            <MarkdownRenderer key={ans.key} content={ans.text} />
+            <MarkdownRenderer
+              key={ans.key}
+              content={ans.text}
+              onOpenFile={onOpenFile}
+              knownFiles={knownFiles}
+            />
           ))}
         </div>
       )}
-
       {turn.mcpNotices?.map((notice, idx) => (
         <div key={idx} className="ag-mcp-notice">
           <div>
@@ -276,20 +299,23 @@ export default function AgentaTurnRow({
       )}
 
       {!turn.isStreamingTurn && !(turn.isLast && waitingOnUser) && (
-        <div className="ag-turn-footer">
+        <div className="chat-msg__footer ag-turn-footer">
+          <span className="chat-msg__time">{timeString}</span>
           {(tokenLabel || costLabel) && (
             <span className="ag-turn-footer__metrics">
               {tokenLabel && <span>{tokenLabel}</span>}
-              {costLabel && <span>· {costLabel}</span>}
+              {costLabel && <span>{tokenLabel ? `· ${costLabel}` : costLabel}</span>}
             </span>
           )}
-          {turn.copyText && (
+          {copyableText && (
             <button
               type="button"
-              className="ag-turn-footer__btn"
+              className="chat-msg__copy"
               onClick={handleCopy}
+              title="Copy text"
+              aria-label={copied ? 'Copied' : 'Copy text'}
             >
-              {copied ? 'Copied' : 'Copy'}
+              {copied ? <CheckIcon /> : <CopyIcon />}
             </button>
           )}
           {typeof onRewind === 'function' && (

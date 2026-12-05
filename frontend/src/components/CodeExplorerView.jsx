@@ -70,6 +70,20 @@ const FileTypeIcon = ({ path = '' }) => {
       </span>
     );
   }
+  if (['mp4', 'webm', 'mov'].includes(ext)) {
+    return (
+      <span style={{ fontSize: '9px', fontWeight: 700, color: '#ec4899', lineHeight: 1 }}>
+        VID
+      </span>
+    );
+  }
+  if (ext === 'pdf') {
+    return (
+      <span style={{ fontSize: '9px', fontWeight: 700, color: '#ef4444', lineHeight: 1 }}>
+        PDF
+      </span>
+    );
+  }
   if (['png', 'jpg', 'jpeg', 'webp', 'svg', 'gif', 'ico'].includes(ext)) {
     return (
       <svg viewBox="0 0 24 24" width="13" height="13" stroke="#ec4899" strokeWidth="2" fill="none">
@@ -177,12 +191,15 @@ function getGrammarForPath(filePath = '') {
   }
 }
 
-export default function CodeExplorerView({ projectName, lastChangeTimestamp }) {
+export default function CodeExplorerView({ projectName, lastChangeTimestamp, requestedFile = null }) {
   const [tree, setTree] = useState([]);
   const [openTabs, setOpenTabs] = useState([]);
   const [activeFilePath, setActiveFilePath] = useState(null);
   const [fileContents, setFileContents] = useState({});
-  const [expandedDirs, setExpandedDirs] = useState(new Set(['src', 'components', 'server']));
+  const [expandedDirs, setExpandedDirs] = useState(
+    new Set(['src', 'components', 'server', 'company', 'company/artifacts', 'company/artifacts/growth'])
+  );
+  const [binaryObjectUrl, setBinaryObjectUrl] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [wordWrap, setWordWrap] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -263,6 +280,31 @@ export default function CodeExplorerView({ projectName, lastChangeTimestamp }) {
     }
   }, [projectName]);
 
+  // Open requested file when clicked in chat
+  useEffect(() => {
+    const rawTarget = requestedFile?.path;
+    if (!rawTarget || typeof rawTarget !== 'string' || !projectName) return;
+    const cleaned = rawTarget
+      .trim()
+      .replace(/^\/+/, '')
+      .replace(/^\.\//, '')
+      .replace(/^agent-files\/project\//, '')
+      .replace(/^agent-files\//, '');
+    if (!cleaned) return;
+    const segments = cleaned.split('/');
+    if (segments.length > 1) {
+      setExpandedDirs((prev) => {
+        const next = new Set(prev);
+        let acc = '';
+        for (let i = 0; i < segments.length - 1; i++) {
+          acc = acc ? `${acc}/${segments[i]}` : segments[i];
+          next.add(acc);
+        }
+        return next;
+      });
+    }
+    openFile(cleaned);
+  }, [requestedFile?.path, requestedFile?.timestamp, projectName, openFile]);
   // Auto-reload active file if modified by agent in background (when pristine)
   useEffect(() => {
     if (!lastChangeTimestamp || !activeFilePath || !projectName) return;
@@ -521,6 +563,34 @@ export default function CodeExplorerView({ projectName, lastChangeTimestamp }) {
   };
 
   // Line count for gutter
+  useEffect(() => {
+    if (!activeData?.isBinary || !activeData?.content) {
+      setBinaryObjectUrl('');
+      return;
+    }
+    let url = '';
+    try {
+      const binStr = atob(activeData.content);
+      const bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i++) {
+        bytes[i] = binStr.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], {
+        type: activeData.mimeType || 'application/octet-stream',
+      });
+      url = URL.createObjectURL(blob);
+      setBinaryObjectUrl(url);
+    } catch {
+      setBinaryObjectUrl('');
+    }
+    return () => {
+      if (url) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {}
+      }
+    };
+  }, [activeData?.isBinary, activeData?.content, activeData?.mimeType]);
   const lineCount = useMemo(() => {
     if (!activeData || activeData.isBinary || typeof activeData.content !== 'string') return 0;
     return activeData.content.split('\n').length;
@@ -540,7 +610,10 @@ export default function CodeExplorerView({ projectName, lastChangeTimestamp }) {
     try {
       return Prism.highlight(activeData.content, grammar, activeFilePath);
     } catch {
-      return activeData.content;
+      return activeData.content
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
     }
   }, [activeData, activeFilePath]);
 
@@ -794,17 +867,53 @@ export default function CodeExplorerView({ projectName, lastChangeTimestamp }) {
               <div className="code-ide__empty-hint">Use the explorer on the left or filter files</div>
             </div>
           ) : activeData?.isBinary ? (
-            /* Image / Binary Preview */
+            /* Media / Binary Preview (Image, Video, PDF, Audio) */
             <div className="code-ide__binary-preview">
               <div className="code-ide__image-checkerboard">
-                <img
-                  className="code-ide__image-preview"
-                  src={`data:${activeData.mimeType};base64,${activeData.content}`}
-                  alt={activeFilePath}
-                />
+                {String(activeData.mimeType || '').startsWith('video/') && binaryObjectUrl ? (
+                  <video
+                    key={binaryObjectUrl}
+                    src={binaryObjectUrl}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    style={{ maxWidth: '100%', maxHeight: '68vh', borderRadius: 8, background: '#000' }}
+                  />
+                ) : activeData.mimeType === 'application/pdf' && binaryObjectUrl ? (
+                  <iframe
+                    key={binaryObjectUrl}
+                    src={binaryObjectUrl}
+                    title={activeFilePath}
+                    style={{ width: '100%', height: '68vh', border: 'none', borderRadius: 8, background: '#fff' }}
+                  />
+                ) : String(activeData.mimeType || '').startsWith('audio/') && binaryObjectUrl ? (
+                  <audio key={binaryObjectUrl} src={binaryObjectUrl} controls />
+                ) : binaryObjectUrl ? (
+                  <img
+                    className="code-ide__image-preview"
+                    src={binaryObjectUrl}
+                    alt={activeFilePath}
+                  />
+                ) : (
+                  <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)' }}>
+                    Binary file ({activeData.mimeType || 'application/octet-stream'})
+                  </span>
+                )}
               </div>
-              <div className="code-ide__binary-meta">
-                {activeFilePath.split('/').pop()} &bull; {(activeData.size / 1024).toFixed(1)} KB &bull; {activeData.mimeType}
+              <div className="code-ide__binary-meta" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span>
+                  {activeFilePath.split('/').pop()} &bull; {(activeData.size / 1024).toFixed(1)} KB &bull;{' '}
+                  {activeData.mimeType}
+                </span>
+                {binaryObjectUrl && (
+                  <a
+                    href={binaryObjectUrl}
+                    download={activeFilePath.split('/').pop() || 'download'}
+                    style={{ color: '#60a5fa', textDecoration: 'none', fontWeight: 600 }}
+                  >
+                    Download
+                  </a>
+                )}
               </div>
             </div>
           ) : (

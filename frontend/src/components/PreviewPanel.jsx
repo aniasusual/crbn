@@ -47,13 +47,21 @@ export default function PreviewPanel({
   runningDepartments = {},
   activeDepartment: controlledDepartment,
   onSelectDepartment: onSelectControlledDepartment,
+  selectedAgentId = null,
+  onSelectAgentId = null,
+  onNavigateToAgent = null,
   dashboardUpdateSignal = null,
   selectedModel = null,
   reasoningEffort = null,
   onSelectReasoningEffort = null,
   models = [],
+  providers = [],
+  onRefreshModels = null,
   onOpenModelSelector = null,
   onSendTaskToEngineering = null,
+  agentSpecSyncEvent = null,
+  onAgentSpecSynced = null,
+  openFileRequest = null,
 }) {
   const isMobileApp = template === 'mobile_expo' || template?.includes('mobile');
   const [frameKey, setFrameKey] = useState(0);
@@ -247,6 +255,14 @@ export default function PreviewPanel({
     } catch {}
   }, []);
 
+  // When a file link is clicked in Engineering chat, switch to Code Inspector view
+  useEffect(() => {
+    if (!openFileRequest?.path) return;
+    if (activeDepartment === 'engineering' && viewMode !== 'code') {
+      handleSelectMode('code');
+    }
+  }, [openFileRequest, activeDepartment, viewMode, handleSelectMode]);
+
   // Single button toggles between Preview and Code Inspector
   const handleToggleViewMode = useCallback(() => {
     handleSelectMode(viewMode === 'preview' ? 'code' : 'preview');
@@ -263,78 +279,62 @@ export default function PreviewPanel({
     }
   }, [viewportMode, viewMode, handleSelectViewport, handleSelectMode]);
 
-  // Dev Server Health Polling
+  // Server-side TCP Port Health Polling (zero browser ERR_CONNECTION_REFUSED or 404 console spam)
   useEffect(() => {
-    if (!previewData?.url) {
+    const frontendUrl = previewData?.url || '';
+    const backendUrl = previewData?.backend_url || '';
+    const backendPort = previewData?.backend_port || '';
+
+    if (!frontendUrl && !backendPort && !backendUrl) {
       setIsServerReady(false);
-      return;
-    }
-
-    let isMounted = true;
-    let timeoutId = null;
-    setIsServerReady(false);
-
-    const checkHealth = async () => {
-      try {
-        const targetUrl = (previewData.url || '').replace('://localhost:', '://127.0.0.1:');
-        await fetch(targetUrl, { mode: 'no-cors', cache: 'no-store' });
-        if (isMounted) {
-          setIsServerReady(true);
-        }
-      } catch {
-        if (isMounted) {
-          timeoutId = setTimeout(checkHealth, 350);
-        }
-      }
-    };
-
-    checkHealth();
-
-    return () => {
-      isMounted = false;
-      if (timeoutId) clearTimeout(timeoutId);
-    };
-  }, [previewData?.url]);
-  // Dev Server Backend Health Polling
-  useEffect(() => {
-    if (!previewData?.backend_port) {
       setIsBackendReady(false);
       return;
     }
 
     let isMounted = true;
-    let timeoutId = null;
-    setIsBackendReady(false);
+    let timerId = null;
+    if (!frontendUrl) setIsServerReady(false);
+    if (!backendPort && !backendUrl) setIsBackendReady(false);
 
-    const checkBackendHealth = async () => {
+    const runProbe = async () => {
+      if (!isMounted) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        timerId = setTimeout(runProbe, 4000);
+        return;
+      }
+      let allConfiguredReady = false;
       try {
-        const targetUrl = (
-          previewData.backend_url || `http://127.0.0.1:${previewData.backend_port}`
-        ).replace('://localhost:', '://127.0.0.1:');
-        await fetch(targetUrl, { mode: 'no-cors', cache: 'no-store' });
-        if (isMounted) {
-          setIsBackendReady(true);
+        const params = new URLSearchParams();
+        if (frontendUrl) params.set('frontendUrl', frontendUrl);
+        if (backendUrl) params.set('backendUrl', backendUrl);
+        if (backendPort) params.set('backendPort', String(backendPort));
+        const res = await fetch(`${API_BASE_URL}/api/preview/probe?${params.toString()}`, {
+          cache: 'no-store',
+        });
+        if (res.ok && isMounted) {
+          const data = await res.json();
+          const fReady = Boolean(frontendUrl && data?.frontendReady);
+          const bReady = Boolean((backendPort || backendUrl) && data?.backendReady);
+          setIsServerReady(fReady);
+          setIsBackendReady(bReady);
+          allConfiguredReady =
+            (!frontendUrl || fReady) && (!(backendPort || backendUrl) || bReady);
         }
       } catch {
-        if (isMounted) {
-          setIsBackendReady(false);
-          timeoutId = setTimeout(checkBackendHealth, 500);
-        }
+        // CRBN backend restarting; retry gently without touching preview ports directly
+      }
+      if (isMounted) {
+        timerId = setTimeout(runProbe, allConfiguredReady ? 5000 : 800);
       }
     };
 
-    checkBackendHealth();
-
-    const intervalId = setInterval(() => {
-      if (isMounted) checkBackendHealth();
-    }, 3000);
+    runProbe();
 
     return () => {
       isMounted = false;
-      if (timeoutId) clearTimeout(timeoutId);
-      clearInterval(intervalId);
+      clearTimeout(timerId);
     };
-  }, [previewData?.backend_port, previewData?.backend_url]);
+  }, [previewData?.url, previewData?.backend_port, previewData?.backend_url]);
 
   // Live Auto-Reload when AI agent writes/edits code or tab is refreshed
   useEffect(() => {
@@ -525,15 +525,23 @@ export default function PreviewPanel({
           projectName={projectName}
           department={activeDepartment}
           companyData={companyData}
+          selectedAgentId={selectedAgentId}
+          onSelectAgentId={onSelectAgentId}
+          onNavigateToAgent={onNavigateToAgent}
           dashboardUpdateSignal={dashboardUpdateSignal}
           selectedModel={selectedModel}
           reasoningEffort={reasoningEffort}
           onSelectReasoningEffort={onSelectReasoningEffort}
           models={models}
+          providers={providers}
+          onRefreshModels={onRefreshModels}
           onOpenModelSelector={onOpenModelSelector}
           onSelectDepartment={handleSelectDepartment}
           onBlackboardMetricsUpdate={setBlackboardMetrics}
           onSendTaskToEngineering={onSendTaskToEngineering}
+          agentSpecSyncEvent={agentSpecSyncEvent}
+          onAgentSpecSynced={onAgentSpecSynced}
+          openFileRequest={openFileRequest}
         />
       ) : (
         <>
@@ -609,6 +617,7 @@ export default function PreviewPanel({
             <CodeExplorerView
               projectName={projectName}
               lastChangeTimestamp={lastChangeTimestamp}
+              requestedFile={openFileRequest}
             />
           </div>
         ) : (

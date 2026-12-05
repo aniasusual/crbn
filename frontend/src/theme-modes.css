@@ -876,8 +876,8 @@ omp-tool-view .tv-out,
   --ag-bb-bg: transparent;
   --ag-bb-sidebar: transparent;
   --ag-bb-raised: var(--app-surface);
-  --ag-bb-card: var(--app-surface-card);
-  --ag-bb-inset: var(--app-surface);
+  --ag-bb-card: var(--app-surface);
+  --ag-bb-inset: var(--app-surface-card);
   --ag-bb-fg: var(--ink);
   --ag-bb-fg-secondary: var(--ink-2);
   --ag-bb-fg-tertiary: var(--ink-3);
@@ -887,6 +887,17 @@ omp-tool-view .tv-out,
   --ag-bb-primary-hover: var(--red-hover);
   --ag-bb-primary-fg: #faf8f2;
   --ag-bb-chip-bg: var(--app-surface-card);
+  --ag-bb-warning-bg: var(--status-amber-bg);
+  --ag-bb-warning-text: var(--status-amber-fg);
+  --ag-bb-success-bg: var(--status-green-bg);
+  --ag-bb-success-text: var(--status-green-fg);
+  --ag-bb-error-bg: var(--status-red-bg);
+  --ag-bb-error-text: var(--status-red-fg);
+  --ag-run-status-success: var(--status-green-fg);
+  --ag-run-status-warning: var(--status-amber-fg);
+  --ag-run-status-default: var(--ink-soft);
+  --ag-run-status-processing: var(--status-blue-fg);
+  --ag-run-status-error: var(--status-red-fg);
 }
 
 .co-chat__header-name,
@@ -924,15 +935,7 @@ omp-tool-view .tv-out,
 .co-chat__channel-pill,
 .co-chat__starter-btn,
 .co-chat__bridge-card,
-.co-composer,
-.dept-stage__mount-pill,
-.dept-specialist-pill,
-.dept-stage__btn,
-.dept-stage__summary-bar,
-.dept-kpi-card,
-.dept-card,
-.dept-checklist__row,
-.dept-hq-blackboard {
+.co-composer {
   background: var(--app-surface);
   color: var(--ink);
 }
@@ -940,16 +943,12 @@ omp-tool-view .tv-out,
 .co-composer:focus-within,
 .co-chat__action-btn:hover,
 .co-chat__channel-pill:hover,
-.co-chat__starter-btn:hover,
-.dept-specialist-pill:hover,
-.dept-stage__btn:hover,
-.dept-checklist__row:hover {
+.co-chat__starter-btn:hover {
   background: var(--app-surface-card);
   color: var(--ink);
 }
 
-.co-chat__channel-pill--active,
-.dept-specialist-pill--active {
+.co-chat__channel-pill--active {
   background: var(--app-surface-active);
   color: var(--ink);
 }
@@ -957,10 +956,7 @@ omp-tool-view .tv-out,
 .co-composer__target-pill,
 .co-composer__file-chip,
 .co-composer__icon-btn,
-.co-composer__model-pill,
-.dept-checklist__owner,
-.dept-artifact-link,
-.dept-checklist__check {
+.co-composer__model-pill {
   background: var(--app-surface-card);
   color: var(--ink);
 }
@@ -1724,9 +1720,6 @@ omp-tool-view .tv-out,
   .ag-drive-tile__preview,
   .ag-drive-context-menu__item:hover,
   .ag-drive-context-menu__sep,
-  .dept-kpi-card__dot--on_track,
-  .dept-checklist__row:hover,
-  .dept-checklist__check--done,
   .todo-card__task:hover {
   background: var(--app-surface-card);
   }
@@ -1918,8 +1911,6 @@ omp-tool-view .tv-out,
   .ag-chat-new-session-btn:hover,
   .ag-dock-btn:hover:not(:disabled),
   .ag-adv-rail__item.is-active,
-  .dept-checklist__check,
-  .dept-artifact-link:hover,
   .todo-card__task--active,
   .todo-card__task--active:hover {
   background: var(--app-surface-hover);
@@ -2050,11 +2041,6 @@ omp-tool-view .tv-out,
   .ag-adv-banner,
   .ag-adv-tool-group__header,
   .ag-drive-table__row:hover,
-  .dept-stage__summary-bar,
-  .dept-kpi-card,
-  .dept-card,
-  .dept-checklist__row,
-  .dept-hq-blackboard,
   .todo-card__header-toggle:hover,
   .todo-card__task,
   .todo-card__task--done {
@@ -2850,19 +2836,6 @@ omp-tool-view .tv-out,
   color: var(--status-red-fg) !important;
   }
 
-  .ag-spec-panel,
-  .ag-spec-top-header,
-  .ag-inst-drawer,
-  .ag-int-drawer,
-  .ag-sub-add-drawer,
-  .ag-sub-detail-drawer,
-  .ag-mp-drawer,
-  .ag-spec-modal,
-  .ag-mp-popover,
-  .ag-spec-picker-popover,
-  .ag-int-connect-modal {
-  background: var(--app-popover-bg) !important;
-  }
 
   .ag-dock-btn.ag-dock-btn--primary,
   .ln-composer__send-btn,
@@ -3018,4 +2991,209 @@ omp-tool-view .tv-out,
 .sessions-drawer__item--active,
 .sessions-drawer__item--active:hover {
   background: var(--app-tab-active) !important;
+}
+
+/* ============================================================================
+   5. Agent Settings, Recent Files & Drive Explorer — Solid Opaque Surfaces
+   Prevents see-through transparency across Light, Evening, and Dark modes
+   ============================================================================ */
+
+.dept-drawer-sheet,
+.ag-spec-panel,
+.ag-spec-top-header,
+.ag-spec-region-body,
+.ag-drive-explorer,
+.ag-inst-drawer,
+.ag-int-drawer,
+.ag-skill-drawer,
+.ag-sub-add-drawer,
+.ag-sub-detail-drawer,
+.ag-mp-drawer,
+.ag-mcp-drawer,
+.ag-mcp-perm-drawer,
+.ag-mcp-journey-modal,
+.ag-adv-drawer,
+.ag-adv-submodal,
+.ag-auto-drawer,
+.ag-auto-deliveries-drawer,
+.ag-spec-modal,
+.ag-int-connect-modal,
+.subagent-panel-overlay {
+  --ag-surface-body: var(--paper);
+  --ag-surface-bar: var(--app-surface);
+  --ag-surface-band: transparent;
+  --ag-surface-card: var(--app-surface-card);
+  --ag-surface-input: var(--app-surface);
+  --ag-text: var(--ink);
+  --ag-text-secondary: var(--ink-2);
+  --ag-text-tertiary: var(--ink-3);
+  background: var(--paper) !important;
+  color: var(--ink) !important;
+  opacity: 1 !important;
+}
+
+.ag-spec-region-bar {
+  background: var(--app-surface) !important;
+}
+
+.ag-spec-file-row {
+  color: var(--ink) !important;
+}
+
+.ag-spec-file-row:hover {
+  background: var(--app-surface-card) !important;
+}
+
+.ag-spec-file-row__name {
+  color: var(--ink) !important;
+}
+
+.ag-spec-file-row__time {
+  color: var(--ink-3) !important;
+}
+
+/* DriveExplorer Header, Toolbar, Tree Rail, Content, Editor & Tiles */
+.ag-drive-header {
+  background: var(--app-tab-active) !important;
+  color: var(--ink) !important;
+}
+
+.ag-drive-toolbar,
+.ag-drive-name-bar,
+.ag-drive-file-meta-bar,
+.ag-drive-tree-rail {
+  background: var(--app-surface) !important;
+  color: var(--ink) !important;
+}
+
+.ag-drive-toolbar-btn {
+  background: var(--app-surface-card) !important;
+  color: var(--ink) !important;
+}
+
+.ag-drive-toolbar-btn:hover,
+.ag-drive-toolbar-btn.is-active {
+  background: var(--app-surface-hover) !important;
+  color: var(--ink) !important;
+}
+
+.ag-drive-toolbar-btn.ag-drive-toolbar-btn--primary {
+  background: var(--red) !important;
+  color: #faf8f2 !important;
+}
+
+.ag-drive-toolbar-btn.ag-drive-toolbar-btn--primary:hover {
+  background: var(--red-hover) !important;
+  color: #ffffff !important;
+}
+
+.ag-drive-content,
+.ag-drive-file-view,
+.ag-drive-code-editor,
+.ag-drive-markdown-preview,
+.ag-drive-csv-wrap {
+  background: var(--paper) !important;
+  color: var(--ink) !important;
+}
+
+.ag-drive-name-bar__input {
+  background: var(--paper) !important;
+  color: var(--ink) !important;
+}
+
+.ag-drive-tile {
+  background: var(--app-surface) !important;
+  color: var(--ink) !important;
+}
+
+.ag-drive-tile:hover {
+  background: var(--app-surface-hover) !important;
+}
+
+.ag-drive-tile__preview {
+  background: var(--app-surface-card) !important;
+}
+
+.ag-drive-tree-row:hover,
+.ag-drive-table__row:hover {
+  background: var(--app-surface-card) !important;
+  color: var(--ink) !important;
+}
+
+.ag-drive-tree-row.is-selected {
+  background: var(--app-tab-active) !important;
+  color: var(--ink) !important;
+  font-weight: 600 !important;
+}
+
+/* Solid Opaque Floating Menus, Context Menus & Dropdowns */
+.ag-drive-dropdown,
+.ag-drive-context-menu,
+.ag-spec-picker-popover,
+.ag-mp-popover,
+.ag-skill-new-menu-popover,
+.ag-perm-select__menu,
+.ag-auto-add-menu,
+.ag-auto-dropdown,
+.ag-inst-toolbar__menu,
+.ag-inst-toolbar__popover,
+.ag-drive-toast {
+  background: var(--app-tab-active) !important;
+  color: var(--ink) !important;
+}
+
+.ag-drive-dropdown__item:hover,
+.ag-drive-context-menu__item:hover {
+  background: var(--app-surface-hover) !important;
+  color: var(--ink) !important;
+}
+
+/* Crisp High-Contrast File Type Badges & Origin Tags in Light and Evening Modes */
+:root[data-theme='light'],
+:root[data-theme='evening'] {
+  .ag-drive-mark--folder,
+  .ag-drive-mark--amber {
+    color: #b45309 !important;
+    background: rgba(180, 83, 9, 0.14) !important;
+  }
+
+  .ag-drive-mark--blue,
+  .ag-drive-origin-tag {
+    color: #1d4ed8 !important;
+    background: rgba(29, 78, 216, 0.13) !important;
+  }
+
+  .ag-drive-mark--green {
+    color: #15803d !important;
+    background: rgba(21, 128, 61, 0.14) !important;
+  }
+
+  .ag-drive-save-status--ok {
+    color: #15803d !important;
+  }
+
+  .ag-drive-mark--orange {
+    color: #c2410c !important;
+    background: rgba(194, 65, 12, 0.14) !important;
+  }
+
+  .ag-drive-mark--purple {
+    color: #6d28d9 !important;
+    background: rgba(109, 40, 217, 0.14) !important;
+  }
+
+  .ag-drive-mark--cyan {
+    color: #0369a1 !important;
+    background: rgba(3, 105, 161, 0.14) !important;
+  }
+
+  .ag-drive-mark--red {
+    color: var(--status-red-fg) !important;
+    background: var(--status-red-bg) !important;
+  }
+
+  .ag-drive-mark--neutral {
+    color: var(--ink-2) !important;
+    background: var(--app-surface-card) !important;
+  }
 }

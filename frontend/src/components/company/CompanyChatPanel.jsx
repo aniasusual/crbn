@@ -15,13 +15,16 @@ import {
   DepartmentSquircleIcon,
   getDepartmentMeta,
 } from './DepartmentDock';
+import AgentHierarchyDropdown from './AgentHierarchyDropdown';
 import {
   findModelInCatalog,
 } from '../ReasoningEffortSelector';
 import ComposerAdvancedMenu from '../ComposerAdvancedMenu';
 import ContextGauge from '../ContextGauge';
 import McpConnectModal from '../McpConnectModal';
+import ModelSelector from '../ModelSelector';
 import PluginsModal from '../PluginsModal';
+import SessionsDrawer from '../SessionsDrawer';
 import AgentaTurnRow from './chat/AgentaTurnRow';
 import {
   AgentaApprovalDock,
@@ -37,7 +40,7 @@ import {
   upsertGatewayConnection,
   DEFAULT_INTEGRATION_PERMISSIONS,
 } from './AgentaIntegrationsSection';
-import '../AgentaEmbeddedView.css';
+import '../BlackboardPanel.css';
 import './chat/AgentaChat.css';
 import './CompanyChatPanel.css';
 
@@ -60,11 +63,17 @@ export default function CompanyChatPanel({
   projectName,
   activeDepartment = 'hq',
   onSelectDepartment,
+  selectedAgentId = null,
+  onSelectAgentId = null,
+  onNavigateToAgent = null,
+  onCompanyAgentsLoaded = null,
   selectedModel,
   models = [],
+  providers = [],
+  onRefreshModels = null,
   reasoningEffort = null,
-  onSelectReasoningEffort = null,
-  onOpenModelSelector = null,
+  onSelectReasoningEffort: _onSelectReasoningEffort = null,
+  onOpenModelSelector: _onOpenModelSelector = null,
   isEngineeringRunning = false,
   runningDepartments = {},
   cosNotificationSignal = null,
@@ -74,14 +83,22 @@ export default function CompanyChatPanel({
   pluginsState = null,
   onReloadPlugins = null,
   contextTelemetry = null,
+  isSessionsDrawerOpen = true,
+  onToggleSessionsDrawer = null,
+  onOpenFile = null,
+  agentSpecSyncEvent = null,
+  onAgentSpecSynced = null,
 }) {
-  // Active company chat channel: defaults to 'hq' (Chief of Staff) throughout,
-  // unless user explicitly selects a department channel pill or sends an @Department prompt.
-  const [chatChannelDept, setChatChannelDept] = useState('hq');
+  const [chatChannelDept, setChatChannelDept] = useState(
+    activeDepartment && activeDepartment !== 'engineering' ? activeDepartment : 'hq'
+  );
   const [companyData, setCompanyData] = useState(null);
-  const [liveSpec, setLiveSpec] = useState(null);
+  const [specsByAgent, setSpecsByAgent] = useState({});
+  const [isAgentModelSelectorOpen, setIsAgentModelSelectorOpen] = useState(false);
   const [specRefreshToken, setSpecRefreshToken] = useState(0);
   const [sessionIdByAgent, setSessionIdByAgent] = useState({});
+  const [sessionsByScope, setSessionsByScope] = useState({});
+  const [selectedAgentByDept, setSelectedAgentByDept] = useState({});
   const [composerText, setComposerText] = useState('');
   const [stagedFiles, setStagedFiles] = useState([]);
   const [mentionQuery, setMentionQuery] = useState(null);
@@ -89,12 +106,35 @@ export default function CompanyChatPanel({
   const [bridgeNotices, setBridgeNotices] = useState([]);
   const [isMcpModalOpen, setIsMcpModalOpen] = useState(false);
   const [isPluginsModalOpen, setIsPluginsModalOpen] = useState(false);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
 
   const textareaRef = useRef(null);
   const fileInputRef = useRef(null);
   const messagesEndRef = useRef(null);
+  const scrollContainerRef = useRef(null);
+  const isUserScrolledRef = useRef(false);
+  const searchInputRef = useRef(null);
+  const sessionsFetchSeqRef = useRef(0);
+  const manualBlankSessionByAgentRef = useRef({});
 
-  // Hydrate saved session map per project
+  // Keep active chat channel aligned when user switches department in the dock
+  useEffect(() => {
+    if (activeDepartment) {
+      setChatChannelDept(activeDepartment);
+    }
+  }, [activeDepartment]);
+
+  // Clear cached per-agent session lists when switching projects
+  useEffect(() => {
+    setSpecsByAgent({});
+    setSessionsByScope({});
+    setSelectedAgentByDept({});
+    manualBlankSessionByAgentRef.current = {};
+  }, [projectName]);
+
+  // Hydrate saved session map per project (ignoring stale unused `sess_...` placeholders)
   useEffect(() => {
     if (!projectName) return;
     try {
@@ -102,7 +142,13 @@ export default function CompanyChatPanel({
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
-          setSessionIdByAgent(parsed);
+          const cleaned = {};
+          for (const [k, v] of Object.entries(parsed)) {
+            if (typeof v === 'string' && v.trim() && !v.startsWith('sess_')) {
+              cleaned[k] = v.trim();
+            }
+          }
+          setSessionIdByAgent(cleaned);
           return;
         }
       }
@@ -120,6 +166,30 @@ export default function CompanyChatPanel({
         const data = await res.json();
         if (data?.company) {
           setCompanyData(data.company);
+          return;
+        }
+        if (data?.exists === false) {
+          const formattedName = projectName
+            .split(/[-_]+/)
+            .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+            .join(' ');
+          const initRes = await fetch(
+            `${API_BASE_URL}/api/projects/${encodeURIComponent(projectName)}/company`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                name: formattedName,
+                tagline: `Autonomous business for ${formattedName}`,
+              }),
+            }
+          );
+          if (initRes.ok) {
+            const initData = await initRes.json();
+            if (initData?.company) {
+              setCompanyData(initData.company);
+            }
+          }
         }
       }
     } catch {}
@@ -150,63 +220,193 @@ export default function CompanyChatPanel({
     [chatChannelDept]
   );
 
-  // Resolve the concrete Agenta workflow agent for the active Company chat channel
-  const activeAgent = useMemo(() => {
-    for (const cand of channelMeta.candidateAgentIds || []) {
-      const withWorkflow = roster.find(
-        (a) => a.id?.toLowerCase() === cand.toLowerCase() && a.workflowId
+  // Resolve this department's Lead in strict `candidateAgentIds` priority order
+  // (NEVER `roster.find(a => candidates.includes(a.id))`, which matched `ops` before `sales`/`support`!)
+  const leadAgent = useMemo(() => {
+    const candidates = channelMeta.candidateAgentIds || [];
+    for (const cand of candidates) {
+      const lower = cand.toLowerCase();
+      const withWf = roster.find(
+        (a) => String(a.id || '').toLowerCase() === lower && Boolean(a.workflowId)
       );
-      if (withWorkflow) return withWorkflow;
+      if (withWf) return withWf;
     }
-    for (const cand of channelMeta.candidateAgentIds || []) {
-      const match = roster.find((a) => a.id?.toLowerCase() === cand.toLowerCase());
+    for (const cand of candidates) {
+      const lower = cand.toLowerCase();
+      const match = roster.find((a) => String(a.id || '').toLowerCase() === lower);
       if (match) return match;
     }
-    return roster.find((a) => a.id === 'ops') || channelMeta.defaultAgent;
+    return channelMeta.defaultAgent;
   }, [roster, channelMeta]);
+
+  // Resolve active agent: controlled `selectedAgentId` (1-level child drill-in) else department lead
+  const activeAgent = useMemo(() => {
+    const dept = chatChannelDept === 'engineering' ? 'hq' : chatChannelDept;
+    const chosenId = selectedAgentId || selectedAgentByDept[dept] || null;
+    if (chosenId) {
+      const found = roster.find(
+        (a) => String(a.id || '').toLowerCase() === String(chosenId).toLowerCase()
+      );
+      if (found && !found.isEngineering && found.id !== 'engineering') return found;
+    }
+    return leadAgent;
+  }, [selectedAgentId, selectedAgentByDept, chatChannelDept, roster, leadAgent]);
 
   const activeAgentId = activeAgent?.id || 'ops';
   const activeWorkflowId = activeAgent?.workflowId || null;
+  const liveSpec = specsByAgent[activeAgentId] || null;
+
+  useEffect(() => {
+    if (Array.isArray(companyData?.agents)) {
+      onCompanyAgentsLoaded?.(companyData.agents);
+    }
+  }, [companyData?.agents, onCompanyAgentsLoaded]);
+
+  const handleHierarchyNavigate = useCallback(
+    (targetDept, targetAgentId) => {
+      if (typeof onNavigateToAgent === 'function') {
+        onNavigateToAgent(targetDept, targetAgentId);
+        return;
+      }
+      if (targetDept && targetDept !== chatChannelDept) {
+        setChatChannelDept(targetDept);
+        onSelectDepartment?.(targetDept);
+      }
+      if (typeof onSelectAgentId === 'function') {
+        onSelectAgentId(targetAgentId || null);
+      } else if (targetDept) {
+        setSelectedAgentByDept((prev) => ({
+          ...prev,
+          [targetDept]: targetAgentId || null,
+        }));
+      }
+    },
+    [onNavigateToAgent, chatChannelDept, onSelectDepartment, onSelectAgentId]
+  );
+  const sessionScopeKey = activeWorkflowId || activeAgentId;
   const effectiveSessionId = sessionIdByAgent[activeAgentId] || null;
+  const activeAgentSessions = useMemo(
+    () => sessionsByScope[sessionScopeKey] || [],
+    [sessionsByScope, sessionScopeKey]
+  );
+  const persistActiveSessionsMap = useCallback(
+    (nextMap) => {
+      if (!projectName) return;
+      try {
+        localStorage.setItem(
+          `80degrees_agenta_active_sessions_${projectName}`,
+          JSON.stringify(nextMap)
+        );
+      } catch {}
+    },
+    [projectName]
+  );
 
   const refreshSessionsList = useCallback(async () => {
-    if (!projectName || !activeAgentId) return;
-    const allList = await agentaSessionsApi
-      .querySessions(projectName, {})
-      .catch(() => []);
-    const scoped = allList.filter(
-      (s) =>
-        s.agent_id === activeAgentId ||
-        (activeWorkflowId && s.workflow_id === activeWorkflowId) ||
-        (Array.isArray(s.references) &&
-          s.references.some(
-            (r) => r.id === activeAgentId || (activeWorkflowId && r.id === activeWorkflowId)
-          ))
-    );
+    // Mirror Agenta's SessionsPane: hold back querying until the agent's workflowId UUID lands,
+    // so we NEVER issue an unscoped project-wide session query that leaks other agents' sessions.
+    if (!projectName || !activeAgentId || !activeWorkflowId) return;
+    const mySeq = ++sessionsFetchSeqRef.current;
+    const targetWorkflowId = activeWorkflowId;
+    const targetAgentId = activeAgentId;
+    const targetScopeKey = targetWorkflowId;
+
+    const serverRows = await agentaSessionsApi
+      .querySessions(projectName, {
+        workflowId: targetWorkflowId,
+        includeEnded: true,
+        includeArchived: false,
+        excludeTriggerOrigin: false,
+      })
+      .catch(() => null);
+
+    if (mySeq !== sessionsFetchSeqRef.current || !Array.isArray(serverRows)) return;
+
+    // Belt-and-suspenders verification: retain strictly sessions bound to this agent's workflowId
+    const scoped = serverRows.filter((s) => {
+      if (!s?.session_id) return false;
+      if (s.workflow_id && s.workflow_id === targetWorkflowId) return true;
+      if (
+        Array.isArray(s.references) &&
+        s.references.some((r) => r && typeof r === 'object' && r.id === targetWorkflowId)
+      ) {
+        return true;
+      }
+      return !s.workflow_id && s.agent_id === targetAgentId;
+    });
+
+    const nowIso = new Date().toISOString();
+    const normalizedDrawerSessions = scoped.map((s) => {
+      const modIso = s.updated_at || s.created_at || nowIso;
+      return {
+        id: s.session_id,
+        title: s.name || s.title || 'Agent Conversation',
+        modified: modIso,
+        updatedAt: modIso,
+        createdAt: s.created_at || modIso,
+        messageCount:
+          typeof s.record_count === 'number' && s.record_count > 0 ? s.record_count : null,
+        subtitle: typeof s.description === 'string' ? s.description : '',
+      };
+    });
+
+    setSessionsByScope((prev) => ({
+      ...prev,
+      [targetScopeKey]: normalizedDrawerSessions,
+    }));
 
     setSessionIdByAgent((prev) => {
-      const existing = prev[activeAgentId];
-      if (existing && isAgentaSessionFresh(existing)) return prev;
-      if (existing && scoped.some((s) => s.session_id === existing)) return prev;
+      const existing = prev[targetAgentId];
+      if (existing && scoped.some((s) => s.session_id === existing)) {
+        delete manualBlankSessionByAgentRef.current[targetAgentId];
+        return prev;
+      }
+      if (existing && manualBlankSessionByAgentRef.current[targetAgentId] === existing) {
+        return prev;
+      }
       if (scoped.length > 0 && scoped[0]?.session_id) {
-        const next = { ...prev, [activeAgentId]: scoped[0].session_id };
-        try {
-          localStorage.setItem(
-            `80degrees_agenta_active_sessions_${projectName}`,
-            JSON.stringify(next)
-          );
-        } catch {}
+        const next = { ...prev, [targetAgentId]: scoped[0].session_id };
+        persistActiveSessionsMap(next);
         return next;
       }
-      if (existing) return prev;
-      return { ...prev, [activeAgentId]: mintFreshSessionId() };
+      if (existing && isAgentaSessionFresh(existing)) return prev;
+      const fresh = mintFreshSessionId();
+      return { ...prev, [targetAgentId]: fresh };
     });
-  }, [projectName, activeAgentId, activeWorkflowId]);
+  }, [projectName, activeAgentId, activeWorkflowId, persistActiveSessionsMap]);
 
   useEffect(() => {
     refreshSessionsList();
   }, [refreshSessionsList]);
 
+  // Live project-watch subscription (mirrors Agenta's session list live invalidation)
+  useEffect(() => {
+    if (!projectName || !activeWorkflowId) return;
+    let timer = null;
+    const scheduleRefresh = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        void refreshSessionsList();
+      }, 450);
+    };
+    const conn = agentaSessionsApi.connectProjectWatch(projectName, {
+      onEvent: (eventType) => {
+        if (
+          eventType === 'stream_changed' ||
+          eventType === 'turn_changed' ||
+          eventType === 'session_deleted' ||
+          eventType === 'lifecycle'
+        ) {
+          scheduleRefresh();
+        }
+      },
+    });
+    return () => {
+      if (timer) clearTimeout(timer);
+      conn.close();
+    };
+  }, [projectName, activeWorkflowId, refreshSessionsList]);
   // Fetch active agent spec for Agenta invoke payload & HITL docks
   useEffect(() => {
     if (!projectName || !activeAgentId) return;
@@ -219,7 +419,10 @@ export default function CompanyChatPanel({
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!cancelled && data?.spec) {
-          setLiveSpec(data.spec);
+          setSpecsByAgent((prev) => ({
+            ...prev,
+            [activeAgentId]: data.spec,
+          }));
         }
       })
       .catch(() => {});
@@ -228,6 +431,118 @@ export default function CompanyChatPanel({
     };
   }, [projectName, activeAgentId, specRefreshToken]);
 
+  // Live 0ms sync when Model Settings (`AgentSpecPanel`) or WebSocket updates an agent's spec
+  useEffect(() => {
+    if (
+      !agentSpecSyncEvent ||
+      agentSpecSyncEvent.source === 'chat' ||
+      !agentSpecSyncEvent.agentId ||
+      !agentSpecSyncEvent.spec
+    ) {
+      return;
+    }
+    const targetId = String(agentSpecSyncEvent.agentId);
+    const incoming = agentSpecSyncEvent.spec;
+    setSpecsByAgent((prev) => ({
+      ...prev,
+      [targetId]: {
+        ...(prev[targetId] || {}),
+        ...incoming,
+        agentId: targetId,
+      },
+    }));
+    // If user reset `modelId: ''` to default or seeded first defaultModel, refresh authoritative `/spec`
+    if (incoming.modelId === '') {
+      setSpecRefreshToken((n) => n + 1);
+    }
+  }, [agentSpecSyncEvent]);
+
+  const handleSelectAgentModel = useCallback(
+    async (nextModelId) => {
+      if (!projectName || !activeAgentId || !nextModelId) return;
+      const hadDefaultBefore = Boolean(liveSpec?.defaultModelId);
+      const optimisticSpec = {
+        ...(liveSpec || {}),
+        agentId: activeAgentId,
+        modelId: nextModelId,
+        provider: 'openai',
+        namespace: 'custom',
+        llm: null,
+        hasCustomModel: true,
+        defaultModelId: liveSpec?.defaultModelId || nextModelId,
+      };
+      setSpecsByAgent((prev) => ({
+        ...prev,
+        [activeAgentId]: optimisticSpec,
+      }));
+      onAgentSpecSynced?.(activeAgentId, optimisticSpec);
+      try {
+        const res = await fetch(
+          `${API_BASE_URL}/api/projects/${encodeURIComponent(
+            projectName
+          )}/company/agents/${encodeURIComponent(activeAgentId)}/spec`,
+          {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ modelId: nextModelId }),
+          }
+        );
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          if (data?.spec) {
+            setSpecsByAgent((prev) => ({
+              ...prev,
+              [activeAgentId]: data.spec,
+            }));
+            onAgentSpecSynced?.(activeAgentId, data.spec);
+          }
+          if (!hadDefaultBefore) {
+            setSpecRefreshToken((n) => n + 1);
+          }
+        }
+      } catch {}
+    },
+    [projectName, activeAgentId, liveSpec, onAgentSpecSynced]
+  );
+
+  const handleSelectAgentEffort = useCallback(
+    async (nextEffort) => {
+      if (!projectName || !activeAgentId) return;
+      const optimisticEffortSpec = {
+        ...(liveSpec || {}),
+        agentId: activeAgentId,
+        reasoningEffort: nextEffort || null,
+      };
+      setSpecsByAgent((prev) => ({
+        ...prev,
+        [activeAgentId]: optimisticEffortSpec,
+      }));
+      onAgentSpecSynced?.(activeAgentId, optimisticEffortSpec);
+      try {
+        const res = await fetch(
+          `${API_BASE_URL}/api/projects/${encodeURIComponent(
+            projectName
+          )}/company/agents/${encodeURIComponent(activeAgentId)}/spec`,
+          {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reasoningEffort: nextEffort || '' }),
+          }
+        );
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          if (data?.spec) {
+            setSpecsByAgent((prev) => ({
+              ...prev,
+              [activeAgentId]: data.spec,
+            }));
+            onAgentSpecSynced?.(activeAgentId, data.spec);
+          }
+        }
+      } catch {}
+    },
+    [projectName, activeAgentId, liveSpec, onAgentSpecSynced]
+  );
   const handleAlwaysAllowTool = useCallback(
     async (toolName) => {
       if (!projectName || !activeAgentId || !toolName) return;
@@ -267,10 +582,24 @@ export default function CompanyChatPanel({
     [projectName, activeAgentId, liveSpec]
   );
 
+  const effectiveSpec = useMemo(() => {
+    if (!liveSpec && !selectedModel) return null;
+    const base = liveSpec && typeof liveSpec === 'object' ? liveSpec : {};
+    if (selectedModel && !base.modelId) {
+      return {
+        ...base,
+        modelId: selectedModel,
+        namespace: base.namespace || 'custom',
+        provider: base.provider || 'openai',
+      };
+    }
+    return base;
+  }, [liveSpec, selectedModel]);
+
   const conversation = useAgentaConversation({
     projectName,
     agent: activeAgent,
-    spec: liveSpec,
+    spec: effectiveSpec,
     sessionId: effectiveSessionId,
     roster,
     onCommittedRevision: () => setSpecRefreshToken((n) => n + 1),
@@ -320,12 +649,19 @@ export default function CompanyChatPanel({
   }, [cosNotificationSignal, refreshSessionsList]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    isUserScrolledRef.current = false;
+    setShowScrollToBottom(false);
+  }, [activeAgentId, effectiveSessionId, chatChannelDept]);
+
+  useEffect(() => {
+    if (!isUserScrolledRef.current) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
   }, [conversation.turns.length, conversation.busy, bridgeNotices.length]);
 
   const effectiveModelId = useMemo(
-    () => String(selectedModel || liveSpec?.modelId || '').trim(),
-    [selectedModel, liveSpec?.modelId]
+    () => String(liveSpec?.modelId || liveSpec?.defaultModelId || selectedModel || '').trim(),
+    [liveSpec?.modelId, liveSpec?.defaultModelId, selectedModel]
   );
 
   const currentModelObj = useMemo(
@@ -339,11 +675,16 @@ export default function CompanyChatPanel({
   }, [liveSpec, selectedModel, effectiveModelId]);
 
   const isLocalOnlyModel = useMemo(() => {
-    if (liveSpec?.isLocalOnlyModel) return true;
     if (!effectiveModelId) return false;
+    if (
+      liveSpec?.modelId === effectiveModelId &&
+      typeof liveSpec?.isLocalOnlyModel === 'boolean'
+    ) {
+      return liveSpec.isLocalOnlyModel;
+    }
     const prov = effectiveModelId.split('/')[0]?.toLowerCase();
     return ['ollama', 'llama.cpp', 'lm-studio', 'apple'].includes(prov);
-  }, [liveSpec?.isLocalOnlyModel, effectiveModelId]);
+  }, [liveSpec?.modelId, liveSpec?.isLocalOnlyModel, effectiveModelId]);
 
   // Filtered @mention autocomplete options
   const filteredMentions = useMemo(() => {
@@ -390,19 +731,129 @@ export default function CompanyChatPanel({
 
   const handleStartNewThread = useCallback(() => {
     const fresh = mintFreshSessionId();
+    if (activeAgentId) {
+      manualBlankSessionByAgentRef.current[activeAgentId] = fresh;
+    }
     setSessionIdByAgent((prev) => ({ ...prev, [activeAgentId]: fresh }));
     setTimeout(() => textareaRef.current?.focus(), 20);
   }, [activeAgentId]);
 
+  const handleSwitchSession = useCallback(
+    (targetSessionId) => {
+      if (!targetSessionId || !activeAgentId) return;
+      if (manualBlankSessionByAgentRef.current[activeAgentId] !== targetSessionId) {
+        delete manualBlankSessionByAgentRef.current[activeAgentId];
+      }
+      setSessionIdByAgent((prev) => {
+        const next = { ...prev, [activeAgentId]: targetSessionId };
+        if (!String(targetSessionId).startsWith('sess_')) {
+          persistActiveSessionsMap(next);
+        }
+        return next;
+      });
+    },
+    [activeAgentId, persistActiveSessionsMap]
+  );
+
+  const handleRenameSession = useCallback(
+    async (targetSessionId, newTitle) => {
+      if (!projectName || !targetSessionId || !newTitle?.trim()) return;
+      const trimmed = newTitle.trim();
+      setSessionsByScope((prev) => ({
+        ...prev,
+        [sessionScopeKey]: (prev[sessionScopeKey] || []).map((s) =>
+          s.id === targetSessionId ? { ...s, title: trimmed } : s
+        ),
+      }));
+      await agentaSessionsApi
+        .setSessionHeader(projectName, {
+          sessionId: targetSessionId,
+          name: trimmed,
+          agentId: activeAgentId,
+          workflowId: activeWorkflowId,
+        })
+        .catch(() => {});
+      await refreshSessionsList();
+    },
+    [projectName, sessionScopeKey, activeAgentId, activeWorkflowId, refreshSessionsList]
+  );
+
+  const handleDeleteSession = useCallback(
+    async (targetSessionId) => {
+      if (!projectName || !targetSessionId) return;
+      setSessionsByScope((prev) => ({
+        ...prev,
+        [sessionScopeKey]: (prev[sessionScopeKey] || []).filter((s) => s.id !== targetSessionId),
+      }));
+      await agentaSessionsApi.deleteSession(projectName, targetSessionId).catch(() => {});
+      if (effectiveSessionId === targetSessionId) {
+        handleStartNewThread();
+      }
+      await refreshSessionsList();
+    },
+    [projectName, sessionScopeKey, effectiveSessionId, handleStartNewThread, refreshSessionsList]
+  );
+
+  const handleStreamScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const isAtBottom = distFromBottom < 60;
+    isUserScrolledRef.current = !isAtBottom;
+    setShowScrollToBottom(distFromBottom > 120);
+  }, []);
+
+  const handleScrollToBottomClick = useCallback(() => {
+    isUserScrolledRef.current = false;
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    setShowScrollToBottom(false);
+  }, []);
+
+  const drawerSessionsList = useMemo(() => {
+    if (!effectiveSessionId) return activeAgentSessions;
+    if (activeAgentSessions.some((s) => s.id === effectiveSessionId)) return activeAgentSessions;
+    if (!isAgentaSessionFresh(effectiveSessionId)) return activeAgentSessions;
+    const nowIso = new Date().toISOString();
+    return [
+      {
+        id: effectiveSessionId,
+        title: 'New Conversation',
+        modified: nowIso,
+        updatedAt: nowIso,
+        createdAt: nowIso,
+        subtitle: 'Draft thread',
+      },
+      ...activeAgentSessions,
+    ];
+  }, [activeAgentSessions, effectiveSessionId]);
+  const visibleTurns = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return conversation.turns;
+    return conversation.turns.filter((t) => {
+      const hay = [
+        t.text || '',
+        t.copyText || '',
+        ...(Array.isArray(t.answerTexts) ? t.answerTexts.map((a) => a.text || '') : []),
+      ]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [conversation.turns, searchQuery]);
   const handleSaveVaultSecretFromDock = useCallback(
     async ({ envName, slug, value }) => {
-      if (!projectName || !activeAgentId) return;
+      if (!projectName || !activeAgentId || !envName || !slug) return;
       const existingCustom = Array.isArray(liveSpec?.customSecrets)
         ? liveSpec.customSecrets
         : [];
       const nextCustom = [
-        ...existingCustom.filter((c) => c?.env_name !== envName),
-        { env_name: envName, secret_slug: slug },
+        ...existingCustom.filter(
+          (c) => c?.binding?.name !== envName && c?.env_name !== envName
+        ),
+        {
+          secret: { slug },
+          binding: { type: 'env', name: envName },
+        },
       ];
       await fetch(
         `${API_BASE_URL}/api/projects/${encodeURIComponent(
@@ -424,13 +875,16 @@ export default function CompanyChatPanel({
   );
 
   const handleConnectedIntegrationFromDock = useCallback(
-    async ({ providerKey, integrationKey, connectionSlug }) => {
-      if (!projectName || !activeAgentId || !connectionSlug) return;
+    async (payload = {}) => {
+      const resolvedSlug = payload.slug || payload.connectionSlug;
+      const resolvedProvider = payload.provider || payload.providerKey || 'composio';
+      const resolvedIntegration = payload.integration || payload.integrationKey;
+      if (!projectName || !activeAgentId || !resolvedSlug) return;
       const existingTools = Array.isArray(liveSpec?.tools) ? liveSpec.tools : [];
       const nextTools = upsertGatewayConnection(existingTools, {
-        provider: providerKey || 'composio',
-        integration: integrationKey,
-        connection: connectionSlug,
+        provider: resolvedProvider,
+        integration: resolvedIntegration,
+        connection: resolvedSlug,
         permissions: { ...DEFAULT_INTEGRATION_PERMISSIONS },
       });
       await fetch(
@@ -502,13 +956,32 @@ export default function CompanyChatPanel({
       // 2. `@Product | @Growth | @Sales | @Support | @Finance | @HQ` -> Switch channel if needed
       if (targetDept && targetDept !== chatChannelDept) {
         setChatChannelDept(targetDept);
+        onSelectAgentId?.(null);
         onSelectDepartment?.(targetDept);
-        // If switching channel mid-send, dispatch via backend API for immediate parallel execution
         const targetMeta = getDepartmentMeta(targetDept);
-        const targetAgent =
-          roster.find((a) =>
-            targetMeta.candidateAgentIds?.includes(a.id)
-          ) || targetMeta.defaultAgent;
+        const targetCandidates = targetMeta.candidateAgentIds || [];
+        let targetAgent = null;
+        for (const cand of targetCandidates) {
+          const lower = cand.toLowerCase();
+          const withWf = roster.find(
+            (a) => String(a.id || '').toLowerCase() === lower && Boolean(a.workflowId)
+          );
+          if (withWf) {
+            targetAgent = withWf;
+            break;
+          }
+        }
+        if (!targetAgent) {
+          for (const cand of targetCandidates) {
+            const lower = cand.toLowerCase();
+            const match = roster.find((a) => String(a.id || '').toLowerCase() === lower);
+            if (match) {
+              targetAgent = match;
+              break;
+            }
+          }
+        }
+        targetAgent = targetAgent || targetMeta.defaultAgent;
         if (typeof overridePrompt !== 'string') {
           setComposerText('');
           setStagedFiles([]);
@@ -542,6 +1015,8 @@ export default function CompanyChatPanel({
         setSessionIdByAgent((prev) => ({ ...prev, [activeAgentId]: sidOverride }));
       }
 
+      isUserScrolledRef.current = false;
+      setShowScrollToBottom(false);
       try {
         await conversation.send({
           text: cleanText,
@@ -557,6 +1032,7 @@ export default function CompanyChatPanel({
       projectName,
       chatChannelDept,
       onSelectDepartment,
+      onSelectAgentId,
       roster,
       sessionIdByAgent,
       effectiveSessionId,
@@ -565,6 +1041,9 @@ export default function CompanyChatPanel({
   );
 
   const starterPrompts = useMemo(() => {
+    if (Array.isArray(activeAgent?.starterPrompts) && activeAgent.starterPrompts.length > 0) {
+      return activeAgent.starterPrompts;
+    }
     if (chatChannelDept === 'hq') {
       return [
         'Summarize company status and coordinate next milestones across teams',
@@ -576,7 +1055,7 @@ export default function CompanyChatPanel({
       `Update our ${channelMeta.shortLabel} dashboard with concrete next deliverables`,
       `Draft our primary ${channelMeta.shortLabel.toLowerCase()} strategy based on the current codebase`,
     ];
-  }, [chatChannelDept, channelMeta.shortLabel]);
+  }, [activeAgent?.starterPrompts, chatChannelDept, channelMeta.shortLabel]);
 
   const connectedMcpCount = Array.isArray(mcpState?.servers)
     ? mcpState.servers.filter((s) => !s.disabled).length
@@ -593,134 +1072,233 @@ export default function CompanyChatPanel({
     ? 'generating'
     : 'online';
 
+  const activeDisplayName = activeAgent?.name || channelMeta.leadName;
   const statusText = modelBlocked
     ? 'No model selected · Choose a model to run this agent'
     : conversation.hitlPending
-    ? `${channelMeta.leadName} is awaiting human response`
+    ? `${activeDisplayName} is awaiting human response`
     : conversation.busy
-    ? `${channelMeta.leadName} is generating...`
-    : `${channelMeta.leadName} is online`;
+    ? `${activeDisplayName} is generating...`
+    : `${activeDisplayName} is online`;
+  const isChannelOnline = !modelBlocked;
 
   return (
-    <div className="co-chat ag-bb-theme-dark">
-      {/* Top Chip Bar in the outer gap above the curved chat window */}
-      <div className="co-chat__top-bar">
-        <div className="co-chat__channels" role="tablist" aria-label="Company channels">
-          {DEPARTMENT_DOCK_ITEMS.filter((i) => !i.isEngineering).map((item) => {
-            const isRunning = Boolean(runningDepartments[item.id]);
-            const isActive = chatChannelDept === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                className={`co-chat__channel-pill ${
-                  isActive ? 'co-chat__channel-pill--active' : ''
-                }`}
-                onClick={() => {
-                  setChatChannelDept(item.id);
-                  onSelectDepartment?.(item.id);
-                }}
-              >
-                <span
-                  className={`co-chat__channel-dot ${
-                    isRunning || (conversation.busy && isActive)
-                      ? 'co-chat__channel-dot--busy'
-                      : isActive
-                      ? 'co-chat__channel-dot--online'
-                      : ''
-                  }`}
-                />
-                <span>{item.id === 'hq' ? 'HQ' : item.shortLabel}</span>
-              </button>
-            );
-          })}
+    <div
+      className={`chat-panel chat-panel--build-mode co-chat ${
+        isSessionsDrawerOpen ? 'chat-panel--drawer-open' : 'chat-panel--drawer-collapsed'
+      }`}
+    >
+      <div className="chat-panel__mode-backdrop" aria-hidden="true" />
+      <SessionsDrawer
+        sessions={drawerSessionsList}
+        activeSessionId={effectiveSessionId}
+        isOpen={isSessionsDrawerOpen}
+        onToggle={onToggleSessionsDrawer}
+        onCreateSession={handleStartNewThread}
+        onSwitchSession={handleSwitchSession}
+        onDeleteSession={handleDeleteSession}
+        onRenameSession={handleRenameSession}
+        disabled={Boolean(conversation.busy)}
+      />
+      <div className="chat-panel__content-area">
+        <div className="chat-panel__header">
+          <div className="chat-panel__header-left">
+            <AgentHierarchyDropdown
+              activeAgentId={activeAgentId}
+              companyAgents={companyData?.agents || []}
+              busy={Boolean(conversation.busy)}
+              online={isChannelOnline}
+              onNavigate={handleHierarchyNavigate}
+            />
+          </div>
+          <div className="chat-panel__header-right">
+            <button
+              type="button"
+              className={`chat-panel__search-toggle-btn ${
+                isSearchOpen ? 'chat-panel__search-toggle-btn--active' : ''
+              }`}
+              onClick={() => {
+                setIsSearchOpen((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    setTimeout(() => {
+                      searchInputRef.current?.focus();
+                      searchInputRef.current?.select();
+                    }, 50);
+                  } else {
+                    setSearchQuery('');
+                  }
+                  return next;
+                });
+              }}
+              title="Find in chat"
+              aria-label="Find in chat"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+              </svg>
+            </button>
+          </div>
         </div>
 
-        <div className="co-chat__header-right">
-          <button
-            type="button"
-            className="co-chat__action-btn"
-            onClick={handleStartNewThread}
-            title="Start a fresh conversation thread"
-          >
-            <span>+ New</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Curved Window Container (Matches ChatPanel.jsx) */}
-      <div className="co-chat__window">
-        {/* Conversation Stream */}
-        <div className="co-chat__stream">
-          {conversation.turns.length === 0 && !conversation.busy && bridgeNotices.length === 0 && (
-            <div className="chat-panel__empty-state">
-              <div className="chat-panel__empty-sparkle">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" />
+        {/* Curved Window Container (Exact match with ChatPanel.jsx) */}
+        <div className="chat-panel__window">
+          {isSearchOpen && (
+            <div className="chat-panel__search-bar">
+              <div className="chat-panel__search-input-wrap">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="chat-panel__search-icon">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
                 </svg>
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  className="chat-panel__search-input"
+                  placeholder="Find in chat..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setIsSearchOpen(false);
+                      setSearchQuery('');
+                    }
+                  }}
+                  autoFocus
+                  spellCheck="false"
+                />
               </div>
-              <div className="chat-panel__empty-title">
-                Talk to {channelMeta.leadName}
-              </div>
-              <div className="chat-panel__empty-desc">
-                {chatChannelDept === 'hq'
-                  ? 'Coordinate strategy, update department dashboards, or type @Growth, @Product, @Sales, or @Engineering to run tasks in parallel.'
-                  : `Direct ${channelMeta.leadName} to produce deliverables and update agent-files/dashboards/${channelMeta.id}.json.`}
-              </div>
-              <div className="chat-panel__empty-suggestions">
-                {starterPrompts.map((prompt, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    className="chat-panel__empty-suggestion-pill"
-                    onClick={() => handleSend(prompt)}
-                  >
-                    <span className="chat-panel__empty-suggestion-arrow">↳</span>
-                    <span>{prompt}</span>
-                  </button>
-                ))}
+              <div className="chat-panel__search-controls">
+                {searchQuery.trim() && (
+                  <span className="chat-panel__search-counter">
+                    {visibleTurns.length > 0 ? `${visibleTurns.length} found` : 'No matches'}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="chat-panel__search-close-btn"
+                  onClick={() => {
+                    setIsSearchOpen(false);
+                    setSearchQuery('');
+                  }}
+                  title="Close search (Esc)"
+                  aria-label="Close search"
+                >
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <line x1="18" y1="6" x2="6" y2="18"></line>
+                    <line x1="6" y1="6" x2="18" y2="18"></line>
+                  </svg>
+                </button>
               </div>
             </div>
           )}
 
-          {conversation.turns.map((turn) => (
-            <AgentaTurnRow
-              key={turn.id}
-              turn={turn}
-              agent={activeAgent}
-              waitingOnUser={conversation.hitlPending}
-              onRewind={null}
-              onOpenFile={() => onSelectDepartment?.(channelMeta.id)}
-              onOpenMcpSetup={() => onSelectDepartment?.(channelMeta.id)}
-              onOpenModelSetup={() => onOpenModelSelector?.()}
-            />
-          ))}
-
-          {/* Inline Parallel Bridge Notices (@Engineering or Engineering -> COS wakeups) */}
-          {bridgeNotices.map((notice) => (
-            <div key={notice.id} className="co-chat__bridge-card">
-              <div className="co-chat__bridge-card-left">
-                <DepartmentSquircleIcon id="engineering" size={24} />
-                <div className="co-chat__bridge-card-text">
-                  <span className="co-chat__bridge-card-title">{notice.title}</span>
-                  <span className="co-chat__bridge-card-sub">{notice.subtitle}</span>
+          {/* Conversation Stream (Exact match with .chat-panel__messages) */}
+          <div
+            className="chat-panel__messages co-chat__stream"
+            ref={scrollContainerRef}
+            onScroll={handleStreamScroll}
+          >
+            {visibleTurns.length === 0 && !conversation.busy && bridgeNotices.length === 0 && (
+              <div className="chat-panel__empty-state">
+                <div className="chat-panel__empty-ambient-glow" aria-hidden="true" />
+                <div className="chat-panel__empty-sparkle">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" />
+                  </svg>
+                </div>
+                <div className="chat-panel__empty-title">
+                  Talk to {activeDisplayName}
+                </div>
+                <div className="chat-panel__empty-desc">
+                  {activeAgentId === 'ops'
+                    ? 'Coordinate strategy, update department dashboards, or type @Growth, @Product, @Sales, or @Engineering to run tasks in parallel.'
+                    : activeAgent?.role ||
+                      `Direct ${activeDisplayName} to produce deliverables for ${channelMeta.shortLabel}.`}
+                </div>
+                <div className="chat-panel__empty-suggestions">
+                  {starterPrompts.map((prompt, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      className="chat-panel__empty-suggestion-pill"
+                      onClick={() => handleSend(prompt)}
+                    >
+                      <span className="chat-panel__empty-suggestion-arrow">↳</span>
+                      <span>{prompt}</span>
+                    </button>
+                  ))}
                 </div>
               </div>
+            )}
+
+            {visibleTurns.map((turn) => (
+              <AgentaTurnRow
+                key={turn.id}
+                turn={turn}
+                agent={activeAgent}
+                waitingOnUser={conversation.hitlPending}
+                onRewind={null}
+                onOpenFile={(filePath) => {
+                  if (!filePath) return;
+                  if (typeof onOpenFile === 'function') {
+                    onOpenFile(filePath, activeAgentId, channelMeta.id);
+                  } else if (typeof window !== 'undefined') {
+                    window.dispatchEvent(
+                      new CustomEvent('crbn:open-chat-file', {
+                        detail: {
+                          path: filePath,
+                          agentId: activeAgentId,
+                          department: channelMeta.id,
+                        },
+                      })
+                    );
+                  }
+                }}
+                onOpenMcpSetup={() => setIsMcpModalOpen(true)}
+                onOpenModelSetup={() => setIsAgentModelSelectorOpen(true)}
+              />
+            ))}
+
+            {/* Inline Parallel Bridge Notices (@Engineering or Engineering -> COS wakeups) */}
+            {bridgeNotices.map((notice) => (
+              <div key={notice.id} className="co-chat__bridge-card">
+                <div className="co-chat__bridge-card-left">
+                  <DepartmentSquircleIcon id="engineering" size={24} />
+                  <div className="co-chat__bridge-card-text">
+                    <span className="co-chat__bridge-card-title">{notice.title}</span>
+                    <span className="co-chat__bridge-card-sub">{notice.subtitle}</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="co-chat__bridge-jump"
+                  onClick={() => onSelectDepartment?.('engineering')}
+                >
+                  {isEngineeringRunning ? 'View live code' : 'Open Engineering'}
+                </button>
+              </div>
+            ))}
+
+            <div ref={messagesEndRef} />
+          </div>
+
+          {showScrollToBottom && (
+            <div className="chat-panel__scroll-bottom-anchor">
               <button
                 type="button"
-                className="co-chat__bridge-jump"
-                onClick={() => onSelectDepartment?.('engineering')}
+                className="chat-panel__scroll-bottom-btn"
+                onClick={handleScrollToBottomClick}
+                title="Scroll to bottom"
+                aria-label="Scroll to bottom"
               >
-                {isEngineeringRunning ? 'View live code' : 'Open Engineering'}
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="12" y1="4" x2="12" y2="20" />
+                  <polyline points="19 13 12 20 5 13" />
+                </svg>
               </button>
             </div>
-          ))}
-
-          <div ref={messagesEndRef} />
-        </div>
-
+          )}
         {/* Agenta HITL Approval / Secret / OAuth / Queue Docks */}
         <div className="co-chat__docks">
           <AgentaQueuedMessagesDock
@@ -770,14 +1348,14 @@ export default function CompanyChatPanel({
           <AgentaLocalModelNotice
             isLocalOnly={isLocalOnlyModel}
             modelLabel={effectiveModelId}
-            onSwitchModel={onOpenModelSelector}
+            onSwitchModel={() => setIsAgentModelSelectorOpen(true)}
           />
 
           <AgentaModelSetupBanner
             modelBlocked={modelBlocked}
             refusalBanner={conversation.refusalBanner}
             modelLabel={effectiveModelId}
-            onOpenModelSetup={onOpenModelSelector}
+            onOpenModelSetup={() => setIsAgentModelSelectorOpen(true)}
             onRetryFailedText={(failedText) => {
               conversation.clearRefusalBanner();
               setComposerText(failedText);
@@ -829,8 +1407,8 @@ export default function CompanyChatPanel({
               <button
                 type="button"
                 className="chat-panel__reconnect-btn"
-                onClick={() => onOpenModelSelector?.()}
-                title="Choose or connect a model"
+                onClick={() => setIsAgentModelSelectorOpen(true)}
+                title={`Choose a model for ${activeAgent?.name || 'this agent'}`}
               >
                 <span>✦ Select model</span>
               </button>
@@ -895,10 +1473,10 @@ export default function CompanyChatPanel({
               }}
               placeholder={
                 conversation.busy
-                  ? `Queue follow-up for ${channelMeta.leadName}…`
-                  : chatChannelDept === 'hq'
+                  ? `Queue follow-up for ${activeDisplayName}…`
+                  : activeAgentId === 'ops'
                   ? 'Ask Chief of Staff, or type @ to message a Department Lead…'
-                  : `Message ${channelMeta.leadName} (or type @HQ for Chief of Staff)…`
+                  : `Message ${activeDisplayName}…`
               }
             />
 
@@ -958,8 +1536,8 @@ export default function CompanyChatPanel({
                 <button
                   type="button"
                   className="chat-panel__model-pill"
-                  onClick={() => onOpenModelSelector?.()}
-                  title="Change active model"
+                  onClick={() => setIsAgentModelSelectorOpen(true)}
+                  title={`Change model for ${activeAgent?.name || 'this agent'}`}
                 >
                   <span className="chat-panel__model-pill-icon">✦</span>
                   <span className="chat-panel__model-name">
@@ -975,27 +1553,14 @@ export default function CompanyChatPanel({
                   modelObj={currentModelObj}
                   models={models}
                   selectedModel={effectiveModelId}
-                  selectedEffort={reasoningEffort || liveSpec?.reasoningEffort}
-                  onSelectEffort={onSelectReasoningEffort}
+                  selectedEffort={liveSpec?.reasoningEffort || reasoningEffort}
+                  onSelectEffort={handleSelectAgentEffort}
                   mcpCount={connectedMcpCount}
                   onOpenMcp={() => setIsMcpModalOpen(true)}
                   pluginsCount={activePluginsCount}
                   onOpenPlugins={() => setIsPluginsModalOpen(true)}
                 />
 
-                {chatChannelDept !== 'hq' && (
-                  <span className="co-composer__target-pill">
-                    <span>@{channelMeta.shortLabel}</span>
-                    <button
-                      type="button"
-                      className="co-composer__target-reset"
-                      onClick={() => setChatChannelDept('hq')}
-                      title="Switch back to Chief of Staff"
-                    >
-                      ✕
-                    </button>
-                  </span>
-                )}
               </div>
 
               <div className="chat-panel__input-footer-right">
@@ -1066,6 +1631,20 @@ export default function CompanyChatPanel({
         projectName={projectName}
         onReloadPlugins={onReloadPlugins}
       />
+
+      <ModelSelector
+        isOpen={isAgentModelSelectorOpen}
+        onClose={() => setIsAgentModelSelectorOpen(false)}
+        selectedModel={effectiveModelId}
+        onSelectModel={(mId) => {
+          void handleSelectAgentModel(mId);
+          setIsAgentModelSelectorOpen(false);
+        }}
+        models={models}
+        providers={providers}
+        onRefreshModels={onRefreshModels}
+      />
+      </div>
     </div>
   );
 }

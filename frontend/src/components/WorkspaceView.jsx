@@ -73,10 +73,108 @@ export default function WorkspaceView({
   dashboardUpdateSignal = null,
   runningDepartments = {},
   cosNotificationSignal = null,
+  agentSpecUpdateSignal = null,
   onOpenModelSelector = null,
   onSendTaskToEngineering = null,
 }) {
+  const resolvedProjectName = projectName || _projectName;
   const [localChatBusy, setLocalChatBusy] = useState({});
+  const [selectedAgentByDept, setSelectedAgentByDept] = useState({});
+  const [openFileRequest, setOpenFileRequest] = useState(null);
+  const [customSplitWidth, setCustomSplitWidth] = useState(null);
+  const [localSpecSyncEvent, setLocalSpecSyncEvent] = useState(null);
+  const [companyAgents, setCompanyAgents] = useState([]);
+
+  useEffect(() => {
+    setSelectedAgentByDept({});
+    setOpenFileRequest(null);
+    setLocalSpecSyncEvent(null);
+    setCompanyAgents([]);
+  }, [resolvedProjectName]);
+
+  const handleAgentSpecSynced = useCallback((agentId, spec, source) => {
+    if (!agentId || !spec) return;
+    setLocalSpecSyncEvent({
+      agentId,
+      spec,
+      source,
+      seq: Date.now() + Math.random(),
+    });
+  }, []);
+
+  const effectiveAgentSpecEvent = useMemo(() => {
+    if (!localSpecSyncEvent) return agentSpecUpdateSignal;
+    if (!agentSpecUpdateSignal) return localSpecSyncEvent;
+    return (agentSpecUpdateSignal.seq || 0) > (localSpecSyncEvent.seq || 0)
+      ? agentSpecUpdateSignal
+      : localSpecSyncEvent;
+  }, [localSpecSyncEvent, agentSpecUpdateSignal]);
+
+  const handleOpenFileFromChat = useCallback(
+    (filePath, agentId = null, department = null) => {
+      if (!filePath || typeof filePath !== 'string') return;
+      setOpenFileRequest({
+        path: filePath,
+        agentId: agentId || selectedAgentByDept[department || activeDepartment] || null,
+        department: department || activeDepartment,
+        timestamp: Date.now(),
+      });
+    },
+    [activeDepartment, selectedAgentByDept]
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onCustomFileOpen = (evt) => {
+      const path = evt?.detail?.path;
+      if (path) {
+        handleOpenFileFromChat(path, evt?.detail?.agentId, evt?.detail?.department);
+      }
+    };
+    window.addEventListener('crbn:open-chat-file', onCustomFileOpen);
+    return () => window.removeEventListener('crbn:open-chat-file', onCustomFileOpen);
+  }, [handleOpenFileFromChat]);
+  const handleDepartmentChange = useCallback(
+    (nextDept) => {
+      if (!nextDept) return;
+      setSelectedAgentByDept((prev) => {
+        if (!prev[nextDept]) return prev;
+        const next = { ...prev };
+        delete next[nextDept];
+        return next;
+      });
+      onSelectDepartment?.(nextDept);
+    },
+    [onSelectDepartment]
+  );
+
+  const activeSelectedAgentId = selectedAgentByDept[activeDepartment] || null;
+  const handleSelectActiveAgent = useCallback(
+    (agentId) => {
+      setSelectedAgentByDept((prev) => ({
+        ...prev,
+        [activeDepartment]: agentId || null,
+      }));
+    },
+    [activeDepartment]
+  );
+  const handleNavigateToAgent = useCallback(
+    (targetDept, targetAgentId = null) => {
+      if (!targetDept) return;
+      setSelectedAgentByDept((prev) => ({
+        ...prev,
+        [targetDept]: targetAgentId || null,
+      }));
+      if (targetDept !== activeDepartment) {
+        onSelectDepartment?.(targetDept);
+      }
+    },
+    [activeDepartment, onSelectDepartment]
+  );
+  const showEngineeringBuilderChat =
+    activeDepartment === 'engineering' &&
+    (!activeSelectedAgentId || activeSelectedAgentId === 'engineering');
+
   const handleCompanyChatStatus = useCallback(({ department, busy, hitlCount }) => {
     setLocalChatBusy((prev) => {
       const prevEntry = prev[department];
@@ -84,7 +182,6 @@ export default function WorkspaceView({
       return { ...prev, [department]: { busy, hitlCount } };
     });
   }, []);
-
   const mergedRunningDepts = useMemo(() => {
     const next = { ...runningDepartments };
     for (const [dept, st] of Object.entries(localChatBusy)) {
@@ -128,13 +225,13 @@ export default function WorkspaceView({
   const handleMouseMove = useCallback((e) => {
     if (!isDragging.current) return;
 
-    // Account for the 16px padding on the left of the workspace
     let newWidth = e.clientX;
-    const minWidth = Math.max(360, window.innerWidth * 0.25);
+    const minWidth = Math.max(320, window.innerWidth * 0.22);
     const maxWidth = Math.min(window.innerWidth - 320, window.innerWidth * 0.8);
     if (newWidth < minWidth) newWidth = minWidth;
     if (newWidth > maxWidth) newWidth = maxWidth;
 
+    setCustomSplitWidth(newWidth);
     if (leftPanelRef.current) {
       leftPanelRef.current.style.width = `${newWidth}px`;
     }
@@ -157,17 +254,24 @@ export default function WorkspaceView({
           className="workspace__left"
           ref={leftPanelRef}
           style={{
-            width: isSessionsDrawerOpen && activeDepartment === 'engineering' ? '46%' : '40%',
-            minWidth: isSessionsDrawerOpen && activeDepartment === 'engineering' ? 540 : 360,
+            width: customSplitWidth
+              ? `${customSplitWidth}px`
+              : isSessionsDrawerOpen
+              ? '46%'
+              : '40%',
+            minWidth: 320,
           }}
         >
           <div
             style={{
-              display: activeDepartment === 'engineering' ? 'flex' : 'none',
+              display: showEngineeringBuilderChat ? 'flex' : 'none',
               flexDirection: 'column',
               width: '100%',
+              maxWidth: '100%',
+              minWidth: 0,
               height: '100%',
               minHeight: 0,
+              overflow: 'hidden',
             }}
           >
           <ChatPanel
@@ -227,23 +331,35 @@ export default function WorkspaceView({
             onDeleteSession={onDeleteSession}
             onRenameSession={onRenameSession}
             availableCommands={availableCommands}
+            onOpenFile={(filePath) => handleOpenFileFromChat(filePath, 'engineering', 'engineering')}
+            companyAgents={companyAgents}
+            onNavigateToAgent={handleNavigateToAgent}
           />
           </div>
           <div
             style={{
-              display: activeDepartment !== 'engineering' ? 'flex' : 'none',
+              display: !showEngineeringBuilderChat ? 'flex' : 'none',
               flexDirection: 'column',
               width: '100%',
+              maxWidth: '100%',
+              minWidth: 0,
               height: '100%',
               minHeight: 0,
+              overflow: 'hidden',
             }}
           >
             <CompanyChatPanel
-              projectName={projectName || _projectName}
+              projectName={resolvedProjectName}
               activeDepartment={activeDepartment}
-              onSelectDepartment={onSelectDepartment}
+              onSelectDepartment={handleDepartmentChange}
+              selectedAgentId={activeSelectedAgentId}
+              onSelectAgentId={handleSelectActiveAgent}
+              onNavigateToAgent={handleNavigateToAgent}
+              onCompanyAgentsLoaded={setCompanyAgents}
               selectedModel={selectedModel}
               models={models}
+              providers={providers}
+              onRefreshModels={onRefreshModels}
               reasoningEffort={reasoningEffort}
               onSelectReasoningEffort={onSelectReasoningEffort}
               onOpenModelSelector={onOpenModelSelector}
@@ -256,6 +372,11 @@ export default function WorkspaceView({
               pluginsState={pluginsState}
               onReloadPlugins={onReloadPlugins}
               contextTelemetry={contextTelemetry}
+              isSessionsDrawerOpen={isSessionsDrawerOpen}
+              onToggleSessionsDrawer={onToggleSessionsDrawer}
+              onOpenFile={handleOpenFileFromChat}
+              agentSpecSyncEvent={effectiveAgentSpecEvent}
+              onAgentSpecSynced={(agId, spec) => handleAgentSpecSynced(agId, spec, 'chat')}
             />
           </div>
         </div>
@@ -272,14 +393,22 @@ export default function WorkspaceView({
             isAgentRunning={isEngRunning}
             runningDepartments={mergedRunningDepts}
             activeDepartment={activeDepartment}
-            onSelectDepartment={onSelectDepartment}
+            onSelectDepartment={handleDepartmentChange}
+            selectedAgentId={activeSelectedAgentId}
+            onSelectAgentId={handleSelectActiveAgent}
+            onNavigateToAgent={handleNavigateToAgent}
             dashboardUpdateSignal={dashboardUpdateSignal}
             selectedModel={selectedModel}
             reasoningEffort={reasoningEffort}
             onSelectReasoningEffort={onSelectReasoningEffort}
             models={models}
+            providers={providers}
+            onRefreshModels={onRefreshModels}
             onOpenModelSelector={onOpenModelSelector}
             onSendTaskToEngineering={onSendTaskToEngineering}
+            openFileRequest={openFileRequest}
+            agentSpecSyncEvent={effectiveAgentSpecEvent}
+            onAgentSpecSynced={(agId, spec) => handleAgentSpecSynced(agId, spec, 'panel')}
           />
         </div>
       </div>

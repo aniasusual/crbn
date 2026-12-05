@@ -1,0 +1,124 @@
+.ag-media-viewer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: none;
+  background: var(--app-surface);
+  padding: 10px;
+}
+
+.ag-media-viewer--compact {
+  padding: 8px;
+  margin-bottom: 4px;
+}
+
+.ag-media-viewer__stage {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #121417;
+}
+
+.ag-media-viewer__video,
+.ag-media-viewer__image {
+  width: 100%;
+  max-height: 460px;
+  object-fit: contain;
+  display: block;
+}
+
+.ag-media-viewer--compact .ag-media-viewer__video,
+.ag-media-viewer--compact .ag-media-viewer__image {
+  max-height: 260px;
+}
+
+.ag-media-viewer__pdf {
+  width: 100%;
+  height: 440px;
+  border: none;
+  background: #ffffff;
+}
+
+.ag-media-viewer--compact .ag-media-viewer__pdf {
+  height: 260px;
+}
+
+.ag-media-viewer__audio {
+  width: 100%;
+  padding: 12px;
+}
+
+.ag-media-viewer__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.ag-media-viewer__filename {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.ag-media-viewer__controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ag-media-viewer__btn,
+.ag-media-viewer__link {
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: none;
+  background: var(--app-surface-card);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 540;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 130ms ease;
+}
+
+.ag-media-viewer__btn:hover:not(:disabled),
+.ag-media-viewer__link:hover {
+  background: var(--app-surface-hover);
+}
+
+.ag-media-viewer__btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.ag-media-viewer__counter {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+.ag-media-ext-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  background: var(--status-blue-bg);
+  color: var(--status-blue-fg);
+  vertical-align: middle;
+  flex-shrink: 0;
+}

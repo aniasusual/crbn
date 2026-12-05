@@ -3,11 +3,21 @@
   font-size: 14.5px;
   line-height: 1.65;
   color: rgba(255, 255, 255, 0.9);
+  white-space: normal;
   word-break: break-word;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .markdown-body p {
   margin: 0 0 8px 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .markdown-body p:last-child {
@@ -43,6 +53,47 @@
 
 .markdown-body li {
   margin-bottom: 3px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.markdown-body a,
+.markdown-body .chat-md-link {
+  color: #828fff;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  transition: color 0.12s ease;
+}
+
+.markdown-body a:hover,
+.markdown-body .chat-md-link:hover {
+  color: #a5b4fc;
+}
+
+.markdown-body .chat-md-file-link {
+  color: #9ba5f5;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.markdown-body .chat-md-file-link:hover {
+  color: #c7d2fe;
+  text-decoration-style: solid;
+}
+
+.markdown-body .chat-md-blocked-link {
+  color: rgba(255, 255, 255, 0.42);
+  cursor: not-allowed;
 }
 
 .markdown-body pre {
@@ -51,10 +102,13 @@
   border-radius: 8px;
   padding: 10px 12px;
   overflow-x: auto;
+  max-width: 100%;
+  box-sizing: border-box;
   font-family: var(--font-mono, ui-monospace, "SF Mono", monospace);
   font-size: 12px;
   line-height: 1.5;
   margin: 8px 0;
+  white-space: pre;
 }
 
 .markdown-body code {
@@ -65,6 +119,25 @@
   border-radius: 4px;
   padding: 1px 5px;
   color: #e2e8f0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.markdown-body .chat-md-inline-file {
+  cursor: pointer;
+  color: #a5b4fc;
+  background: rgba(94, 106, 210, 0.16);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 3px;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.markdown-body .chat-md-inline-file:hover {
+  color: #e0e7ff;
+  background: rgba(94, 106, 210, 0.28);
+  text-decoration-style: solid;
 }
 
 .markdown-body pre code {
@@ -72,6 +145,9 @@
   border: none;
   padding: 0;
   font-size: 12px;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
 }
 
 .markdown-body blockquote {
@@ -81,11 +157,17 @@
   margin: 8px 0;
   padding: 8px 12px;
   color: rgba(255, 255, 255, 0.68);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .markdown-body table {
   border-collapse: collapse;
-  width: 100%;
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
   margin: 8px 0;
   font-size: 12.5px;
 }
@@ -95,6 +177,8 @@
   border: none;
   padding: 6px 10px;
   text-align: left;
+  word-break: normal;
+  overflow-wrap: break-word;
 }
 
 .markdown-body th {

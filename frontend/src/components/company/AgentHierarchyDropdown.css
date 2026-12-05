@@ -1,0 +1,267 @@
+/* =========================================================
+   80degrees — Agent Hierarchy Dropdown
+   Matches ChatHeaderActionsMenu & Monochrome Studio Tokens
+   (100% Opaque Surface across Light, Evening & Dark Modes)
+   ========================================================= */
+
+.co-agent-tree {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.co-agent-tree__trigger {
+  border: none;
+  box-shadow: none;
+  cursor: pointer;
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  background: var(--app-surface-card);
+  color: var(--ink);
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.co-agent-tree__trigger:hover,
+.co-agent-tree__trigger.is-open {
+  background: var(--app-surface-hover);
+  color: var(--ink);
+}
+
+.co-agent-tree__trigger-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.co-agent-tree__chevron {
+  flex-shrink: 0;
+  color: var(--ink-3);
+  transition: transform 0.15s ease, color 0.15s ease;
+}
+
+.co-agent-tree__trigger:hover .co-agent-tree__chevron,
+.co-agent-tree__chevron.is-open {
+  color: var(--ink);
+}
+
+.co-agent-tree__chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.co-agent-tree__popover {
+  position: fixed;
+  z-index: 9999;
+  width: 296px;
+  max-width: calc(100vw - 24px);
+  padding: 10px;
+  border-radius: 14px;
+  /* 100% solid opaque surface over --app-bg with subtle card elevation */
+  background-color: var(--app-bg);
+  background-image: linear-gradient(var(--app-surface-card), var(--app-surface-card));
+  border: 1px solid var(--app-surface-hover);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.14);
+  color: var(--ink);
+  font-family: var(--font-sans, 'Plus Jakarta Sans', -apple-system, sans-serif);
+  box-sizing: border-box;
+  user-select: none;
+  animation: crbnAgentTreeFadeIn 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes crbnAgentTreeFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.co-agent-tree__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 6px 4px;
+}
+
+.co-agent-tree__title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-2);
+  letter-spacing: -0.01em;
+}
+
+.co-agent-tree__count {
+  font-family: var(--font-mono, 'JetBrains Mono', ui-monospace, monospace);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ink-3);
+  background: var(--app-surface-card);
+  padding: 1px 6px;
+  border-radius: 9999px;
+}
+
+.co-agent-tree__divider {
+  height: 1px;
+  background: var(--app-surface-card);
+  margin: 4px 2px 6px;
+}
+
+.co-agent-tree__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 384px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--app-scrollbar) transparent;
+}
+
+.co-agent-tree__list::-webkit-scrollbar {
+  width: 4px;
+}
+
+.co-agent-tree__list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.co-agent-tree__list::-webkit-scrollbar-thumb {
+  background: var(--app-scrollbar);
+  border-radius: 9999px;
+}
+
+.co-agent-tree__row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.co-agent-tree__row:hover {
+  background: var(--app-surface-hover);
+  color: var(--ink);
+}
+
+.co-agent-tree__row.is-active {
+  background: var(--app-surface-active);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.co-agent-tree__guides {
+  display: inline-flex;
+  align-self: stretch;
+  align-items: center;
+  flex-shrink: 0;
+  margin-right: -2px;
+}
+
+.co-agent-tree__guide-col {
+  position: relative;
+  width: 15px;
+  align-self: stretch;
+}
+
+.co-agent-tree__guide-col.has-line::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: -3px;
+  bottom: -3px;
+  width: 1px;
+  background: var(--app-surface-active);
+}
+
+.co-agent-tree__branch {
+  position: relative;
+  width: 14px;
+  align-self: stretch;
+}
+
+/* Vertical spine segment (`│` for middle siblings, half-height `└` for last sibling) */
+.co-agent-tree__branch::before {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: -3px;
+  bottom: -3px;
+  width: 1px;
+  background: var(--app-surface-active);
+}
+
+.co-agent-tree__branch.is-last::before {
+  bottom: 50%;
+}
+
+/* Horizontal connector arm (`─`) */
+.co-agent-tree__branch::after {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 50%;
+  width: 7px;
+  height: 1px;
+  background: var(--app-surface-active);
+}
+
+.co-agent-tree__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--app-surface-card);
+  color: var(--ink-3);
+  font-family: var(--font-mono, 'JetBrains Mono', ui-monospace, monospace);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.co-agent-tree__row:hover .co-agent-tree__badge {
+  color: var(--ink-2);
+}
+
+.co-agent-tree__row.is-active .co-agent-tree__badge {
+  background: var(--red-subtle);
+  color: var(--red);
+}
+
+.co-agent-tree__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.co-agent-tree__check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--red);
+}

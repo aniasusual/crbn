@@ -94,11 +94,11 @@ export function onAuthUnauthorized(listener) {
   return () => unauthorizedListeners.delete(listener);
 }
 
-function notifyUnauthorized() {
+function notifyUnauthorized(reason = 'Your session expired. Please sign in again.') {
   writePersistedAuth(null);
   for (const fn of unauthorizedListeners) {
     try {
-      fn();
+      fn(reason);
     } catch {}
   }
 }
@@ -183,10 +183,11 @@ export function installAuthFetchInterceptor() {
 
     const isPublicAuthRoute =
       parsedUrl.pathname.startsWith('/api/auth/') &&
-      parsedUrl.pathname !== '/api/auth/ws-ticket';
+      parsedUrl.pathname !== '/api/auth/ws-ticket' &&
+      parsedUrl.pathname !== '/api/auth/refresh';
 
     if (res.status === 401 && !isPublicAuthRoute) {
-      notifyUnauthorized();
+      notifyUnauthorized('Your session expired. Please sign in again.');
     }
     return res;
   };
@@ -265,11 +266,16 @@ export async function bootstrapAuthSession() {
     const sessData = sessRes.ok ? await sessRes.json().catch(() => null) : null;
 
     if (sessData?.authenticated && sessData?.user) {
+      if (sessData.sessionToken) {
+        memorySessionToken = sessData.sessionToken;
+      }
       if (sessData.csrfToken) {
         memoryCsrfToken = sessData.csrfToken;
+      }
+      if (memorySessionToken || memoryCsrfToken) {
         writePersistedAuth({
           sessionToken: memorySessionToken,
-          csrfToken: sessData.csrfToken,
+          csrfToken: memoryCsrfToken,
           expiresAt: sessData.expiresAt,
         });
       }
@@ -353,6 +359,84 @@ export async function signOutSession() {
     });
   } catch {}
   writePersistedAuth(null);
+}
+
+let activeRefreshInFlight = null;
+
+/**
+ * Renews the current session's sliding 30-day TTL on the backend (`POST /api/auth/refresh`),
+ * updating persisted `expiresAt` and `Set-Cookie`, or triggers auto-logout if expired/revoked.
+ */
+export async function refreshAuthSession() {
+  if (activeRefreshInFlight) return activeRefreshInFlight;
+  activeRefreshInFlight = (async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      if (res.status === 401) {
+        return null;
+      }
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => null);
+      if (data?.authenticated && data?.user) {
+        writePersistedAuth({
+          sessionToken: data.sessionToken || memorySessionToken,
+          csrfToken: data.csrfToken || memoryCsrfToken,
+          expiresAt: data.expiresAt || null,
+        });
+        return data;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      activeRefreshInFlight = null;
+    }
+  })();
+  return activeRefreshInFlight;
+}
+
+/**
+ * Starts background session renewal (every 30m + on tab/app focus after >5m idle)
+ * so active sessions never expire mid-work and revoked/expired sessions log out promptly.
+ */
+export function startSessionKeepAlive() {
+  if (typeof window === 'undefined') return () => {};
+  let lastRefreshAt = Date.now();
+  const FOCUS_THROTTLE_MS = 5 * 60 * 1000;
+  const INTERVAL_MS = 30 * 60 * 1000;
+
+  const maybeRefresh = () => {
+    const persisted = readPersistedAuth();
+    if (!persisted && !memorySessionToken) {
+      notifyUnauthorized('Your session expired. Please sign in again.');
+      return;
+    }
+    if (Date.now() - lastRefreshAt < FOCUS_THROTTLE_MS) return;
+    lastRefreshAt = Date.now();
+    void refreshAuthSession();
+  };
+
+  const onVisibilityOrFocus = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    maybeRefresh();
+  };
+
+  const timer = window.setInterval(() => {
+    lastRefreshAt = Date.now();
+    void refreshAuthSession();
+  }, INTERVAL_MS);
+
+  window.addEventListener('focus', onVisibilityOrFocus);
+  document.addEventListener('visibilitychange', onVisibilityOrFocus);
+
+  return () => {
+    window.clearInterval(timer);
+    window.removeEventListener('focus', onVisibilityOrFocus);
+    document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+  };
 }
 
 export function buildOAuthStartUrl(provider) {
@@ -472,4 +556,55 @@ export async function resolveAuthenticatedWsUrl(baseUrl = WS_BASE_URL) {
     }
   } catch {}
   return baseUrl;
+}
+
+/**
+ * Fetches a protected backend binary resource (`/api/...`) through the authenticated
+ * `window.fetch` interceptor (`Authorization: Bearer ...`) and returns a local `blob:` URL
+ * safe for `<video>`, `<img>`, `<iframe pdf>`, and `<audio>` elements across origins/Electron.
+ */
+export async function fetchAuthenticatedBlobUrl(targetUrl, signal = undefined) {
+  const res = await fetch(targetUrl, signal ? { signal } : undefined);
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const errJson = await res.json();
+      detail = errJson?.detail || errJson?.error || detail;
+    } catch {}
+    throw new Error(detail);
+  }
+  const rawBlob = await res.blob();
+  const headerMime = res.headers.get('content-type')?.split(';')[0]?.trim();
+  const blob =
+    headerMime && (!rawBlob.type || rawBlob.type === 'application/octet-stream')
+      ? new Blob([rawBlob], { type: headerMime })
+      : rawBlob;
+  return {
+    objectUrl: URL.createObjectURL(blob),
+    mimeType: blob.type || headerMime || 'application/octet-stream',
+    size: blob.size,
+  };
+}
+
+/**
+ * Downloads a protected backend binary resource via authenticated `fetch` + temporary `blob:`
+ * anchor click so downloads never open a raw tab without `Authorization: Bearer`.
+ */
+export async function downloadAuthenticatedUrl(targetUrl, suggestedFilename = 'download') {
+  const { objectUrl } = await fetchAuthenticatedBlobUrl(targetUrl);
+  try {
+    const a = document.createElement('a');
+    a.href = objectUrl;
+    a.download = suggestedFilename || 'download';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  } finally {
+    setTimeout(() => {
+      try {
+        URL.revokeObjectURL(objectUrl);
+      } catch {}
+    }, 10_000);
+  }
 }

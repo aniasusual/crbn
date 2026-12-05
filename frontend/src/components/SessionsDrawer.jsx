@@ -228,14 +228,30 @@ export default function SessionsDrawer({
 
                     {/* Meta Info */}
                     <div className="sessions-drawer__item-meta">
-                      <span className="sessions-drawer__item-count">
-                        {session.messageCount || 0} {session.messageCount === 1 ? 'msg' : 'msgs'}
-                      </span>
-                      {session.modified && (
+                      {typeof session.messageCount === 'number' ? (
+                        <span className="sessions-drawer__item-count">
+                          {session.messageCount} {session.messageCount === 1 ? 'event' : 'events'}
+                        </span>
+                      ) : session.subtitle ? (
+                        <span
+                          className="sessions-drawer__item-count"
+                          style={{
+                            maxWidth: 140,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {session.subtitle}
+                        </span>
+                      ) : (
+                        <span className="sessions-drawer__item-count">Saved thread</span>
+                      )}
+                      {(session.modified || session.updatedAt || session.createdAt) && (
                         <>
                           <span className="sessions-drawer__item-dot">•</span>
                           <span className="sessions-drawer__item-time">
-                            {formatTimeAgo(session.modified)}
+                            {formatTimeAgo(session.modified || session.updatedAt || session.createdAt)}
                           </span>
                         </>
                       )}

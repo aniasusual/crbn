@@ -18,6 +18,7 @@ import { getSubagentSessionData, isSubagentTool, normalizeSubagentName } from '.
 import AttachmentRibbon from './AttachmentRibbon';
 import { useMediaAttachments } from '../hooks/useMediaAttachments';
 import { API_BASE_URL } from '../config';
+import AgentHierarchyDropdown from './company/AgentHierarchyDropdown';
 import './ChatPanel.css';
 import PlanProposalCard from './PlanProposalCard';
 import SessionsDrawer from './SessionsDrawer';
@@ -249,7 +250,7 @@ export default function ChatPanel({
   contextTelemetry,
   onStopAgent,
   todoState = null,
-  _checkpointTimeline = [],
+  checkpointTimeline = [],
   onRewindToStep = null,
   input: controlledInput,
   onInputChange,
@@ -258,7 +259,7 @@ export default function ChatPanel({
   activeBranch = 'main',
   branches = [],
   onSelectBranch,
-  _onCreateBranch,
+  onCreateBranch,
   onDeleteBranch,
   onBranchFromStep,
   mcpState = null,
@@ -282,10 +283,14 @@ export default function ChatPanel({
   onDeleteSession = null,
   onRenameSession = null,
   availableCommands = [],
+  onOpenFile = null,
+  companyAgents = [],
+  onNavigateToAgent = null,
 }) {
   const textareaRef = useRef(null);
   const [undoToast, setUndoToast] = useState(null);
   const undoToastTimerRef = useRef(null);
+  const [localInput, setLocalInput] = useState('');
   const input = controlledInput !== undefined ? controlledInput : localInput;
   const setInput = onInputChange || setLocalInput;
   const effectiveProjectName = projectName || _projectName;
@@ -718,7 +723,8 @@ export default function ChatPanel({
       if (existing) {
         onSelectBranch?.(args);
       } else {
-        const latestStepId = checkpointTimeline?.[checkpointTimeline.length - 1]?.id;
+        const latestStep = checkpointTimeline?.[checkpointTimeline.length - 1];
+        const latestStepId = latestStep?.step_id || latestStep?.id;
         if (latestStepId && onCreateBranch) {
           onCreateBranch(args, latestStepId, activeBranch);
         } else {
@@ -980,10 +986,20 @@ export default function ChatPanel({
       <div className="chat-panel__content-area">
         <div className="chat-panel__header">
           <div className="chat-panel__header-left">
-            <span className="chat-panel__dept-chip">
-              <span className={`chat-panel__dept-dot ${isConnected ? 'is-online' : ''}`} />
-              <span>Engineering</span>
-            </span>
+            {typeof onNavigateToAgent === 'function' ? (
+              <AgentHierarchyDropdown
+                activeAgentId="engineering"
+                companyAgents={companyAgents}
+                busy={Boolean(isAgentRunning)}
+                online={Boolean(isConnected)}
+                onNavigate={onNavigateToAgent}
+              />
+            ) : (
+              <span className="chat-panel__dept-chip">
+                <span className={`chat-panel__dept-dot ${isConnected ? 'is-online' : ''}`} />
+                <span>Engineering</span>
+              </span>
+            )}
           </div>
           <div className="chat-panel__header-right">
             <button
@@ -1174,6 +1190,7 @@ export default function ChatPanel({
                   }}
                   onRewindToStep={onRewindToStep}
                   onBranchFromStep={(stepId, name) => onBranchFromStep?.(stepId, name, activeBranch)}
+                  onOpenFile={onOpenFile}
                 />
               </div>
             );
@@ -1283,7 +1300,7 @@ export default function ChatPanel({
           <button
             type="button"
             className="chat-panel__context-alert-btn"
-            onClick={() => setIsClearPopoverOpen(true)}
+            onClick={handleExecuteClear}
           >
             Clear Context
           </button>

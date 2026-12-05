@@ -711,28 +711,74 @@ export default function WelcomeView({
     findModelInCatalog(models, selectedModel) ||
     (selectedModel ? { name: selectedModel, compatibility_label: 'Optimal' } : null);
 
+  const extractProjectTargetName = (arg1, arg2) => {
+    if (typeof arg1 === 'string' && arg1.trim()) return arg1.trim();
+    if (typeof arg2 === 'string' && arg2.trim()) return arg2.trim();
+    for (const candidate of [arg1, arg2]) {
+      if (!candidate || typeof candidate !== 'object' || 'stopPropagation' in candidate) continue;
+      if (typeof candidate.name === 'string' && candidate.name.trim()) {
+        return candidate.name.trim();
+      }
+      if (
+        candidate.data &&
+        typeof candidate.data === 'object' &&
+        typeof candidate.data.name === 'string' &&
+        candidate.data.name.trim()
+      ) {
+        return candidate.data.name.trim();
+      }
+      if (typeof candidate.key === 'string' && candidate.key.trim()) {
+        return candidate.key.trim();
+      }
+    }
+    return '';
+  };
+
   const handleDeleteProject = async (arg1, arg2) => {
-    const e = (arg1 && typeof arg1 === 'object' && 'stopPropagation' in arg1) ? arg1 : ((arg2 && typeof arg2 === 'object' && 'stopPropagation' in arg2) ? arg2 : null);
-    const name = typeof arg1 === 'string' ? arg1 : (typeof arg2 === 'string' ? arg2 : '');
+    const e =
+      arg1 && typeof arg1 === 'object' && 'stopPropagation' in arg1
+        ? arg1
+        : arg2 && typeof arg2 === 'object' && 'stopPropagation' in arg2
+        ? arg2
+        : null;
+    const name = extractProjectTargetName(arg1, arg2);
     if (e) e.stopPropagation();
     if (!name) return;
     if (!window.confirm(`Delete project "${name}"? This removes its files.`)) return;
     try {
-      await fetch(`${API_BASE_URL}/api/projects/${encodeURIComponent(name)}`, { method: 'DELETE' });
+      const res = await fetch(`${API_BASE_URL}/api/projects/${encodeURIComponent(name)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => null);
+        throw new Error(errBody?.detail || `HTTP ${res.status}`);
+      }
+      setProjects((prev) => prev.filter((p) => p.name !== name));
+      setCompanies((prev) =>
+        prev.filter((c) => String(c?.projectName || '').toLowerCase() !== name.toLowerCase())
+      );
       onDeleteProject?.(name);
       fetchProjects();
+      fetchCompanies();
     } catch (err) {
       console.error('Failed to delete project', err);
     }
   };
 
   const handleOpenInFinder = async (arg1, arg2) => {
-    const e = (arg1 && typeof arg1 === 'object' && 'stopPropagation' in arg1) ? arg1 : ((arg2 && typeof arg2 === 'object' && 'stopPropagation' in arg2) ? arg2 : null);
-    const name = typeof arg1 === 'string' ? arg1 : (typeof arg2 === 'string' ? arg2 : '');
+    const e =
+      arg1 && typeof arg1 === 'object' && 'stopPropagation' in arg1
+        ? arg1
+        : arg2 && typeof arg2 === 'object' && 'stopPropagation' in arg2
+        ? arg2
+        : null;
+    const name = extractProjectTargetName(arg1, arg2);
     if (e) e.stopPropagation();
     if (!name) return;
     try {
-      await fetch(`${API_BASE_URL}/api/projects/${encodeURIComponent(name)}/open-in-finder`, { method: 'POST' });
+      await fetch(`${API_BASE_URL}/api/projects/${encodeURIComponent(name)}/open-in-finder`, {
+        method: 'POST',
+      });
     } catch (err) {
       console.error('Failed to open project in finder', err);
     }

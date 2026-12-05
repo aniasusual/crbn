@@ -60,13 +60,27 @@ export function toolReferenceSlug(tool) {
   return typeof tool.slug === 'string' && tool.slug.trim() ? tool.slug.trim() : undefined;
 }
 
+const TEMPLATE_KEY_TO_AGENT_ID = {
+  'weekly-report': 'ops',
+  'seo-content-agent': 'growth',
+  'outbound-prospecting': 'sales',
+  'support-reply-drafter': 'support',
+  'pr-reviewer': 'qa',
+  'content-repurposer': 'copywriter',
+  'changelog-writer': 'changelog',
+  product: 'product',
+  creative: 'creative',
+  finance: 'finance',
+};
+
 /**
- * Resolves an agent from `allAgents` by its slug, id, templateKey, or workflowId.
+ * Resolves an agent from `allAgents` by its slug, id, templateKey, workflowId, or canonical template alias.
  */
 export function resolveAgentBySlug(slug, allAgents = []) {
   if (!slug || typeof slug !== 'string') return null;
   const clean = slug.trim().toLowerCase();
   const baseSlug = clean.replace(/-[a-z0-9]{6,12}$/, '');
+  const aliasId = TEMPLATE_KEY_TO_AGENT_ID[baseSlug] || TEMPLATE_KEY_TO_AGENT_ID[clean] || null;
   return (
     allAgents.find(
       (a) =>
@@ -75,11 +89,11 @@ export function resolveAgentBySlug(slug, allAgents = []) {
         (a.templateKey && a.templateKey.toLowerCase() === clean) ||
         (a.workflowId && a.workflowId.toLowerCase() === clean) ||
         (a.id && a.id.toLowerCase() === baseSlug) ||
-        (a.templateKey && a.templateKey.toLowerCase() === baseSlug)
+        (a.templateKey && a.templateKey.toLowerCase() === baseSlug) ||
+        (aliasId && a.id && a.id.toLowerCase() === aliasId)
     ) || null
   );
 }
-
 /**
  * Canonical slug for an agent in the company roster.
  */
@@ -301,8 +315,8 @@ export function SubagentList({
           resolvedAgent?.description ||
           resolvedAgent?.role ||
           '';
-        const isNotAnAgent = Boolean(slug && allAgents.length > 0 && !resolvedAgent);
-
+        const hasLiveRoster = allAgents.some((a) => Boolean(a?.workflowId));
+        const isNotAnAgent = Boolean(slug && hasLiveRoster && !resolvedAgent);
         return (
           <div
             key={keys[pos]}

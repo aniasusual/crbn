@@ -1,6 +1,16 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { API_BASE_URL } from '../config';
 import { getAgentaSessionHeaders } from '../lib/agenta-session';
+import MediaArtifactPreview, {
+  extractMediaPathsFromRecord,
+} from './company/MediaArtifactPreview';
+import { ConnectIntegrationModal } from './company/AgentaIntegrationsSection';
+import {
+  cleanHumanText,
+  distillArtifactTitle,
+  summarizeApprovalPayload,
+} from '../lib/dashboard-distiller';
+import './BlackboardPanel.css';
 
 const TASK_STATUS_GROUPS = [
   { key: 'in_progress', label: 'In progress', dotVar: 'var(--ag-run-status-processing)' },
@@ -23,13 +33,45 @@ const PRIORITY_STYLES = {
 
 const ARTIFACT_TYPE_LABELS = {
   git_milestone: { label: 'Git milestone', tone: 'success' },
+  release_notes: { label: 'Release notes', tone: 'success' },
   launch_kit: { label: 'Launch kit', tone: 'warning' },
   bug_reproduction: { label: 'Bug report', tone: 'error' },
   research: { label: 'Research', tone: 'neutral' },
   live_url: { label: 'Live URL', tone: 'neutral' },
+  demo_video: { label: 'Demo video', tone: 'warning' },
+  carousel_deck: { label: 'Carousel deck', tone: 'neutral' },
+  social_graphic: { label: 'Social graphic', tone: 'neutral' },
+  ad_creative: { label: 'Ad creative', tone: 'warning' },
+  ad_campaign: { label: 'Ad campaign', tone: 'warning' },
   generic: { label: 'Artifact', tone: 'muted' },
 };
 
+const ACTION_CONNECT_DEFAULTS = {
+  publish_release: { defaultKey: 'github', verb: 'Publish Release' },
+  publish_post: { defaultKey: 'twitter', verb: 'Publish' },
+  send_campaign: { defaultKey: 'gmail', verb: 'Send' },
+  send_proposal: { defaultKey: 'gmail', verb: 'Send' },
+  launch_ad_campaign: { defaultKey: 'meta_ads', verb: 'Launch' },
+  ad_spend_change: { defaultKey: 'meta_ads', verb: 'Update' },
+};
+
+function resolveApprovalIntegrationTarget(item) {
+  const action = String(item?.action_type || '').toLowerCase();
+  const meta = ACTION_CONNECT_DEFAULTS[action];
+  if (!meta) return null;
+  const payload = item?.payload && typeof item.payload === 'object' ? item.payload : {};
+  const rawPlatform = String(
+    payload.platform || payload.channel || payload.provider || meta.defaultKey
+  )
+    .trim()
+    .toLowerCase();
+  const normalizedKey =
+    rawPlatform === 'x' ? 'twitter' : rawPlatform === 'meta' ? 'meta_ads' : rawPlatform;
+  return {
+    key: normalizedKey || meta.defaultKey,
+    verb: meta.verb,
+  };
+}
 const PlusIcon = ({ size = 14 }) => (
   <svg width={size} height={size} viewBox="0 0 256 256" fill="currentColor">
     <path d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z" />
@@ -152,17 +194,22 @@ export default function BlackboardPanel({
   companyAgents = [],
   isReady = true,
   theme = 'dark',
+  embedded = false,
   isOpen,
   onClose,
   onMetricsUpdate,
   onSendTaskToEngineering,
   onOpenSpecialistChat,
+  onOpenDeliverable,
 }) {
   const [activeTab, setActiveTab] = useState('kanban');
+  const userPickedTabRef = useRef(false);
+  const isOfflineRef = useRef(false);
+  const [showResolvedApprovals, setShowResolvedApprovals] = useState(false);
   const [tasks, setTasks] = useState([]);
   const [approvals, setApprovals] = useState([]);
   const [artifacts, setArtifacts] = useState([]);
-  const [briefing, setBriefing] = useState(null);
+  const [_briefing, setBriefing] = useState(null);
   const [liveAgents, setLiveAgents] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -182,10 +229,62 @@ export default function BlackboardPanel({
   const [continuationByApprovalId, setContinuationByApprovalId] = useState({});
   const [lastContinuation, setLastContinuation] = useState(null);
   const [lastTaskDispatch, setLastTaskDispatch] = useState(null);
+  const [readiness, setReadiness] = useState(null);
+  const [connectApprovalCtx, setConnectApprovalCtx] = useState(null);
   // Artifact filter state
   const [artifactFilter, setArtifactFilter] = useState('all');
   const [taskFilter, setTaskFilter] = useState('all');
   const [expandedTaskIds, setExpandedTaskIds] = useState({});
+  const [expandedChangelogById, setExpandedChangelogById] = useState({});
+
+  useEffect(() => {
+    userPickedTabRef.current = false;
+    setShowResolvedApprovals(false);
+  }, [projectName]);
+
+  const handleToggleChangelogPreview = async (artId, mdPath = 'company/CHANGELOG.md') => {
+    if (expandedChangelogById[artId]?.open) {
+      setExpandedChangelogById((prev) => ({
+        ...prev,
+        [artId]: { ...prev[artId], open: false },
+      }));
+      return;
+    }
+    if (expandedChangelogById[artId]?.content) {
+      setExpandedChangelogById((prev) => ({
+        ...prev,
+        [artId]: { ...prev[artId], open: true },
+      }));
+      return;
+    }
+    setExpandedChangelogById((prev) => ({
+      ...prev,
+      [artId]: { open: true, loading: true, content: '' },
+    }));
+    try {
+      const headers = await getAgentaSessionHeaders();
+      const res = await fetch(
+        `${API_BASE_URL}/api/projects/${encodeURIComponent(
+          projectName
+        )}/company/dashboard-artifact?dept=growth&path=${encodeURIComponent(mdPath)}`,
+        { headers }
+      );
+      const json = await res.json().catch(() => ({}));
+      setExpandedChangelogById((prev) => ({
+        ...prev,
+        [artId]: {
+          open: true,
+          loading: false,
+          content: json?.content || 'CHANGELOG.md is empty or not written yet.',
+        },
+      }));
+    } catch {
+      setExpandedChangelogById((prev) => ({
+        ...prev,
+        [artId]: { open: true, loading: false, content: 'Could not load CHANGELOG.md.' },
+      }));
+    }
+  };
   const baseUrl = projectName
     ? `${API_BASE_URL}/api/projects/${encodeURIComponent(projectName)}/company/blackboard`
     : null;
@@ -196,11 +295,15 @@ export default function BlackboardPanel({
       if (!silent) setLoading(true);
       try {
         const sessionHeaders = await getAgentaSessionHeaders();
-        const [tasksRes, approvalsRes, artifactsRes, briefingRes] = await Promise.all([
+        const readinessUrl = projectName
+          ? `${API_BASE_URL}/api/projects/${encodeURIComponent(projectName)}/company/readiness`
+          : null;
+        const [tasksRes, approvalsRes, artifactsRes, briefingRes, readinessRes] = await Promise.all([
           fetch(`${baseUrl}/tasks`, { headers: sessionHeaders }),
           fetch(`${baseUrl}/approvals`, { headers: sessionHeaders }),
           fetch(`${baseUrl}/artifacts`, { headers: sessionHeaders }),
           fetch(`${baseUrl}/briefing`, { headers: sessionHeaders }),
+          readinessUrl ? fetch(readinessUrl, { headers: sessionHeaders }).catch(() => null) : Promise.resolve(null),
         ]);
         let nextTasks = [];
         let nextApprovals = [];
@@ -226,21 +329,30 @@ export default function BlackboardPanel({
         }
         if (briefingRes.ok) {
           const nextBriefing = await briefingRes.json();
+          isOfflineRef.current = Boolean(nextBriefing?.offline);
           setBriefing(nextBriefing);
           if (Array.isArray(nextBriefing?.agents) && nextBriefing.agents.length > 0) {
             setLiveAgents(nextBriefing.agents);
           }
         }
+        if (readinessRes && readinessRes.ok) {
+          const nextReadiness = await readinessRes.json().catch(() => null);
+          if (nextReadiness) setReadiness(nextReadiness);
+        }
         setError(null);
 
+        const pendingCount = nextApprovals.filter((a) => a.status === 'pending').length;
+        if (!userPickedTabRef.current && pendingCount > 0) {
+          setActiveTab('approvals');
+        }
+
         if (typeof onMetricsUpdate === 'function') {
-          const pendingApprovals = nextApprovals.filter((a) => a.status === 'pending').length;
           onMetricsUpdate({
             totalTasks: nextTasks.length,
             inProgressTasks: nextTasks.filter((t) => t.status === 'in_progress').length,
             blockedTasks: nextTasks.filter((t) => t.status === 'blocked').length,
             doneTasks: nextTasks.filter((t) => t.status === 'done').length,
-            pendingApprovals,
+            pendingApprovals: pendingCount,
             totalArtifacts: nextArtifacts.length,
           });
         }
@@ -252,16 +364,31 @@ export default function BlackboardPanel({
         if (!silent) setLoading(false);
       }
     },
-    [baseUrl, isReady, onMetricsUpdate]
+    [baseUrl, isReady, onMetricsUpdate, projectName]
   );
 
   useEffect(() => {
     if (!projectName || !isReady) return;
-    fetchBlackboardData(false);
-    const interval = setInterval(() => {
-      fetchBlackboardData(true);
-    }, 5000);
-    return () => clearInterval(interval);
+    let cancelled = false;
+    let timerId = null;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      const delayMs = isOfflineRef.current ? 15000 : 5000;
+      timerId = setTimeout(async () => {
+        if (cancelled) return;
+        if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+          await fetchBlackboardData(true);
+        }
+        scheduleNext();
+      }, delayMs);
+    };
+
+    fetchBlackboardData(false).finally(scheduleNext);
+    return () => {
+      cancelled = true;
+      clearTimeout(timerId);
+    };
   }, [projectName, isReady, fetchBlackboardData]);
   const handleCreateTask = async (e) => {
     e.preventDefault();
@@ -398,7 +525,7 @@ export default function BlackboardPanel({
       return;
     }
 
-    if (typeof onSendTaskToEngineering === 'function') {
+    if (!isSpecialist && typeof onSendTaskToEngineering === 'function') {
       onSendTaskToEngineering(task);
     }
   };
@@ -439,26 +566,73 @@ export default function BlackboardPanel({
 
   const pendingApprovals = approvals.filter((a) => a.status === 'pending');
   const resolvedApprovals = approvals.filter((a) => a.status !== 'pending');
-  const blockedTasks = tasks.filter((t) => t.status === 'blocked');
   const taskTitleById = new Map(tasks.map((t) => [t.id, t.title]));
 
   const filteredArtifacts =
     artifactFilter === 'all'
       ? artifacts
-      : artifacts.filter((a) => a.type === artifactFilter);
+      : artifacts.filter(
+          (a) =>
+            a.type === artifactFilter ||
+            (a.data && a.data.artifact_kind === artifactFilter)
+        );
   return (
     <aside
-      className={`ag-bb-panel ${theme === 'light' ? 'ag-bb-theme-light' : 'ag-bb-theme-dark'}`}
-      aria-label="Blackboard"
+      className={`ag-bb-panel ${embedded ? 'ag-bb-panel--embedded' : ''} ${
+        theme === 'light' ? 'ag-bb-theme-light' : 'ag-bb-theme-dark'
+      }`}
+      aria-label="Company Board"
     >
-      {/* Agenta ScreenScaffold-style Header */}
       <div className="ag-bb-header">
-        <div className="ag-bb-header__row">
-          <div className="ag-bb-header__title-wrap">
-            <h2 className="ag-bb-header__title">Blackboard</h2>
-            {briefing?.summary && (
-              <p className="ag-bb-header__desc">{briefing.summary}</p>
-            )}
+        <div className="ag-bb-header__bar">
+          <div className="ag-bb-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'approvals'}
+              className={`ag-bb-tab ${activeTab === 'approvals' ? 'ag-bb-tab--active' : ''}`}
+              onClick={() => {
+                userPickedTabRef.current = true;
+                setActiveTab('approvals');
+              }}
+            >
+              <span>Decisions</span>
+              <span
+                className={`ag-bb-tab__badge ${
+                  pendingApprovals.length > 0 ? 'ag-bb-tab__badge--warning' : ''
+                }`}
+              >
+                {pendingApprovals.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'kanban'}
+              className={`ag-bb-tab ${activeTab === 'kanban' ? 'ag-bb-tab--active' : ''}`}
+              onClick={() => {
+                userPickedTabRef.current = true;
+                setActiveTab('kanban');
+              }}
+            >
+              <span>Tasks</span>
+              <span className="ag-bb-tab__badge">{tasks.length}</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'artifacts'}
+              className={`ag-bb-tab ${activeTab === 'artifacts' ? 'ag-bb-tab--active' : ''}`}
+              onClick={() => {
+                userPickedTabRef.current = true;
+                setActiveTab('artifacts');
+              }}
+            >
+              <span>Deliverables</span>
+              <span className="ag-bb-tab__badge">{artifacts.length}</span>
+            </button>
           </div>
 
           <div className="ag-bb-header__actions">
@@ -477,7 +651,7 @@ export default function BlackboardPanel({
               className="ag-bb-btn ag-bb-btn--ghost ag-bb-btn--icon-sm"
               onClick={() => fetchBlackboardData(false)}
               title="Refresh"
-              aria-label="Refresh Blackboard"
+              aria-label="Refresh board"
             >
               <ArrowClockwiseIcon size={14} />
             </button>
@@ -487,54 +661,12 @@ export default function BlackboardPanel({
                 className="ag-bb-btn ag-bb-btn--ghost ag-bb-btn--icon-sm"
                 onClick={onClose}
                 title="Close"
-                aria-label="Close Blackboard"
+                aria-label="Close board"
               >
                 <CloseIcon size={15} />
               </button>
             )}
           </div>
-        </div>
-
-        {/* Agenta Line Tabs (matches @agenta/ui TabsList variant="line") */}
-        <div className="ag-bb-tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'kanban'}
-            className={`ag-bb-tab ${activeTab === 'kanban' ? 'ag-bb-tab--active' : ''}`}
-            onClick={() => setActiveTab('kanban')}
-          >
-            <span>Tasks</span>
-            <span className="ag-bb-tab__badge">{tasks.length}</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'approvals'}
-            className={`ag-bb-tab ${activeTab === 'approvals' ? 'ag-bb-tab--active' : ''}`}
-            onClick={() => setActiveTab('approvals')}
-          >
-            <span>Approvals</span>
-            <span
-              className={`ag-bb-tab__badge ${
-                pendingApprovals.length > 0 ? 'ag-bb-tab__badge--warning' : ''
-              }`}
-            >
-              {pendingApprovals.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'artifacts'}
-            className={`ag-bb-tab ${activeTab === 'artifacts' ? 'ag-bb-tab--active' : ''}`}
-            onClick={() => setActiveTab('artifacts')}
-          >
-            <span>Artifacts</span>
-            <span className="ag-bb-tab__badge">{artifacts.length}</span>
-          </button>
         </div>
       </div>
 
@@ -675,41 +807,45 @@ export default function BlackboardPanel({
               </form>
             )}
 
-            {/* Status Filter Bar */}
-            <div className="ag-bb-filter-bar">
-              {[
-                { id: 'all', label: 'All', count: tasks.length },
-                ...TASK_STATUS_GROUPS.map((g) => ({
-                  id: g.key,
-                  label: g.label,
-                  dotVar: g.dotVar,
-                  count: tasks.filter((t) => t.status === g.key).length,
-                })),
-              ].map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  className={`ag-bb-filter-btn ${
-                    taskFilter === f.id ? 'ag-bb-filter-btn--active' : ''
-                  }`}
-                  onClick={() => setTaskFilter(f.id)}
-                >
-                  {f.dotVar && (
-                    <span
-                      className="ag-bb-status-dot"
-                      style={{ background: f.dotVar }}
-                    />
-                  )}
-                  <span>{f.label}</span>
-                  <span className="ag-bb-filter-btn__count">{f.count}</span>
-                </button>
-              ))}
-            </div>
+            {/* Status Filter Bar — only shown when tasks exist */}
+            {tasks.length > 0 && (
+              <div className="ag-bb-filter-bar">
+                {[
+                  { id: 'all', label: 'All', count: tasks.length },
+                  ...TASK_STATUS_GROUPS.map((g) => ({
+                    id: g.key,
+                    label: g.label,
+                    dotVar: g.dotVar,
+                    count: tasks.filter((t) => t.status === g.key).length,
+                  })),
+                ]
+                  .filter((f) => f.id === 'all' || f.count > 0)
+                  .map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      className={`ag-bb-filter-btn ${
+                        taskFilter === f.id ? 'ag-bb-filter-btn--active' : ''
+                      }`}
+                      onClick={() => setTaskFilter(f.id)}
+                    >
+                      {f.dotVar && (
+                        <span
+                          className="ag-bb-status-dot"
+                          style={{ background: f.dotVar }}
+                        />
+                      )}
+                      <span>{f.label}</span>
+                      <span className="ag-bb-filter-btn__count">{f.count}</span>
+                    </button>
+                  ))}
+              </div>
+            )}
 
             {/* Task Groups & Cards */}
             {tasks.length === 0 ? (
               <div className="ag-bb-empty-box">
-                No tasks on the Blackboard yet. Create a task or ask Chief of Staff to plan a sprint.
+                No open tasks right now. Create a task or ask Chief of Staff to plan the next milestone.
               </div>
             ) : (
               <div className="ag-bb-task-groups">
@@ -808,7 +944,9 @@ export default function BlackboardPanel({
                                 </div>
 
                                 {/* Row 2: Full-Width Task Title */}
-                                <h3 className="ag-bb-task-card__title">{task.title}</h3>
+                                <h3 className="ag-bb-task-card__title">
+                                  {cleanHumanText(task.title)}
+                                </h3>
 
                                 {/* Row 3: Clamped Description (click to expand) */}
                                 {task.description && (
@@ -818,7 +956,7 @@ export default function BlackboardPanel({
                                         !isDescExpanded ? 'ag-bb-task-card__desc--clamped' : ''
                                       }`}
                                     >
-                                      {task.description}
+                                      {cleanHumanText(task.description)}
                                     </p>
                                     {hasLongDesc && (
                                       <button
@@ -1012,192 +1150,322 @@ export default function BlackboardPanel({
               </div>
             )}
 
-            <div className="ag-bb-col-header">
-              <span className="ag-bb-col-header__label">Waiting on you</span>
-              <span className="ag-bb-col-header__count">{pendingApprovals.length}</span>
-            </div>
             {pendingApprovals.length === 0 ? (
               <div className="ag-bb-empty-box">
-                No actions are waiting for approval.
+                No decisions waiting on your approval.
               </div>
             ) : (
               <div className="ag-bb-stack">
-                {pendingApprovals.map((item) => (
-                  <div key={item.id} className="ag-bb-card">
-                    <div className="ag-bb-card__header">
-                      <span className="ag-bb-card__title">{item.action_type}</span>
-                      <div className="ag-bb-card__badges">
-                        {item.agent_initials && (
-                          <span
-                            className="ag-bb-agent-badge"
-                            style={{
-                              '--ag-agent-color': item.agent_color || '#3B82F6',
-                            }}
-                            title={item.agent_name || item.agent_role}
-                          >
-                            {item.agent_initials}
-                          </span>
-                        )}
-                        <span className="ag-bb-chip ag-bb-chip--warning">Waiting</span>
-                      </div>
-                    </div>
-                    <pre className="ag-bb-code-block">
-                      {JSON.stringify(item.payload || {}, null, 2)}
-                    </pre>
+                {pendingApprovals.map((item) => {
+                  const targetInt = resolveApprovalIntegrationTarget(item);
+                  const connectedSet = new Set(
+                    (readiness?.connectedIntegrations || []).map((k) => String(k).toLowerCase())
+                  );
+                  const isProviderConnected = targetInt ? connectedSet.has(targetInt.key) : true;
+                  const payloadObj =
+                    item.payload && typeof item.payload === 'object' ? item.payload : {};
+                  const dailyBudget =
+                    typeof payloadObj.daily_budget_usd === 'number'
+                      ? payloadObj.daily_budget_usd
+                      : null;
+                  const killSwitch =
+                    payloadObj.kill_switch && typeof payloadObj.kill_switch === 'object'
+                      ? payloadObj.kill_switch
+                      : null;
+                  const summary = summarizeApprovalPayload(item);
+                  const mediaPaths = extractMediaPathsFromRecord(item.payload);
+                  const sourceDoc =
+                    typeof payloadObj.source_doc === 'string'
+                      ? payloadObj.source_doc.split('#')[0]
+                      : typeof payloadObj.html_template === 'string'
+                      ? payloadObj.html_template
+                      : null;
 
-                    <div className="ag-bb-approval-bar">
-                      <input
-                        type="text"
-                        className="ag-bb-input"
-                        placeholder="Add a note (optional)…"
-                        value={approvalNotes[item.id] || ''}
-                        onChange={(e) =>
-                          setApprovalNotes((prev) => ({
-                            ...prev,
-                            [item.id]: e.target.value,
-                          }))
-                        }
-                      />
-                      <div className="ag-bb-approval-bar__btns">
-                        <button
-                          type="button"
-                          className="ag-bb-btn ag-bb-btn--outline ag-bb-btn--sm"
-                          disabled={resolvingId === item.id}
-                          onClick={() => handleResolveApproval(item.id, 'rejected')}
-                        >
-                          Reject
-                        </button>
-                        <button
-                          type="button"
-                          className="ag-bb-btn ag-bb-btn--primary ag-bb-btn--sm"
-                          disabled={resolvingId === item.id}
-                          onClick={() => handleResolveApproval(item.id, 'approved')}
-                        >
-                          <CheckIcon size={13} />
-                          <span>Approve</span>
-                        </button>
+                  return (
+                    <div key={item.id} className="ag-bb-card ag-bb-decision-card">
+                      <div className="ag-bb-card__header">
+                        <div className="ag-bb-decision-card__heading">
+                          <span className="ag-bb-card__title">{summary.title}</span>
+                        </div>
+                        <div className="ag-bb-card__badges">
+                          <span className="ag-bb-chip ag-bb-chip--neutral">
+                            {summary.actionLabel}
+                          </span>
+                          {dailyBudget !== null && (
+                            <span className="ag-bb-chip ag-bb-chip--warning">
+                              ${dailyBudget}/day cap
+                            </span>
+                          )}
+                          {item.agent_initials && (
+                            <span
+                              className="ag-bb-agent-badge"
+                              style={{
+                                '--ag-agent-color': item.agent_color || '#3B82F6',
+                              }}
+                              title={item.agent_name || item.agent_role}
+                            >
+                              {item.agent_initials}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {summary.snippet && (
+                        <p className="ag-bb-card__desc">{summary.snippet}</p>
+                      )}
+
+                      {summary.details.length > 0 && (
+                        <dl className="ag-bb-kv-grid">
+                          {summary.details.map((row) => (
+                            <div key={row.label} className="ag-bb-kv-row">
+                              <dt>{row.label}</dt>
+                              <dd>{row.value}</dd>
+                            </div>
+                          ))}
+                          {killSwitch?.max_cpa_usd && (
+                            <div className="ag-bb-kv-row">
+                              <dt>Auto-pause</dt>
+                              <dd>
+                                CPA &gt; ${killSwitch.max_cpa_usd} or CTR &lt;{' '}
+                                {killSwitch.min_ctr_pct_after_1000_impressions}%
+                              </dd>
+                            </div>
+                          )}
+                        </dl>
+                      )}
+
+                      {mediaPaths.length > 0 && (
+                        <MediaArtifactPreview
+                          projectName={projectName}
+                          department="growth"
+                          paths={mediaPaths}
+                          title={summary.title}
+                          compact={true}
+                        />
+                      )}
+
+                      {sourceDoc && typeof onOpenDeliverable === 'function' && (
+                        <div>
+                          <button
+                            type="button"
+                            className="ag-bb-btn ag-bb-btn--outline ag-bb-btn--xs"
+                            onClick={() => onOpenDeliverable(sourceDoc, summary.title)}
+                          >
+                            Preview draft
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="ag-bb-approval-bar">
+                        <input
+                          type="text"
+                          className="ag-bb-input"
+                          placeholder="Optional note for agent…"
+                          value={approvalNotes[item.id] || ''}
+                          onChange={(e) =>
+                            setApprovalNotes((prev) => ({
+                              ...prev,
+                              [item.id]: e.target.value,
+                            }))
+                          }
+                        />
+                        <div className="ag-bb-approval-bar__btns">
+                          <button
+                            type="button"
+                            className="ag-bb-btn ag-bb-btn--outline ag-bb-btn--sm"
+                            disabled={resolvingId === item.id}
+                            onClick={() => handleResolveApproval(item.id, 'rejected')}
+                          >
+                            Reject
+                          </button>
+                          {targetInt && !isProviderConnected ? (
+                            <>
+                              <button
+                                type="button"
+                                className="ag-bb-btn ag-bb-btn--outline ag-bb-btn--sm"
+                                disabled={resolvingId === item.id}
+                                onClick={() => handleResolveApproval(item.id, 'approved')}
+                              >
+                                Approve draft
+                              </button>
+                              <button
+                                type="button"
+                                className="ag-bb-btn ag-bb-btn--primary ag-bb-btn--sm"
+                                disabled={resolvingId === item.id}
+                                onClick={() =>
+                                  setConnectApprovalCtx({
+                                    approvalId: item.id,
+                                    integrationKey: targetInt.key,
+                                    verb: targetInt.verb,
+                                  })
+                                }
+                              >
+                                Connect &amp; {targetInt.verb}
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              className="ag-bb-btn ag-bb-btn--primary ag-bb-btn--sm"
+                              disabled={resolvingId === item.id}
+                              onClick={() => handleResolveApproval(item.id, 'approved')}
+                            >
+                              <CheckIcon size={13} />
+                              <span>{targetInt ? `Approve & ${targetInt.verb}` : 'Approve'}</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 
             {resolvedApprovals.length > 0 && (
-              <>
-                <div className="ag-bb-col-header" style={{ marginTop: 12 }}>
-                  <span className="ag-bb-col-header__label">Resolved</span>
-                  <span className="ag-bb-col-header__count">{resolvedApprovals.length}</span>
-                </div>
-                <div className="ag-bb-stack">
-                  {resolvedApprovals.map((item) => {
-                    const cont = continuationByApprovalId[item.id] || item.continuation;
-                    const sessId = cont?.sessionId || item.payload?.session_id;
-                    const wfId = cont?.workflowId || item.agent_workflow_id;
-                    return (
-                      <div key={item.id} className="ag-bb-card">
-                        <div className="ag-bb-card__header">
-                          <span className="ag-bb-card__title">{item.action_type}</span>
-                          <div className="ag-bb-card__badges">
-                            {item.agent_initials && (
+              <div className="ag-bb-resolved-section">
+                <button
+                  type="button"
+                  className="ag-bb-toggle-link"
+                  onClick={() => setShowResolvedApprovals((v) => !v)}
+                >
+                  {showResolvedApprovals
+                    ? `Hide ${resolvedApprovals.length} past decision${
+                        resolvedApprovals.length > 1 ? 's' : ''
+                      }`
+                    : `Show ${resolvedApprovals.length} past decision${
+                        resolvedApprovals.length > 1 ? 's' : ''
+                      }`}
+                </button>
+
+                {showResolvedApprovals && (
+                  <div className="ag-bb-stack" style={{ marginTop: 8 }}>
+                    {resolvedApprovals.map((item) => {
+                      const summary = summarizeApprovalPayload(item);
+                      const cont = continuationByApprovalId[item.id] || item.continuation;
+                      const sessId = cont?.sessionId || item.payload?.session_id;
+                      const wfId = cont?.workflowId || item.agent_workflow_id;
+                      return (
+                        <div key={item.id} className="ag-bb-card">
+                          <div className="ag-bb-card__header">
+                            <span className="ag-bb-card__title">{summary.title}</span>
+                            <div className="ag-bb-card__badges">
+                              {item.agent_initials && (
+                                <span
+                                  className="ag-bb-agent-badge"
+                                  style={{
+                                    '--ag-agent-color': item.agent_color || '#3B82F6',
+                                  }}
+                                  title={item.agent_name || item.agent_role}
+                                >
+                                  {item.agent_initials}
+                                </span>
+                              )}
                               <span
-                                className="ag-bb-agent-badge"
-                                style={{
-                                  '--ag-agent-color': item.agent_color || '#3B82F6',
-                                }}
-                                title={item.agent_name || item.agent_role}
+                                className={`ag-bb-chip ${
+                                  item.status === 'approved'
+                                    ? 'ag-bb-chip--success'
+                                    : 'ag-bb-chip--error'
+                                }`}
                               >
-                                {item.agent_initials}
+                                {item.status === 'approved' ? 'Approved' : 'Rejected'}
                               </span>
-                            )}
-                            <span
-                              className={`ag-bb-chip ${
-                                item.status === 'approved'
-                                  ? 'ag-bb-chip--success'
-                                  : 'ag-bb-chip--error'
-                              }`}
-                            >
-                              {item.status === 'approved' ? 'Approved' : 'Rejected'}
-                            </span>
+                            </div>
                           </div>
+                          {item.founder_notes && (
+                            <div className="ag-bb-card__desc">{item.founder_notes}</div>
+                          )}
+                          {typeof onOpenSpecialistChat === 'function' && wfId && (
+                            <div className="ag-bb-card__meta">
+                              <span className="ag-bb-card__meta-text">
+                                {item.agent_name || summary.actionLabel}
+                              </span>
+                              <button
+                                type="button"
+                                className="ag-bb-btn ag-bb-btn--outline ag-bb-btn--xs"
+                                onClick={() =>
+                                  onOpenSpecialistChat({
+                                    id: item.agent_role,
+                                    name: item.agent_name,
+                                    initials: item.agent_initials,
+                                    workflowId: wfId,
+                                    sessionId: sessId,
+                                  })
+                                }
+                              >
+                                <span>
+                                  {item.agent_initials
+                                    ? `Open in ${item.agent_initials}`
+                                    : 'View session'}
+                                </span>
+                                <ArrowUpRightIcon size={11} />
+                              </button>
+                            </div>
+                          )}
                         </div>
-                        {item.founder_notes && (
-                          <div className="ag-bb-card__desc">{item.founder_notes}</div>
-                        )}
-                        <pre className="ag-bb-code-block">
-                          {JSON.stringify(item.payload || {}, null, 2)}
-                        </pre>
-                        {typeof onOpenSpecialistChat === 'function' && wfId && (
-                          <div className="ag-bb-card__meta">
-                            <span className="ag-bb-card__meta-text">
-                              {cont?.dispatched
-                                ? `Continuation sent to ${item.agent_name || item.agent_initials || 'agent'}`
-                                : item.agent_name || ''}
-                            </span>
-                            <button
-                              type="button"
-                              className="ag-bb-btn ag-bb-btn--outline ag-bb-btn--xs"
-                              onClick={() =>
-                                onOpenSpecialistChat({
-                                  id: item.agent_role,
-                                  name: item.agent_name,
-                                  initials: item.agent_initials,
-                                  workflowId: wfId,
-                                  sessionId: sessId,
-                                })
-                              }
-                            >
-                              <span>
-                                {item.agent_initials ? `Open in ${item.agent_initials}` : 'View session'}
-                              </span>
-                              <ArrowUpRightIcon size={11} />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             )}
           </div>
         )}
 
-        {/* TAB 3: ARTIFACTS */}
+        {/* TAB 3: DELIVERABLES */}
         {activeTab === 'artifacts' && (
           <div className="ag-bb-stack">
-            <div className="ag-bb-filter-bar">
-              {[
-                { id: 'all', label: 'All' },
-                { id: 'git_milestone', label: 'Git milestones' },
-                { id: 'launch_kit', label: 'Launch kits' },
-                { id: 'bug_reproduction', label: 'Bug reports' },
-                { id: 'research', label: 'Research' },
-              ].map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  className={`ag-bb-filter-btn ${
-                    artifactFilter === f.id ? 'ag-bb-filter-btn--active' : ''
-                  }`}
-                  onClick={() => setArtifactFilter(f.id)}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
+            {artifacts.length > 2 && (
+              <div className="ag-bb-filter-bar">
+                {[
+                  { id: 'all', label: 'All' },
+                  { id: 'release_notes', label: 'Release notes' },
+                  { id: 'launch_kit', label: 'Launch kits' },
+                  { id: 'bug_reproduction', label: 'Bug reports' },
+                  { id: 'research', label: 'Research' },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className={`ag-bb-filter-btn ${
+                      artifactFilter === f.id ? 'ag-bb-filter-btn--active' : ''
+                    }`}
+                    onClick={() => setArtifactFilter(f.id)}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {filteredArtifacts.length === 0 ? (
-              <div className="ag-bb-empty-box">No artifacts found.</div>
+              <div className="ag-bb-empty-box">No deliverables published yet.</div>
             ) : (
               <div className="ag-bb-stack">
                 {filteredArtifacts.map((art) => {
+                  const artifactKind =
+                    art.data && typeof art.data.artifact_kind === 'string'
+                      ? art.data.artifact_kind
+                      : art.type;
                   const meta =
-                    ARTIFACT_TYPE_LABELS[art.type] || ARTIFACT_TYPE_LABELS.generic;
+                    ARTIFACT_TYPE_LABELS[artifactKind] ||
+                    ARTIFACT_TYPE_LABELS[art.type] ||
+                    ARTIFACT_TYPE_LABELS.generic;
+                  const titleInfo = distillArtifactTitle(art.title);
+                  const mediaPaths = extractMediaPathsFromRecord(art.data);
+                  const docPath =
+                    art.data?.path ||
+                    art.data?.markdown_path ||
+                    art.data?.artifact_path ||
+                    null;
+                  const summaryText = cleanHumanText(
+                    art.data?.summary || titleInfo.subtitle || ''
+                  );
+
                   return (
                     <div key={art.id} className="ag-bb-card">
                       <div className="ag-bb-card__header">
-                        <span className="ag-bb-card__title">{art.title}</span>
+                        <span className="ag-bb-card__title">{titleInfo.title}</span>
                         <div className="ag-bb-card__badges">
                           {art.agent_initials && (
                             <span
@@ -1215,30 +1483,88 @@ export default function BlackboardPanel({
                           </span>
                         </div>
                       </div>
-                      <pre className="ag-bb-code-block">
-                        {JSON.stringify(art.data || {}, null, 2)}
-                      </pre>
+
+                      {mediaPaths.length > 0 && (
+                        <MediaArtifactPreview
+                          projectName={projectName}
+                          department="growth"
+                          paths={mediaPaths}
+                          title={titleInfo.title}
+                          compact={true}
+                        />
+                      )}
+
+                      {summaryText && (
+                        <p className="ag-bb-card__desc ag-bb-task-card__desc--clamped">
+                          {summaryText}
+                        </p>
+                      )}
+
+                      {artifactKind === 'release_notes' &&
+                        expandedChangelogById[art.id]?.open && (
+                          <pre
+                            className="ag-bb-code-block"
+                            style={{ maxHeight: 220, overflow: 'auto' }}
+                          >
+                            {expandedChangelogById[art.id].loading
+                              ? 'Loading CHANGELOG.md…'
+                              : expandedChangelogById[art.id].content}
+                          </pre>
+                        )}
+
                       <div className="ag-bb-card__meta">
                         <span className="ag-bb-card__meta-text">
                           {formatRelativeTime(art.created_at)}
                         </span>
-                        {art.type === 'bug_reproduction' &&
-                          typeof onSendTaskToEngineering === 'function' && (
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          {docPath &&
+                            mediaPaths.length === 0 &&
+                            typeof onOpenDeliverable === 'function' && (
+                              <button
+                                type="button"
+                                className="ag-bb-btn ag-bb-btn--outline ag-bb-btn--xs"
+                                onClick={() => onOpenDeliverable(docPath, titleInfo.title)}
+                              >
+                                Read document
+                              </button>
+                            )}
+                          {artifactKind === 'release_notes' && !onOpenDeliverable && (
                             <button
                               type="button"
                               className="ag-bb-btn ag-bb-btn--outline ag-bb-btn--xs"
                               onClick={() =>
-                                onSendTaskToEngineering({
-                                  id: art.task_id || undefined,
-                                  title: `Fix: ${art.title}`,
-                                  description: JSON.stringify(art.data || {}, null, 2),
-                                })
+                                handleToggleChangelogPreview(
+                                  art.id,
+                                  art.data?.markdown_path || 'company/CHANGELOG.md'
+                                )
                               }
                             >
-                              <span>Open in chat</span>
-                              <ArrowUpRightIcon size={11} />
+                              <span>
+                                {expandedChangelogById[art.id]?.open
+                                  ? 'Hide changelog'
+                                  : 'Open changelog'}
+                              </span>
                             </button>
                           )}
+                          {art.type === 'bug_reproduction' &&
+                            typeof onSendTaskToEngineering === 'function' && (
+                              <button
+                                type="button"
+                                className="ag-bb-btn ag-bb-btn--outline ag-bb-btn--xs"
+                                onClick={() =>
+                                  onSendTaskToEngineering({
+                                    id: art.task_id || undefined,
+                                    title: `Fix: ${titleInfo.title}`,
+                                    description:
+                                      summaryText || JSON.stringify(art.data || {}, null, 2),
+                                  })
+                                }
+                              >
+                                <span>Send to Engineering</span>
+                                <ArrowUpRightIcon size={11} />
+                              </button>
+                            )}
+                        </div>
                       </div>
                     </div>
                   );
@@ -1252,6 +1578,29 @@ export default function BlackboardPanel({
           <div className="ag-bb-empty-box">Loading…</div>
         )}
       </div>
+      <ConnectIntegrationModal
+        open={Boolean(connectApprovalCtx)}
+        projectName={projectName}
+        integration={
+          connectApprovalCtx
+            ? {
+                key: connectApprovalCtx.integrationKey,
+                name: connectApprovalCtx.integrationKey.replace(/_/g, ' '),
+                auth_schemes: ['oauth'],
+              }
+            : null
+        }
+        onClose={() => setConnectApprovalCtx(null)}
+        onConnected={async () => {
+          const pending = connectApprovalCtx;
+          setConnectApprovalCtx(null);
+          if (pending?.approvalId) {
+            await handleResolveApproval(pending.approvalId, 'approved');
+          } else {
+            await fetchBlackboardData(true);
+          }
+        }}
+      />
     </aside>
   );
 }

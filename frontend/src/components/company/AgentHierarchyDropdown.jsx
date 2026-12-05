@@ -1,0 +1,431 @@
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
+import './AgentHierarchyDropdown.css';
+
+const CANONICAL_BASELINE_ROSTER = [
+  {
+    id: 'ops',
+    name: 'Chief of Staff',
+    initials: 'COS',
+    color: '#2563EB',
+    department: 'hq',
+    parentId: 'founder',
+  },
+  {
+    id: 'product',
+    name: 'Product, Research & PRD Lead',
+    initials: 'PRD',
+    color: '#9333EA',
+    department: 'product',
+    parentId: 'ops',
+  },
+  {
+    id: 'engineering',
+    name: 'Engineering Agent',
+    initials: 'ENG',
+    color: '#0284C7',
+    department: 'engineering',
+    parentId: 'ops',
+    isEngineering: true,
+  },
+  {
+    id: 'qa',
+    name: 'QA, E2E & Security Reviewer',
+    initials: 'QA',
+    color: '#2563EB',
+    department: 'engineering',
+    parentId: 'ops',
+  },
+  {
+    id: 'growth',
+    name: 'Growth, SEO & Ads Lead',
+    initials: 'GM',
+    color: '#059669',
+    department: 'growth',
+    parentId: 'ops',
+  },
+  {
+    id: 'creative',
+    name: 'Demo Video & Ad Creative Producer',
+    initials: 'CR',
+    color: '#DB2777',
+    department: 'growth',
+    parentId: 'growth',
+  },
+  {
+    id: 'copywriter',
+    name: 'Social & Lifecycle Copywriter',
+    initials: 'CW',
+    color: '#D97706',
+    department: 'growth',
+    parentId: 'growth',
+  },
+  {
+    id: 'changelog',
+    name: 'Release Manager',
+    initials: 'RM',
+    color: '#0F766E',
+    department: 'growth',
+    parentId: 'growth',
+  },
+  {
+    id: 'sales',
+    name: 'Sales, Prospecting & Proposals Lead',
+    initials: 'SO',
+    color: '#EA580C',
+    department: 'sales',
+    parentId: 'ops',
+  },
+  {
+    id: 'support',
+    name: 'Support & Bug Triage Lead',
+    initials: 'CS',
+    color: '#7C3AED',
+    department: 'support',
+    parentId: 'ops',
+  },
+  {
+    id: 'finance',
+    name: 'Finance, Billing & Legal Ops Lead',
+    initials: 'FIN',
+    color: '#475569',
+    department: 'finance',
+    parentId: 'ops',
+  },
+];
+
+const LEAD_DEPT_BY_AGENT_ID = {
+  ops: 'hq',
+  engineering: 'engineering',
+  product: 'product',
+  growth: 'growth',
+  sales: 'sales',
+  support: 'support',
+  finance: 'finance',
+};
+
+const CHILD_SORT_PRIORITY = {
+  product: 1,
+  engineering: 2,
+  qa: 3,
+  growth: 4,
+  creative: 5,
+  copywriter: 6,
+  changelog: 7,
+  sales: 8,
+  support: 9,
+  finance: 10,
+};
+
+export function buildAgentHierarchyRows(liveAgents = []) {
+  const byId = new Map();
+  for (const base of CANONICAL_BASELINE_ROSTER) {
+    byId.set(base.id, { ...base });
+  }
+  if (Array.isArray(liveAgents)) {
+    for (const raw of liveAgents) {
+      if (!raw?.id) continue;
+      const id = String(raw.id).trim();
+      const lower = id.toLowerCase();
+      const prev = byId.get(lower);
+      if (prev) {
+        byId.set(lower, {
+          ...prev,
+          ...raw,
+          id: prev.id,
+          parentId: raw.parentId || prev.parentId,
+          // Keep changelog grouped under its Growth parent channel when selected
+          department:
+            lower === 'changelog'
+              ? 'growth'
+              : lower === 'qa'
+              ? 'engineering'
+              : raw.department || prev.department,
+        });
+      } else {
+        byId.set(lower, {
+          id,
+          name: raw.name || id,
+          initials:
+            raw.initials ||
+            String(raw.name || id)
+              .slice(0, 2)
+              .toUpperCase(),
+          color: raw.color || '#6366F1',
+          department: raw.department || 'hq',
+          parentId: raw.parentId || 'ops',
+          isCustom: true,
+        });
+      }
+    }
+  }
+
+  const allNodes = Array.from(byId.values());
+  const childrenByParent = new Map();
+
+  for (const node of allNodes) {
+    const idLower = String(node.id).toLowerCase();
+    if (idLower === 'ops') continue;
+    let pLower = String(node.parentId || 'ops').toLowerCase();
+    if (pLower === 'founder' || pLower === idLower || !byId.has(pLower)) {
+      pLower = 'ops';
+    }
+    if (!childrenByParent.has(pLower)) {
+      childrenByParent.set(pLower, []);
+    }
+    childrenByParent.get(pLower).push(node);
+  }
+
+  for (const list of childrenByParent.values()) {
+    list.sort((a, b) => {
+      const pa = CHILD_SORT_PRIORITY[String(a.id).toLowerCase()] ?? 99;
+      const pb = CHILD_SORT_PRIORITY[String(b.id).toLowerCase()] ?? 99;
+      if (pa !== pb) return pa - pb;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+  }
+
+  const rows = [];
+  const visited = new Set();
+
+  const resolveNavigationTarget = (node) => {
+    const idLower = String(node.id).toLowerCase();
+    if (LEAD_DEPT_BY_AGENT_ID[idLower]) {
+      return { targetDept: LEAD_DEPT_BY_AGENT_ID[idLower], targetAgentId: null };
+    }
+    if (idLower === 'qa') {
+      return { targetDept: 'engineering', targetAgentId: 'qa' };
+    }
+    const pLower = String(node.parentId || '').toLowerCase();
+    if (pLower && LEAD_DEPT_BY_AGENT_ID[pLower] && LEAD_DEPT_BY_AGENT_ID[pLower] !== 'hq') {
+      return { targetDept: LEAD_DEPT_BY_AGENT_ID[pLower], targetAgentId: node.id };
+    }
+    return { targetDept: node.department || 'hq', targetAgentId: node.id };
+  };
+
+  const walk = (node, depth, ancestorContinuesMask, isLastSibling) => {
+    const idLower = String(node.id).toLowerCase();
+    if (visited.has(idLower)) return;
+    visited.add(idLower);
+
+    const nav = resolveNavigationTarget(node);
+    rows.push({
+      ...node,
+      depth,
+      ancestorContinuesMask,
+      isLastSibling,
+      targetDept: nav.targetDept,
+      targetAgentId: nav.targetAgentId,
+    });
+
+    const kids = childrenByParent.get(idLower) || [];
+    kids.forEach((child, idx) => {
+      const childIsLast = idx === kids.length - 1;
+      const nextMask =
+        depth === 0 ? [] : [...ancestorContinuesMask, !isLastSibling];
+      walk(child, depth + 1, nextMask, childIsLast);
+    });
+  };
+
+  const root = byId.get('ops') || CANONICAL_BASELINE_ROSTER[0];
+  walk(root, 0, [], true);
+
+  return rows;
+}
+
+export default function AgentHierarchyDropdown({
+  activeAgentId = 'ops',
+  companyAgents = [],
+  busy = false,
+  online = true,
+  onNavigate = null,
+}) {
+  const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState({ top: 0, left: 0 });
+  const triggerRef = useRef(null);
+  const popoverRef = useRef(null);
+  const activeRowRef = useRef(null);
+
+  const treeRows = useMemo(
+    () => buildAgentHierarchyRows(companyAgents),
+    [companyAgents]
+  );
+
+  const activeLower = String(activeAgentId || 'ops').toLowerCase();
+  const activeNode = useMemo(
+    () =>
+      treeRows.find((r) => String(r.id).toLowerCase() === activeLower) ||
+      treeRows[0],
+    [treeRows, activeLower]
+  );
+
+  const updatePosition = useCallback(() => {
+    if (!triggerRef.current) return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    const menuWidth = 296;
+    let left = rect.left;
+    if (left + menuWidth > window.innerWidth - 12) {
+      left = Math.max(12, window.innerWidth - menuWidth - 12);
+    }
+    setCoords({
+      top: rect.bottom + 6,
+      left: Math.max(12, left),
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    updatePosition();
+    const onPointerDown = (e) => {
+      if (
+        popoverRef.current &&
+        !popoverRef.current.contains(e.target) &&
+        triggerRef.current &&
+        !triggerRef.current.contains(e.target)
+      ) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+      }
+    };
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, updatePosition]);
+
+  useEffect(() => {
+    if (open && activeRowRef.current) {
+      activeRowRef.current.scrollIntoView({ block: 'nearest' });
+    }
+  }, [open]);
+  return (
+    <div className="co-agent-tree">
+      <button
+        ref={triggerRef}
+        type="button"
+        className={`chat-panel__dept-chip co-agent-tree__trigger ${
+          open ? 'is-open' : ''
+        }`}
+        onClick={() => {
+          if (!open) updatePosition();
+          setOpen((v) => !v);
+        }}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        title="Switch agent"
+      >
+        <span
+          className={`chat-panel__dept-dot ${
+            busy
+              ? 'co-chat__channel-dot--busy'
+              : online
+              ? 'is-online'
+              : ''
+          }`}
+        />
+        <span className="co-agent-tree__trigger-name">
+          {activeNode?.name || 'Chief of Staff'}
+        </span>
+        <svg
+          className={`co-agent-tree__chevron ${open ? 'is-open' : ''}`}
+          width="10"
+          height="10"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.4"
+        >
+          <polyline points="6 9 12 15 18 9" />
+        </svg>
+      </button>
+
+      {open &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            className="co-agent-tree__popover"
+            style={{ top: `${coords.top}px`, left: `${coords.left}px` }}
+            role="listbox"
+            aria-label="Agents"
+          >
+            <div className="co-agent-tree__header">
+              <span className="co-agent-tree__title">Agents</span>
+              <span className="co-agent-tree__count">{treeRows.length}</span>
+            </div>
+            <div className="co-agent-tree__divider" />
+            <div className="co-agent-tree__list">
+              {treeRows.map((row) => {
+                const isActive = String(row.id).toLowerCase() === activeLower;
+                return (
+                  <button
+                    key={row.id}
+                    ref={isActive ? activeRowRef : null}
+                    type="button"
+                    role="option"
+                    aria-selected={isActive}
+                    className={`co-agent-tree__row ${
+                      isActive ? 'is-active' : ''
+                    }`}
+                    onClick={() => {
+                      setOpen(false);
+                      onNavigate?.(row.targetDept, row.targetAgentId, row);
+                    }}
+                  >
+                    {row.depth > 0 && (
+                      <span className="co-agent-tree__guides" aria-hidden="true">
+                        {row.ancestorContinuesMask.map((continues, gIdx) => (
+                          <span
+                            key={gIdx}
+                            className={`co-agent-tree__guide-col ${
+                              continues ? 'has-line' : ''
+                            }`}
+                          />
+                        ))}
+                        <span
+                          className={`co-agent-tree__branch ${
+                            row.isLastSibling ? 'is-last' : ''
+                          }`}
+                        />
+                      </span>
+                    )}
+
+                    <span className="co-agent-tree__badge">{row.initials}</span>
+
+                    <span className="co-agent-tree__label">{row.name}</span>
+
+                    {isActive && (
+                      <span className="co-agent-tree__check" aria-hidden="true">
+                        <svg
+                          viewBox="0 0 24 24"
+                          width="12"
+                          height="12"
+                          stroke="currentColor"
+                          strokeWidth="2.4"
+                          fill="none"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <polyline points="20 6 9 17 4 12" />
+                        </svg>
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>,
+          document.body
+        )}
+    </div>
+  );
+}

@@ -5,13 +5,13 @@
  */
 
 import { API_BASE_URL } from '../config';
+import { answerLinkedPaths, normalizeChatFilePath } from './agenta-chat-links';
 import {
   CLIENT_TOOL_NAMES,
   HOUSEKEEPING_TOOLS,
   canonicalToolName,
   resolveToolDisplay,
 } from './agenta-tool-skin';
-
 function isObj(v) {
   return Boolean(v && typeof v === 'object' && !Array.isArray(v));
 }
@@ -125,6 +125,9 @@ export function transcriptToMessages(records = [], interactions = [], options = 
     } else {
       if (row.turn_id) currentAssistant.metadata.turnId = row.turn_id;
       if (traceId) currentAssistant.metadata.traceId = traceId;
+      if (rowTime && !currentAssistant.metadata.createdAt) {
+        currentAssistant.metadata.createdAt = rowTime;
+      }
     }
     return currentAssistant;
   };
@@ -156,9 +159,9 @@ export function transcriptToMessages(records = [], interactions = [], options = 
       : {};
     const eventType = row.record_type || row.session_update || data.type || row.type;
     const isUserRow = row.record_source === 'user' || row.sender === 'user';
-    const rowTime = row.timestamp || row.created_at || null;
+    const rowTime =
+      row.timestamp || row.created_at || data.timestamp || data.created_at || null;
     const traceId = row.trace_id || data.traceId || data.trace_id || null;
-
     if (isUserRow && eventType === 'message') {
       flushAssistant();
       const parts = [];
@@ -637,6 +640,26 @@ export function buildTurnViewModels(
         textBlocks.push(msg.content);
       }
 
+      const userTurnRow = meta.turnId ? turnsById.get(meta.turnId) : null;
+      const nextMsg =
+        i + 1 < messages.length && messages[i + 1]?.role === 'assistant'
+          ? messages[i + 1]
+          : null;
+      const nextMeta = isObj(nextMsg?.metadata) ? nextMsg.metadata : {};
+      const nextTurnRow =
+        !userTurnRow && nextMeta.turnId ? turnsById.get(nextMeta.turnId) : null;
+      const userCreatedAt =
+        meta.createdAt ||
+        userTurnRow?.start_time ||
+        userTurnRow?.started_at ||
+        userTurnRow?.created_at ||
+        nextTurnRow?.start_time ||
+        nextTurnRow?.started_at ||
+        nextTurnRow?.created_at ||
+        nextMeta.createdAt ||
+        null;
+      const joinedUserText = textBlocks.join('\n\n');
+
       result.push({
         id: msg.id || `turn-u-${i}`,
         message: msg,
@@ -644,9 +667,11 @@ export function buildTurnViewModels(
         isLast,
         isStreamingTurn: false,
         files,
-        text: textBlocks.join('\n\n'),
-        copyText: textBlocks.join('\n\n'),
-        createdAt: meta.createdAt || null,
+        text: joinedUserText,
+        copyText:
+          joinedUserText.trim() ||
+          (files.length > 0 ? files.map((f) => f.name).filter(Boolean).join(', ') : ''),
+        createdAt: userCreatedAt,
         hidden: files.length === 0 && textBlocks.length === 0,
       });
       continue;
@@ -703,10 +728,17 @@ export function buildTurnViewModels(
         }
 
         if (display.writesFile && display.filePath && part.state === 'output-available') {
-          writtenFilesMap.set(display.filePath, {
-            path: display.filePath,
-            name: display.objectText || display.filePath,
-            operation: canonical === 'write' ? 'created' : 'edited',
+          const normPath = normalizeChatFilePath(display.filePath) || display.filePath;
+          const isCreate =
+            canonical === 'write' ||
+            canonical === 'write_file' ||
+            canonical === 'create_file' ||
+            canonical === 'save_file' ||
+            canonical === 'put_file';
+          writtenFilesMap.set(normPath, {
+            path: normPath,
+            name: display.objectText || normPath.split('/').pop() || normPath,
+            operation: isCreate ? 'created' : 'edited',
           });
         }
 
@@ -754,7 +786,23 @@ export function buildTurnViewModels(
       });
     }
 
+    if (!isStreamingTurn && answerTexts.length > 0) {
+      for (const linkedPath of answerLinkedPaths(answerTexts)) {
+        const normLinked = normalizeChatFilePath(linkedPath) || linkedPath;
+        if (normLinked && !writtenFilesMap.has(normLinked)) {
+          writtenFilesMap.set(normLinked, {
+            path: normLinked,
+            name: normLinked.split('/').pop() || normLinked,
+            operation: 'linked',
+          });
+        }
+      }
+    }
+
     const turnRow = meta.turnId ? turnsById.get(meta.turnId) : null;
+    const prevUserMsg =
+      i > 0 && messages[i - 1]?.role === 'user' ? messages[i - 1] : null;
+    const prevUserMeta = isObj(prevUserMsg?.metadata) ? prevUserMsg.metadata : {};
     const usage = normalizeUsageObject(meta.usage) || normalizeUsageObject(turnRow?.usage);
     const durationMs = computeTurnDurationMs(turnRow);
     const runError = meta.runError || null;
@@ -766,6 +814,32 @@ export function buildTurnViewModels(
       Boolean(runError) ||
       stopped;
 
+    const answerCopy = answerTexts.map((a) => a.text).join('\n\n').trim();
+    const errorCopy = runError?.message ? String(runError.message).trim() : '';
+    const stepsCopy =
+      !answerCopy && !errorCopy && steps.length > 0
+        ? steps
+            .map((s) =>
+              s.kind === 'thought'
+                ? s.text
+                : s.display?.doneSentence || s.display?.activeSentence || ''
+            )
+            .filter(Boolean)
+            .join('\n')
+            .trim()
+        : '';
+    const assistantCopyText =
+      [answerCopy, errorCopy].filter(Boolean).join('\n\n') || stepsCopy;
+
+    const assistantCreatedAt =
+      meta.createdAt ||
+      turnRow?.start_time ||
+      turnRow?.started_at ||
+      turnRow?.created_at ||
+      turnRow?.end_time ||
+      prevUserMeta.createdAt ||
+      null;
+
     result.push({
       id: msg.id || `turn-a-${i}`,
       message: msg,
@@ -774,7 +848,7 @@ export function buildTurnViewModels(
       isStreamingTurn,
       steps,
       answerTexts,
-      copyText: answerTexts.map((a) => a.text).join('\n\n').trim(),
+      copyText: assistantCopyText,
       mcpNotices,
       writtenFiles: Array.from(writtenFilesMap.values()),
       hadGate,
@@ -782,7 +856,7 @@ export function buildTurnViewModels(
       turnId: meta.turnId || turnRow?.turn_id || turnRow?.id || null,
       usage,
       durationMs,
-      createdAt: meta.createdAt || turnRow?.start_time || turnRow?.started_at || null,
+      createdAt: assistantCreatedAt,
       runError,
       stopped,
       noResponse:

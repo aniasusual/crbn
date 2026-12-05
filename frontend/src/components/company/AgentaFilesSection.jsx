@@ -1,7 +1,11 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { API_BASE_URL } from '../../config';
+import {
+  downloadAuthenticatedUrl,
+  fetchAuthenticatedBlobUrl,
+} from '../../lib/app-auth';
 import { PermissionPolicySelect } from './AgentaPermissionsSection';
-
+import MarkdownRenderer from '../MarkdownRenderer';
 /* ==========================================================================
    Icons (Phosphor-matched 14-16px SVGs)
    ========================================================================== */
@@ -285,6 +289,8 @@ export function DriveTypeMark({ path = '', isFolder = false, size = 'sm' }) {
     csv: { label: '⊞', tone: 'green' },
     html: { label: '<>', tone: 'orange' },
     image: { label: 'IMG', tone: 'purple' },
+    video: { label: 'VID', tone: 'purple' },
+    audio: { label: 'AUD', tone: 'amber' },
     code: { label: '</>', tone: 'cyan' },
     text: { label: 'TXT', tone: 'neutral' },
     pdf: { label: 'PDF', tone: 'red' },
@@ -338,10 +344,16 @@ export default function AgentaFilesSection({ projectName, agent }) {
   const [showGitignored, setShowGitignored] = useState(false);
   const [showFilterMenu, setShowFilterMenu] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
-  const [expandedDirs, setExpandedDirs] = useState({ '': true, 'agent-files': true });
+  const [expandedDirs, setExpandedDirs] = useState({
+    '': true,
+    company: true,
+    'company/artifacts': true,
+    'company/artifacts/growth': true,
+  });
 
   // Active file preview & editor state (`useDriveFileEditor`)
   const [activeFileData, setActiveFileData] = useState(null);
+  const [activeMediaObjectUrl, setActiveMediaObjectUrl] = useState('');
   const [fileLoading, setFileLoading] = useState(false);
   const [editorMode, setEditorMode] = useState('preview'); // 'preview' | 'edit'
   const [editorDraft, setEditorDraft] = useState('');
@@ -370,7 +382,7 @@ export default function AgentaFilesSection({ projectName, agent }) {
       if (isRetry) setSummaryFetching(true);
       try {
         const res = await fetch(
-          `${baseUrl}/${encodeURIComponent(mountId)}/files?order=recent&limit=5&git_aware=true`
+          `${baseUrl}/${encodeURIComponent(mountId)}/files?order=recent&limit=8&git_aware=true`
         );
         if (!res.ok) throw new Error('Failed to load mount summary');
         const data = await res.json();
@@ -421,6 +433,18 @@ export default function AgentaFilesSection({ projectName, agent }) {
     }
   }, [explorerOpen, fetchDriveTree]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onFilesChanged = (evt) => {
+      if (evt?.detail?.project && projectName && evt.detail.project !== projectName) return;
+      fetchSummary(false);
+      if (explorerOpen) {
+        fetchDriveTree();
+      }
+    };
+    window.addEventListener('crbn:workspace-files-changed', onFilesChanged);
+    return () => window.removeEventListener('crbn:workspace-files-changed', onFilesChanged);
+  }, [projectName, explorerOpen, fetchSummary, fetchDriveTree]);
   // Close context menu on outside click
   useEffect(() => {
     if (!contextMenu) return;
@@ -497,33 +521,76 @@ export default function AgentaFilesSection({ projectName, agent }) {
   useEffect(() => {
     if (!explorerOpen || !baseUrl || !selectedPath || selectedIsFolder) {
       setActiveFileData(null);
+      setActiveMediaObjectUrl('');
       return;
     }
     let cancelled = false;
+    let createdObjectUrl = '';
+    const controller = new AbortController();
+    const kind = resolveDriveFileKind(selectedPath);
+    const isRichBinary =
+      kind === 'image' || kind === 'video' || kind === 'pdf' || kind === 'audio';
+
     setFileLoading(true);
-    fetch(
-      `${baseUrl}/${encodeURIComponent(mountId)}/files/download?path=${encodeURIComponent(
-        selectedPath
-      )}`
-    )
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (cancelled || !data) return;
-        setActiveFileData(data);
-        setEditorDraft(typeof data.content === 'string' ? data.content : '');
-        setSaveStatus('clean');
-        const kind = resolveDriveFileKind(selectedPath);
-        setEditorMode(kind === 'code' || kind === 'json' ? 'edit' : 'preview');
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setFileLoading(false);
-      });
+    setActiveMediaObjectUrl('');
+
+    if (isRichBinary) {
+      const rawUrl = `${baseUrl}/${encodeURIComponent(
+        mountId
+      )}/files/download?path=${encodeURIComponent(selectedPath)}&raw=1`;
+      fetchAuthenticatedBlobUrl(rawUrl, controller.signal)
+        .then(({ objectUrl, mimeType, size }) => {
+          if (cancelled) {
+            URL.revokeObjectURL(objectUrl);
+            return;
+          }
+          createdObjectUrl = objectUrl;
+          const metaEntry = entryByPath[selectedPath];
+          setActiveMediaObjectUrl(objectUrl);
+          setActiveFileData({
+            path: selectedPath,
+            size: metaEntry?.size ?? size,
+            mtime: metaEntry?.mtime ?? Date.now(),
+            mimeType,
+            isBinary: true,
+          });
+          setEditorMode('preview');
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setFileLoading(false);
+        });
+    } else {
+      fetch(
+        `${baseUrl}/${encodeURIComponent(mountId)}/files/download?path=${encodeURIComponent(
+          selectedPath
+        )}`,
+        { signal: controller.signal }
+      )
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (cancelled || !data) return;
+          setActiveFileData(data);
+          setEditorDraft(typeof data.content === 'string' ? data.content : '');
+          setSaveStatus('clean');
+          setEditorMode(kind === 'code' || kind === 'json' ? 'edit' : 'preview');
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setFileLoading(false);
+        });
+    }
 
     return () => {
       cancelled = true;
+      controller.abort();
+      if (createdObjectUrl) {
+        try {
+          URL.revokeObjectURL(createdObjectUrl);
+        } catch {}
+      }
     };
-  }, [explorerOpen, baseUrl, mountId, selectedPath, selectedIsFolder]);
+  }, [explorerOpen, baseUrl, mountId, selectedPath, selectedIsFolder, entryByPath]);
 
   // Save edited file (`saveMountText`)
   const handleSaveFile = useCallback(
@@ -707,10 +774,12 @@ export default function AgentaFilesSection({ projectName, agent }) {
   const handleDownloadPath = useCallback(
     (targetPath = selectedPath) => {
       if (!baseUrl) return;
+      const cleanTarget = targetPath || '';
       const url = `${baseUrl}/${encodeURIComponent(
         mountId
-      )}/files/download?path=${encodeURIComponent(targetPath || '')}&raw=1`;
-      window.open(url, '_blank');
+      )}/files/download?path=${encodeURIComponent(cleanTarget)}&raw=1`;
+      const suggestedName = cleanTarget.split('/').pop() || 'download';
+      downloadAuthenticatedUrl(url, suggestedName).catch(() => {});
     },
     [baseUrl, mountId, selectedPath]
   );
@@ -1509,13 +1578,40 @@ export default function AgentaFilesSection({ projectName, agent }) {
                     )}
 
                     {/* Type-Dispatched Content Body */}
-                    {selectedFileKind === 'image' && activeFileData?.base64 ? (
+                    {selectedFileKind === 'image' && activeMediaObjectUrl ? (
                       <div className="ag-drive-media-box">
                         <img
-                          src={`data:${activeFileData.mimeType};base64,${activeFileData.base64}`}
+                          src={activeMediaObjectUrl}
                           alt={selectedPath}
                           className="ag-drive-media-img"
                         />
+                      </div>
+                    ) : selectedFileKind === 'video' && activeMediaObjectUrl ? (
+                      <div className="ag-drive-media-box">
+                        <video
+                          key={activeMediaObjectUrl}
+                          src={activeMediaObjectUrl}
+                          controls
+                          playsInline
+                          preload="metadata"
+                          style={{
+                            maxWidth: '100%',
+                            maxHeight: '68vh',
+                            borderRadius: 10,
+                            background: '#000',
+                          }}
+                        />
+                      </div>
+                    ) : selectedFileKind === 'pdf' && activeMediaObjectUrl ? (
+                      <iframe
+                        key={activeMediaObjectUrl}
+                        title={selectedPath}
+                        src={activeMediaObjectUrl}
+                        className="ag-drive-html-frame"
+                      />
+                    ) : selectedFileKind === 'audio' && activeMediaObjectUrl ? (
+                      <div className="ag-drive-media-box">
+                        <audio key={activeMediaObjectUrl} src={activeMediaObjectUrl} controls />
                       </div>
                     ) : selectedFileKind === 'csv' ? (
                       <div className="ag-drive-csv-wrap">
@@ -1544,25 +1640,10 @@ export default function AgentaFilesSection({ projectName, agent }) {
                       />
                     ) : selectedFileKind === 'markdown' && editorMode === 'preview' ? (
                       <div className="ag-drive-markdown-preview">
-                        {editorDraft.split('\n').map((line, idx) => {
-                          if (line.startsWith('# ')) {
-                            return <h1 key={idx}>{line.slice(2)}</h1>;
-                          }
-                          if (line.startsWith('## ')) {
-                            return <h2 key={idx}>{line.slice(3)}</h2>;
-                          }
-                          if (line.startsWith('### ')) {
-                            return <h3 key={idx}>{line.slice(4)}</h3>;
-                          }
-                          if (line.startsWith('- ')) {
-                            return (
-                              <div key={idx} className="ag-drive-md-bullet">
-                                • {line.slice(2)}
-                              </div>
-                            );
-                          }
-                          return <p key={idx}>{line || '\u00A0'}</p>;
-                        })}
+                        <MarkdownRenderer
+                          content={editorDraft}
+                          onOpenFile={(targetPath) => selectPath(targetPath)}
+                        />
                       </div>
                     ) : (
                       <textarea

@@ -87,14 +87,14 @@ export function hasAnswer(message) {
 function normalizeOutboundModel(modelId, provider, namespace) {
   let cleanModel = typeof modelId === 'string' ? modelId.trim() : '';
   let cleanProv = typeof provider === 'string' ? provider.trim().toLowerCase() : '';
-  if (namespace === 'custom') {
-    return { model: cleanModel, provider: cleanProv || 'openai' };
+  if (namespace === 'standard' || namespace === 'builtin') {
+    if (cleanProv === 'google') cleanProv = 'gemini';
+    if (cleanModel.startsWith('google/')) {
+      cleanModel = `gemini/${cleanModel.slice('google/'.length)}`;
+    }
+    return { model: cleanModel, provider: cleanProv };
   }
-  if (cleanProv === 'google') cleanProv = 'gemini';
-  if (cleanModel.startsWith('google/')) {
-    cleanModel = `gemini/${cleanModel.slice('google/'.length)}`;
-  }
-  return { model: cleanModel, provider: cleanProv };
+  return { model: cleanModel, provider: cleanProv || 'openai' };
 }
 
 /**
@@ -175,9 +175,12 @@ export function buildAgentRequest({
   // (`application`, `workflow`, or `evaluator`). Passing both `application` and `workflow`
   // breaks queued/promoted continuation delivery (`Received: workflow, application`).
   const references = workflowId
-    ? { application: { id: workflowId } }
+    ? {
+        application: { id: workflowId },
+        ...(spec?.workflowVariantId ? { application_variant: { id: spec.workflowVariantId } } : {}),
+        ...(spec?.workflowRevisionId ? { application_revision: { id: spec.workflowRevisionId } } : {}),
+      }
     : { application: { slug: agentId } };
-
   const cleanHistory = messages.filter(hasAnswer);
   const lastMsg = cleanHistory[cleanHistory.length - 1];
   const outboundMessages =
@@ -752,34 +755,61 @@ function sessionsBaseUrl(projectName) {
 }
 
 export const agentaSessionsApi = {
+  /**
+   * Mirrors Agenta's `sessionListQueryOptions` (`@agenta/entities/session`):
+   * - Scopes strictly by agent workflow UUID via `turn_references: [{ id: workflowId }]`
+   *   (matches both `workflow` and `application` reference keys in Postgres GIN index).
+   * - Includes ended (parked/completed) sessions (`include_ended: true`) so full history persists.
+   * - Excludes automated trigger/cron runs (`exclude: { origins: ['trigger'] }`) by default.
+   */
   async querySessions(
     projectName,
-    { agentId, workflowId, includeArchived = false, search = '' } = {}
+    {
+      workflowId,
+      includeEnded = true,
+      includeArchived = false,
+      excludeTriggerOrigin = false,
+      search = '',
+      limit = 60,
+    } = {}
   ) {
-    const turnReferences = [];
-    if (workflowId) turnReferences.push({ key: 'workflow', id: workflowId });
-    else if (agentId) turnReferences.push({ key: 'agent', id: agentId });
+    const payload = {
+      ...(workflowId ? { turn_references: [{ id: workflowId }] } : {}),
+      include_ended: includeEnded,
+      include_archived: includeArchived,
+      ...(excludeTriggerOrigin ? { exclude: { origins: ['trigger'] } } : {}),
+      ...(search ? { search } : {}),
+      windowing: { limit, order: 'descending' },
+    };
     const res = await fetch(`${sessionsBaseUrl(projectName)}/query`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...(turnReferences.length > 0 ? { turn_references: turnReferences } : {}),
-        include_archived: includeArchived,
-        ...(search ? { search } : {}),
-        windowing: { limit: 60 },
-      }),
+      body: JSON.stringify(payload),
     });
     if (!res.ok) return [];
     const data = await res.json().catch(() => null);
     return Array.isArray(data?.sessions) ? data.sessions : [];
   },
-
   async fetchSnapshot(projectName, sessionId) {
-    const res = await fetch(
-      `${sessionsBaseUrl(projectName)}/${encodeURIComponent(sessionId)}`
-    );
+    const encoded = encodeURIComponent(sessionId);
+    const streamRes = await fetch(
+      `${sessionsBaseUrl(projectName)}/streams?session_id=${encoded}`
+    ).catch(() => null);
+    if (streamRes?.ok) {
+      const data = await streamRes.json().catch(() => null);
+      if (data) {
+        return {
+          ...data,
+          session: data.stream || data.session || null,
+        };
+      }
+    }
+    const res = await fetch(`${sessionsBaseUrl(projectName)}/${encoded}`);
     if (!res.ok) return null;
-    return res.json().catch(() => null);
+    const fallbackData = await res.json().catch(() => null);
+    return fallbackData
+      ? { ...fallbackData, session: fallbackData.stream || fallbackData.session || null }
+      : null;
   },
 
   async queryRecords(projectName, sessionId) {
@@ -800,7 +830,7 @@ export const agentaSessionsApi = {
     const res = await fetch(`${sessionsBaseUrl(projectName)}/turns/query`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: sessionId }),
+      body: JSON.stringify({ query: { session_id: sessionId } }),
     });
     if (!res.ok) return [];
     const data = await res.json().catch(() => null);
@@ -811,7 +841,7 @@ export const agentaSessionsApi = {
     const res = await fetch(`${sessionsBaseUrl(projectName)}/interactions/query`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: sessionId }),
+      body: JSON.stringify({ query: { session_id: sessionId } }),
     });
     if (!res.ok) return [];
     const data = await res.json().catch(() => null);
@@ -965,24 +995,34 @@ export const agentaSessionsApi = {
       throw new Error(`Failed to upload ${file.name}`);
     }
     const data = await res.json();
-    const att = data?.attachment;
+    const att = data?.attachment || data;
+    const attId = att?.attachment_id || att?.attachmentId || att?.id;
+    let resolvedUrl = '';
+    if (typeof att?.url === 'string' && att.url) {
+      resolvedUrl = att.url.startsWith('http')
+        ? att.url
+        : `${API_BASE_URL}${att.url}`;
+    } else if (attId && sessionId) {
+      resolvedUrl = `${sessionsBaseUrl(projectName)}/attachments/${encodeURIComponent(
+        attId
+      )}/content?session_id=${encodeURIComponent(sessionId)}`;
+    }
     return {
-      attachmentId: att?.attachment_id,
+      attachmentId: attId,
       filename: att?.filename || file.name,
       mediaType: att?.media_type || file.type || 'application/octet-stream',
       size: att?.size ?? file.size,
-      url: att?.url ? `${API_BASE_URL}${att.url}` : '',
+      url: resolvedUrl,
     };
   },
 
   connectSessionWatch(projectName, sessionId, handlers = {}) {
-    if (typeof EventSource === 'undefined' || !projectName || !sessionId) {
+    if (typeof fetch === 'undefined' || !projectName || !sessionId) {
       return { close: () => {} };
     }
     const url = `${sessionsBaseUrl(projectName)}/streams/watch?session_id=${encodeURIComponent(
       sessionId
     )}`;
-    const es = new EventSource(url);
     const safeParse = (raw) => {
       try {
         return JSON.parse(raw);
@@ -990,46 +1030,38 @@ export const agentaSessionsApi = {
         return {};
       }
     };
-    es.addEventListener('ready', () => handlers.onReady?.());
-    es.addEventListener('records-changed', (e) => handlers.onRecordsChanged?.(safeParse(e.data)));
-    es.addEventListener('records_changed', (e) => handlers.onRecordsChanged?.(safeParse(e.data)));
-    es.addEventListener('interaction', (e) => handlers.onInteractionChanged?.(safeParse(e.data)));
-    es.addEventListener('interaction_changed', (e) =>
-      handlers.onInteractionChanged?.(safeParse(e.data))
-    );
-    es.addEventListener('lifecycle', (e) => {
-      const payload = safeParse(e.data);
-      const isRunning = payload.state === 'running';
-      handlers.onStreamChanged?.({
-        ...payload,
-        stream: payload.stream || { flags: { is_running: isRunning } },
-      });
-      if (payload.state === 'ended') {
-        handlers.onRecordsChanged?.(payload);
-        handlers.onTurnChanged?.(payload);
+    return openAuthenticatedEventStream(url, (eventType, rawData) => {
+      if (eventType === 'ready') {
+        handlers.onReady?.();
+      } else if (eventType === 'records-changed' || eventType === 'records_changed') {
+        handlers.onRecordsChanged?.(safeParse(rawData));
+      } else if (eventType === 'interaction' || eventType === 'interaction_changed') {
+        handlers.onInteractionChanged?.(safeParse(rawData));
+      } else if (eventType === 'lifecycle') {
+        const payload = safeParse(rawData);
+        const isRunning = payload.state === 'running';
+        handlers.onStreamChanged?.({
+          ...payload,
+          stream: payload.stream || { flags: { is_running: isRunning } },
+        });
+        if (payload.state === 'ended') {
+          handlers.onRecordsChanged?.(payload);
+          handlers.onTurnChanged?.(payload);
+        }
+      } else if (eventType === 'stream_changed') {
+        handlers.onStreamChanged?.(safeParse(rawData));
+      } else if (eventType === 'turn_changed') {
+        handlers.onTurnChanged?.(safeParse(rawData));
       }
     });
-    es.addEventListener('stream_changed', (e) => handlers.onStreamChanged?.(safeParse(e.data)));
-    es.addEventListener('turn_changed', (e) => handlers.onTurnChanged?.(safeParse(e.data)));
-    return {
-      close: () => es.close(),
-    };
   },
 
   connectProjectWatch(projectName, handlers = {}) {
-    if (typeof EventSource === 'undefined' || !projectName) {
+    if (typeof fetch === 'undefined' || !projectName) {
       return { close: () => {} };
     }
     const url = `${sessionsBaseUrl(projectName)}/watch`;
-    const es = new EventSource(url);
-    const emit = (type) => (e) => {
-      try {
-        handlers.onEvent?.(type, JSON.parse(e.data));
-      } catch {
-        handlers.onEvent?.(type, {});
-      }
-    };
-    for (const evtName of [
+    const watchedEvents = new Set([
       'stream_changed',
       'turn_changed',
       'records_changed',
@@ -1038,11 +1070,117 @@ export const agentaSessionsApi = {
       'interaction',
       'session_deleted',
       'agent_changed',
-    ]) {
-      es.addEventListener(evtName, emit(evtName));
-    }
-    return {
-      close: () => es.close(),
-    };
+    ]);
+    return openAuthenticatedEventStream(url, (eventType, rawData) => {
+      if (!watchedEvents.has(eventType)) return;
+      try {
+        handlers.onEvent?.(eventType, JSON.parse(rawData));
+      } catch {
+        handlers.onEvent?.(eventType, {});
+      }
+    });
   },
 };
+
+/**
+ * Opens an SSE stream via `fetch()` so `app-auth.js` attaches `Authorization: Bearer`
+ * and session credentials across cross-origin (`localhost:5173` -> `127.0.0.1:8000`)
+ * and Electron `file://` contexts where native `EventSource` cannot send auth headers.
+ */
+function openAuthenticatedEventStream(url, onEvent) {
+  let closed = false;
+  let controller = null;
+  let retryTimer = null;
+  let retryDelayMs = 1000;
+
+  const scheduleReconnect = () => {
+    if (closed) return;
+    const delay = retryDelayMs;
+    retryDelayMs = Math.min(10000, retryDelayMs * 2);
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      void connect();
+    }, delay);
+  };
+
+  const connect = async () => {
+    if (closed) return;
+    controller = new AbortController();
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: {
+          Accept: 'text/event-stream',
+        },
+        signal: controller.signal,
+      });
+      if (!res.ok || !res.body) {
+        if (res.status === 401 || res.status === 403) {
+          return;
+        }
+        scheduleReconnect();
+        return;
+      }
+      retryDelayMs = 1000;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let currentEvent = 'message';
+      let dataLines = [];
+
+      const dispatchBlock = () => {
+        if (dataLines.length === 0) {
+          currentEvent = 'message';
+          return;
+        }
+        const payload = dataLines.join('\n');
+        const evt = currentEvent || 'message';
+        currentEvent = 'message';
+        dataLines = [];
+        try {
+          onEvent(evt, payload);
+        } catch {}
+      };
+
+      while (!closed) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          if (line === '') {
+            dispatchBlock();
+          } else if (line.startsWith(':')) {
+            continue;
+          } else if (line.startsWith('event:')) {
+            currentEvent = line.slice(6).trim() || 'message';
+          } else if (line.startsWith('data:')) {
+            dataLines.push(line.slice(5).trimStart());
+          }
+        }
+      }
+      dispatchBlock();
+      scheduleReconnect();
+    } catch {
+      if (!closed) {
+        scheduleReconnect();
+      }
+    }
+  };
+
+  void connect();
+
+  return {
+    close: () => {
+      closed = true;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      try {
+        controller?.abort();
+      } catch {}
+    },
+  };
+}

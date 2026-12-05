@@ -360,8 +360,14 @@ omp-tool-view .tv-diff,
   gap: 10px;
   align-items: flex-start;
   width: 100%;
+  min-width: 0;
 }
 
+.chat-msg__assistant-row > .chat-msg__content {
+  flex: 1;
+  min-width: 0;
+  max-width: 100%;
+}
 .chat-msg__assistant-icon {
   flex-shrink: 0;
   color: rgba(255, 255, 255, 0.7);
@@ -480,7 +486,10 @@ omp-tool-view .tv-diff,
 
 .chat-msg:hover .chat-msg__time,
 .chat-msg:hover .chat-msg__copy,
-.chat-msg:hover .chat-msg__debug-btn {
+.chat-msg:hover .chat-msg__debug-btn,
+.chat-msg:focus-within .chat-msg__time,
+.chat-msg:focus-within .chat-msg__copy,
+.chat-msg:focus-within .chat-msg__debug-btn {
   opacity: 1;
   pointer-events: auto;
 }

@@ -29,7 +29,7 @@ export interface InteractiveListPreviewProps {
   /** Optional click handler for list items */
   onItemClick?: (item: InteractiveListItem, index: number) => void;
   /** Optional custom action triggers */
-  onOpenFinder?: (projectName: string) => void;
+  onOpenFinder?: (projectName: string, item?: InteractiveListItem) => void;
   onDeleteProject?: (projectName: string, item?: InteractiveListItem) => void;
   deleteTitle?: string;
 }
@@ -47,6 +47,16 @@ function clampNumber(value: number, min: number, max: number, fallback: number) 
   const number = Number(value);
   if (!Number.isFinite(number)) return fallback;
   return Math.min(Math.max(number, min), max);
+}
+
+function resolveItemProjectName(item: InteractiveListItem): string {
+  if (typeof item.client === "string" && item.client) return item.client;
+  if (item.data && typeof item.data === "object" && "name" in item.data) {
+    const candidate = (item.data as { name?: unknown }).name;
+    if (typeof candidate === "string" && candidate) return candidate;
+  }
+  if (typeof item.key === "string" && item.key) return item.key;
+  return "";
 }
 
 const DEFAULT_COL_WIDTHS: [string, string, string, string] = ["32%", "22%", "26%", "20%"];
@@ -190,10 +200,10 @@ export default function InteractiveListPreview({
                                   type="button"
                                   className="ilp-action-btn"
                                   title="Reveal in Finder"
-                                  aria-label={`Open ${typeof item.client === "string" ? item.client : ""} in Finder`}
+                                  aria-label={`Open ${resolveItemProjectName(item)} in Finder`}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    onOpenFinder(typeof item.client === "string" ? item.client : "");
+                                    onOpenFinder(resolveItemProjectName(item), item);
                                   }}
                                 >
                                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -206,10 +216,10 @@ export default function InteractiveListPreview({
                                   type="button"
                                   className="ilp-action-btn ilp-action-btn--delete"
                                   title={deleteTitle || "Delete"}
-                                  aria-label={`Delete ${typeof item.client === "string" ? item.client : ""}`}
+                                  aria-label={`Delete ${resolveItemProjectName(item)}`}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    onDeleteProject(typeof item.client === "string" ? item.client : "", item);
+                                    onDeleteProject(resolveItemProjectName(item), item);
                                   }}
                                 >
                                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -276,7 +286,7 @@ export default function InteractiveListPreview({
                           title="Reveal in Finder"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onOpenFinder(typeof item.client === "string" ? item.client : "");
+                            onOpenFinder(resolveItemProjectName(item), item);
                           }}
                         >
                           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -291,7 +301,7 @@ export default function InteractiveListPreview({
                           title={deleteTitle || "Delete"}
                           onClick={(e) => {
                             e.stopPropagation();
-                            onDeleteProject(typeof item.client === "string" ? item.client : "", item);
+                            onDeleteProject(resolveItemProjectName(item), item);
                           }}
                         >
                           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
