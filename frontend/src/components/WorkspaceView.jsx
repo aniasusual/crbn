@@ -22,7 +22,7 @@ export default function WorkspaceView({
   template,
   _projectName,
   pendingApproval,
-  onApproveCommand: _onApproveCommand,
+  onApproveCommand,
   onDenyCommand,
   pendingAsk = null,
   hardwareInfo,
@@ -285,6 +285,7 @@ export default function WorkspaceView({
             onClearContext={onClearContext}
             onUndoClear={onUndoClear}
             pendingApproval={pendingApproval}
+            onApproveCommand={onApproveCommand}
             onDenyCommand={onDenyCommand}
             pendingAsk={pendingAsk}
             models={models}

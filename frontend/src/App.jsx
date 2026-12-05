@@ -953,6 +953,21 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
           console.error(`[Tab ${tabId}] WebSocket message error:`, e);
           }
         };
+      }).catch((wsAuthErr) => {
+        if (socketSeqRef.current.get(tabId) !== connectSeq) return;
+        updateTab(tabId, (t) => ({
+          isConnected: false,
+          agentStatus: null,
+          messages: [
+            ...(t.messages || []),
+            {
+              role: 'system',
+              type: 'error',
+              content: `Failed to authenticate workspace WebSocket: ${wsAuthErr?.message || String(wsAuthErr)}`,
+              timestamp: new Date().toISOString(),
+            },
+          ],
+        }));
       });
     },
     [updateTab]
@@ -1150,34 +1165,36 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
 
             for (const line of lines) {
               if (!line.trim()) continue;
+              let event;
               try {
-                const event = JSON.parse(line);
-                if (event.type === 'ping') continue;
-                if (event.type === 'progress') {
-                  let percent = 25;
-                  if (event.phase === 'scaffolding') percent = 25;
-                  else if (event.phase === 'git') percent = 45;
-                  else if (event.phase === 'dependencies') percent = 70;
-                  else if (event.phase === 'preview') percent = 90;
-                  else if (event.phase === 'ready') percent = 100;
-
-                  setCreationProgress({
-                    phase: event.phase,
-                    message: event.message,
-                    percent,
-                  });
-                } else if (event.type === 'complete') {
-                  projectData = event.project;
-                  setCreationProgress({
-                    phase: 'ready',
-                    message: 'Workspace live! Launching studio...',
-                    percent: 100,
-                  });
-                } else if (event.type === 'error') {
-                  throw new Error(event.detail || 'Creation failed');
-                }
+                event = JSON.parse(line);
               } catch (parseErr) {
                 console.warn('Failed to parse progress event:', parseErr);
+                continue;
+              }
+              if (event.type === 'ping') continue;
+              if (event.type === 'progress') {
+                let percent = 25;
+                if (event.phase === 'scaffolding') percent = 25;
+                else if (event.phase === 'git') percent = 45;
+                else if (event.phase === 'dependencies') percent = 70;
+                else if (event.phase === 'preview') percent = 90;
+                else if (event.phase === 'ready') percent = 100;
+
+                setCreationProgress({
+                  phase: event.phase,
+                  message: event.message,
+                  percent,
+                });
+              } else if (event.type === 'complete') {
+                projectData = event.project;
+                setCreationProgress({
+                  phase: 'ready',
+                  message: 'Workspace live! Launching studio...',
+                  percent: 100,
+                });
+              } else if (event.type === 'error') {
+                throw new Error(event.detail || 'Project creation failed');
               }
             }
           }
@@ -1398,9 +1415,28 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
       const tab = tabs.find((t) => t.id === activeTabId);
       if (!ws || !tab) return;
 
+      if (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING) {
+        updateTab(activeTabId, (t) => ({
+          isConnected: false,
+          agentStatus: null,
+          messages: [
+            ...(t.messages || []),
+            {
+              role: 'system',
+              type: 'error',
+              content: 'Workspace WebSocket is disconnected. Click Refresh to reconnect before sending.',
+              timestamp: new Date().toISOString(),
+            },
+          ],
+        }));
+        return;
+      }
+
       if (typeof prompt === 'string' && prompt.trim() === '/clear') {
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ action: 'clear' }));
+        } else {
+          ws.addEventListener('open', () => ws.send(JSON.stringify({ action: 'clear' })), { once: true });
         }
         return;
       }
@@ -1507,16 +1543,39 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
 
   handleSendMessageRef.current = handleSendMessage;
 
+  const sendOpenTabSocketOrReport = useCallback(
+    (tabId, actionPayload, actionLabel) => {
+      const ws = socketsRef.current.get(tabId);
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        updateTab(tabId, (t) => ({
+          isConnected: false,
+          messages: [
+            ...(t.messages || []),
+            {
+              role: 'system',
+              type: 'error',
+              content: `Cannot ${actionLabel}: workspace connection is offline. Click Refresh to reconnect.`,
+              timestamp: new Date().toISOString(),
+            },
+          ],
+        }));
+        return false;
+      }
+      ws.send(JSON.stringify(actionPayload));
+      return true;
+    },
+    [updateTab]
+  );
+
   const handleToolResponse = useCallback(
     (id, response) => {
       if (!activeTabId) return;
-      const ws = socketsRef.current.get(activeTabId);
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ action: 'tool_response', id, response }));
+      if (!sendOpenTabSocketOrReport(activeTabId, { action: 'tool_response', id, response }, 'submit response')) {
+        return;
       }
       updateTab(activeTabId, { agentStatus: 'generating', pendingAsk: null });
     },
-    [activeTabId, updateTab]
+    [activeTabId, sendOpenTabSocketOrReport, updateTab]
   );
 
   const persistModelSelectionToBackend = useCallback((modelId, projectName, nextEffort) => {
@@ -1665,25 +1724,35 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
   const handleApproveCommand = useCallback(
     (requestId) => {
       if (!activeTabId) return;
-      const ws = socketsRef.current.get(activeTabId);
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ action: 'command_approval', request_id: requestId, approved: true }));
+      if (
+        !sendOpenTabSocketOrReport(
+          activeTabId,
+          { action: 'command_approval', request_id: requestId, approved: true },
+          'approve command'
+        )
+      ) {
+        return;
       }
       updateTab(activeTabId, { pendingApproval: null });
     },
-    [activeTabId, updateTab]
+    [activeTabId, sendOpenTabSocketOrReport, updateTab]
   );
 
   const handleDenyCommand = useCallback(
     (requestId) => {
       if (!activeTabId) return;
-      const ws = socketsRef.current.get(activeTabId);
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ action: 'command_approval', request_id: requestId, approved: false }));
+      if (
+        !sendOpenTabSocketOrReport(
+          activeTabId,
+          { action: 'command_approval', request_id: requestId, approved: false },
+          'deny command'
+        )
+      ) {
+        return;
       }
       updateTab(activeTabId, { pendingApproval: null });
     },
-    [activeTabId, updateTab]
+    [activeTabId, sendOpenTabSocketOrReport, updateTab]
   );
 
   const handleToggleMode = useCallback(
@@ -1691,38 +1760,46 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
       if (!activeTabId) return;
       const tab = tabs.find((t) => t.id === activeTabId);
       const nextMode = targetMode || (tab?.mode === 'plan' ? 'build' : 'plan');
-      updateTab(activeTabId, { mode: nextMode });
-
-      const ws = socketsRef.current.get(activeTabId);
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ action: 'set_mode', mode: nextMode }));
+      if (!sendOpenTabSocketOrReport(activeTabId, { action: 'set_mode', mode: nextMode }, 'switch mode')) {
+        return;
       }
+      updateTab(activeTabId, { mode: nextMode });
     },
-    [activeTabId, tabs, updateTab]
+    [activeTabId, sendOpenTabSocketOrReport, tabs, updateTab]
   );
 
   const handleApprovePlan = useCallback(
     (requestId) => {
       if (!activeTabId) return;
-      const ws = socketsRef.current.get(activeTabId);
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ action: 'plan_approval', request_id: requestId, approved: true }));
+      if (
+        !sendOpenTabSocketOrReport(
+          activeTabId,
+          { action: 'plan_approval', request_id: requestId, approved: true },
+          'approve plan'
+        )
+      ) {
+        return;
       }
       updateTab(activeTabId, { pendingPlanProposal: null, mode: 'build' });
     },
-    [activeTabId, updateTab]
+    [activeTabId, sendOpenTabSocketOrReport, updateTab]
   );
 
   const handleRefinePlan = useCallback(
     (requestId, feedback) => {
       if (!activeTabId) return;
-      const ws = socketsRef.current.get(activeTabId);
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ action: 'plan_approval', request_id: requestId, approved: false, feedback }));
+      if (
+        !sendOpenTabSocketOrReport(
+          activeTabId,
+          { action: 'plan_approval', request_id: requestId, approved: false, feedback },
+          'refine plan'
+        )
+      ) {
+        return;
       }
       updateTab(activeTabId, { pendingPlanProposal: null });
     },
-    [activeTabId, updateTab]
+    [activeTabId, sendOpenTabSocketOrReport, updateTab]
   );
 
   const handleRefreshTab = useCallback(

@@ -89,16 +89,19 @@ export function resolveApprovalTargetIntegration(
 async function fetchLiveConnectedIntegrations(
   auth: AgentaServiceAuth | null,
   payloadHint?: unknown
-): Promise<Set<string>> {
+): Promise<{ connected: Set<string>; reachable: boolean; error?: string }> {
   const set = new Set<string>();
-  if (Array.isArray(payloadHint)) {
+  const hasExplicitHint = Array.isArray(payloadHint);
+  if (hasExplicitHint) {
     for (const k of payloadHint) {
       if (typeof k === "string" && k.trim()) {
         set.add(k.trim().toLowerCase());
       }
     }
   }
-  if (auth) {
+  const isPlaceholderTestProj =
+    !auth?.projId || auth.projId === "00000000-0000-0000-0000-000000000001";
+  if (auth && !isPlaceholderTestProj) {
     try {
       const res = await proxyCompanyToolsRequest({
         auth,
@@ -106,12 +109,31 @@ async function fetchLiveConnectedIntegrations(
         method: "POST",
         body: {},
       });
+      if (
+        res.status >= 400 ||
+        (isPlainRecord(res.data) && res.data.offline === true && !hasExplicitHint)
+      ) {
+        const detail =
+          (isPlainRecord(res.data) &&
+            typeof res.data.detail === "string" &&
+            res.data.detail) ||
+          `Agenta tools service returned HTTP ${res.status}`;
+        return { connected: set, reachable: false, error: detail };
+      }
       for (const key of extractValidConnectedIntegrations(res.data)) {
         set.add(key);
       }
-    } catch {}
+    } catch (err) {
+      if (!hasExplicitHint) {
+        return {
+          connected: set,
+          reachable: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
   }
-  return set;
+  return { connected: set, reachable: true };
 }
 
 async function writePostOrOutreachLaunchPack(params: {
@@ -245,7 +267,25 @@ export async function executeApprovedCompanyAction(params: {
         };
       }
 
-      const tagName = String(payload.tag_name || payload.tagName || payload.version || "v0.1.0").trim();
+      const tagName = String(payload.tag_name || payload.tagName || payload.version || "").trim();
+      if (!tagName) {
+        const errMsg = "Missing required `tag_name` or `version` in publish_release payload.";
+        const receipt = dbUpsertExecutionReceipt(projectPath, {
+          approval_id: approvalId,
+          action_type: act,
+          mode: "live",
+          status: "execution_failed",
+          provider: "github",
+          integration: "github",
+          summary: errMsg,
+          error: errMsg,
+          executed_at: now,
+        });
+        return {
+          receipt,
+          shouldDispatchAgentContinuation: false,
+        };
+      }
       const title = String(payload.title || payload.name || tagName).trim();
       let bodyText = typeof payload.body === "string" ? payload.body : "";
       if (!bodyText.trim()) {
@@ -312,11 +352,29 @@ export async function executeApprovedCompanyAction(params: {
   // 2. External Channel Actions (`launch_ad_campaign`, `publish_post`, `send_campaign`, `send_proposal`)
   const target = resolveApprovalTargetIntegration(act, payload);
   if (target) {
-    const connectedSet = await fetchLiveConnectedIntegrations(
+    const connCheck = await fetchLiveConnectedIntegrations(
       auth,
       connectedIntegrationsHint ?? payload.connected_integrations
     );
-    const isConnected = connectedSet.has(target.integration);
+    if (!connCheck.reachable) {
+      const errMsg = `Cannot verify ${target.integration} connection status: ${connCheck.error || "Agenta tools service is offline"}.`;
+      const receipt = dbUpsertExecutionReceipt(projectPath, {
+        approval_id: approvalId,
+        action_type: act,
+        mode: "live",
+        status: "execution_failed",
+        provider: target.provider,
+        integration: target.integration,
+        summary: errMsg,
+        error: errMsg,
+        executed_at: now,
+      });
+      return {
+        receipt,
+        shouldDispatchAgentContinuation: false,
+      };
+    }
+    const isConnected = connCheck.connected.has(target.integration);
 
     // 2a. Paid Ad Campaign Launch
     if (act === "launch_ad_campaign") {
@@ -373,6 +431,34 @@ export async function executeApprovedCompanyAction(params: {
             arguments: isPlainRecord(payload.arguments) ? payload.arguments : payload,
           },
         });
+        const isCallError =
+          callRes.status >= 400 ||
+          (isPlainRecord(callRes.data) && callRes.data.ok === false);
+        if (isCallError) {
+          const errMsg =
+            (isPlainRecord(callRes.data) &&
+              typeof callRes.data.message === "string" &&
+              callRes.data.message) ||
+            (isPlainRecord(callRes.data) &&
+              typeof callRes.data.detail === "string" &&
+              callRes.data.detail) ||
+            `HTTP ${callRes.status}`;
+          const receipt = dbUpsertExecutionReceipt(projectPath, {
+            approval_id: approvalId,
+            action_type: act,
+            mode: "live",
+            status: "execution_failed",
+            provider: target.provider,
+            integration: target.integration,
+            summary: `Failed to launch campaign on ${target.integration}: ${errMsg}`,
+            error: errMsg,
+            executed_at: now,
+          });
+          return {
+            receipt,
+            shouldDispatchAgentContinuation: false,
+          };
+        }
         const extracted = extractExternalReceiptIds(callRes.data);
         externalId = extracted.externalId || externalId;
         externalUrl = extracted.externalUrl || externalUrl;
@@ -380,17 +466,17 @@ export async function executeApprovedCompanyAction(params: {
 
       const activated = await activateAdCampaignByApproval(projectPath, approvalId, {
         providerConnected: true,
-        externalCampaignId: externalId || `live_${approvalId.slice(0, 8)}`,
+        externalCampaignId: externalId,
         externalUrl,
       });
       const receipt = dbUpsertExecutionReceipt(projectPath, {
         approval_id: approvalId,
         action_type: act,
         mode: "live",
-        status: composioAction && externalId ? "executed_live" : "dispatched_connected",
+        status: composioAction ? "executed_live" : "dispatched_connected",
         provider: target.provider,
         integration: target.integration,
-        external_id: activated?.external_campaign_id || externalId,
+        external_id: activated?.external_campaign_id ?? externalId ?? null,
         external_url: externalUrl,
         summary: `Connected ${target.integration} account verified; campaign marked LIVE_ON_PLATFORM.`,
         executed_at: now,
@@ -478,7 +564,7 @@ export async function executeApprovedCompanyAction(params: {
         status: "executed_live",
         provider: target.provider,
         integration: target.integration,
-        external_id: externalId || `exec_${approvalId.slice(0, 8)}`,
+        external_id: externalId ?? null,
         external_url: externalUrl,
         summary: `Executed ${act} via connected ${target.integration} integration.`,
         executed_at: now,

@@ -1311,30 +1311,40 @@ export async function handleCompanyHttpRoutes(params: {
     }
     try {
       const project = await projectManager.getProject(projectName);
-      const normalized = normalizeWorkspaceRelPath(project.path, rawRel);
-      if (!normalized || isProtectedWorkspaceRelPath(normalized) || !normalized.startsWith("company/")) {
+      let relPath = "";
+      let absPath = "";
+      try {
+        const norm = normalizeWorkspaceRelPath(project.path, rawRel);
+        relPath = norm.relPath;
+        absPath = norm.absPath;
+      } catch (pathErr) {
+        return Response.json(
+          { detail: pathErr instanceof Error ? pathErr.message : "Invalid launch pack path" },
+          { status: 403, headers: CORS_HEADERS }
+        );
+      }
+      if (!relPath || isProtectedWorkspaceRelPath(relPath) || !relPath.startsWith("company/")) {
         return Response.json(
           { detail: "Launch pack path must reside under company/" },
           { status: 403, headers: CORS_HEADERS }
         );
       }
-      const absPath = path.join(project.path, normalized);
       await assertNoSymlinkChain(project.path, absPath);
       if (!fsSync.existsSync(absPath)) {
         return Response.json(
-          { detail: `Launch pack file not found: ${normalized}` },
+          { detail: `Launch pack file not found: ${relPath}` },
           { status: 404, headers: CORS_HEADERS }
         );
       }
       const bytes = await fs.readFile(absPath);
-      const ext = path.extname(normalized).toLowerCase();
+      const ext = path.extname(relPath).toLowerCase();
       const contentType =
         ext === ".csv"
           ? "text/csv; charset=utf-8"
           : ext === ".json"
           ? "application/json; charset=utf-8"
           : "text/markdown; charset=utf-8";
-      const fileName = path.basename(normalized).replace(/[^a-zA-Z0-9._-]/g, "_");
+      const fileName = path.basename(relPath).replace(/[^a-zA-Z0-9._-]/g, "_");
       return new Response(bytes, {
         status: 200,
         headers: {
