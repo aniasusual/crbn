@@ -23,3 +23,11 @@ dist-electron/
 # Native binary artifacts
 *.node
 backend/native/
+
+# Personal AI coding-assistant skills & scratch state (use ~/.agents/skills instead)
+.agents/
+.claude/
+.cursor/
+.codex/
+.impeccable/
+skills-lock.json
