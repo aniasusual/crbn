@@ -530,12 +530,6 @@ const ClockIcon = ({ size = 15 }) => (
   </svg>
 );
 
-const CalendarBlankIcon = ({ size = 15 }) => (
-  <svg width={size} height={size} viewBox="0 0 256 256" fill="currentColor">
-    <path d="M208,32H184V24a8,8,0,0,0-16,0v8H88V24a8,8,0,0,0-16,0v8H48A16,16,0,0,0,32,48V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V48A16,16,0,0,0,208,32ZM72,48v8a8,8,0,0,0,16,0V48h80v8a8,8,0,0,0,16,0V48h24V80H48V48ZM208,208H48V96H208V208Z" />
-  </svg>
-);
-
 const PlayIcon = ({ size = 14 }) => (
   <svg width={size} height={size} viewBox="0 0 256 256" fill="currentColor">
     <path d="M232.4,114.49,88.32,26.35a16,16,0,0,0-16.2-.3A15.86,15.86,0,0,0,64,39.87V216.13A15.94,15.94,0,0,0,80,232a16.07,16.07,0,0,0,8.36-2.35L232.4,141.51a15.81,15.81,0,0,0,0-27ZM80,215.94V40l143.83,88Z" />
@@ -589,12 +583,6 @@ const PlusSmallIcon = ({ size = 14 }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <line x1="12" y1="5" x2="12" y2="19" />
     <line x1="5" y1="12" x2="19" y2="12" />
-  </svg>
-);
-
-const EyeIcon = ({ size = 14 }) => (
-  <svg width={size} height={size} viewBox="0 0 256 256" fill="currentColor">
-    <path d="M247.31,124.76c-.35-.79-8.82-19.58-27.65-38.41C194.57,61.26,162.88,48,128,48S61.43,61.26,36.34,86.35C17.51,105.18,9,124,8.69,124.76a8,8,0,0,0,0,6.5c.35.79,8.82,19.57,27.65,38.4C61.43,194.74,93.12,208,128,208s66.57-13.26,91.66-38.34c18.83-18.83,27.3-37.61,27.65-38.4A8,8,0,0,0,247.31,124.76ZM128,192c-30.78,0-57.67-11.19-79.93-33.25A133.47,133.47,0,0,1,25,128,133.33,133.33,0,0,1,48.07,97.25C70.33,75.19,97.22,64,128,64s57.67,11.19,79.93,33.25A133.46,133.46,0,0,1,231.05,128C223.84,141.46,192.43,192,128,192Zm0-112a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Z" />
   </svg>
 );
 
@@ -1363,11 +1351,11 @@ export function AgentaAutomationsSection({
 
 function AutomationModalDrawer({
   baseUrl,
-  projectName,
+  projectName: _projectName,
   agent,
   defaultReferences,
   connections,
-  catalogIntegrations,
+  catalogIntegrations: _catalogIntegrations,
   drawerState,
   onClose,
   onSaved,
@@ -1377,7 +1365,7 @@ function AutomationModalDrawer({
   const isEdit = drawerState.mode === 'edit';
   const existingRecord = drawerState.record || null;
 
-  const [kind, setKind] = useState(() => drawerState.kind || 'schedule');
+  const [kind] = useState(() => drawerState.kind || 'schedule');
   const [name, setName] = useState(() => existingRecord?.name || '');
   const [isActive, setIsActive] = useState(() =>
     existingRecord ? isEntityActive(existingRecord) : true
@@ -1393,7 +1381,7 @@ function AutomationModalDrawer({
   const [newTimeDraft, setNewTimeDraft] = useState('14:00');
 
   // Event subscription state
-  const [selectedAppKey, setSelectedAppKey] = useState(() => {
+  const [selectedAppKey] = useState(() => {
     if (existingRecord && drawerState.kind === 'event') {
       const evKey = existingRecord.data?.event_key || '';
       return evKey.split('_')[0]?.toLowerCase() || 'github';
@@ -1406,15 +1394,13 @@ function AutomationModalDrawer({
   const [eventKey, setEventKey] = useState(
     () => (drawerState.kind === 'event' ? existingRecord?.data?.event_key || '' : '')
   );
-  const [triggerConfig, setTriggerConfig] = useState(
-    () => existingRecord?.data?.trigger_config || {}
-  );
-  const [includeEvent, setIncludeEvent] = useState(() =>
+  const [triggerConfig] = useState(() => existingRecord?.data?.trigger_config || {});
+  const [includeEvent] = useState(() =>
     existingRecord?.data?.include_event !== undefined
       ? Boolean(existingRecord.data.include_event)
       : true
   );
-  const [appEvents, setAppEvents] = useState([]);
+  const [_appEvents, setAppEvents] = useState([]);
   const [eventDetail, setEventDetail] = useState(null);
 
   // Instruction message template state
@@ -1525,11 +1511,6 @@ function AutomationModalDrawer({
     return `${runsWhenSummary} — ${agentLabel}`;
   }, [runsWhenSummary, agent?.name]);
 
-  const eventFields = useMemo(
-    () => eventFieldsFromSchema(eventDetail?.payload),
-    [eventDetail?.payload]
-  );
-
   const filterProperties = useMemo(() => {
     const props = eventDetail?.trigger_config?.properties;
     if (!props || typeof props !== 'object') return [];
@@ -1636,21 +1617,6 @@ function AutomationModalDrawer({
       setSaving(false);
     }
   };
-
-  const appsList = useMemo(() => catalogIntegrations, [catalogIntegrations]);
-
-  const renderedPreview = useMemo(() => {
-    if (kind !== 'event') return null;
-    if (!instructionText.trim() && !includeEvent) return null;
-    return renderEventMessagePreview(
-      instructionText,
-      eventDetail?.sampleEvent || {
-        event_type: eventKey || 'EVENT',
-        attributes: { repo: `80degrees/${projectName}`, author: 'founder' },
-      },
-      includeEvent
-    );
-  }, [kind, instructionText, includeEvent, eventDetail, eventKey, projectName]);
 
   return (
     <div className="ag-spec-modal-backdrop" onClick={onClose}>

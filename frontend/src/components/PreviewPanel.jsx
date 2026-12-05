@@ -1,9 +1,9 @@
 import { API_BASE_URL } from '../config';
 import { getAgentaSessionHeaders } from '../lib/agenta-session';
-import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import CodeExplorerView from './CodeExplorerView';
+import { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense } from 'react';
 import DepartmentDock from './company/DepartmentDock';
-import DepartmentDashboardView from './company/DepartmentDashboardView';
+const CodeExplorerView = lazy(() => import('./CodeExplorerView'));
+const DepartmentDashboardView = lazy(() => import('./company/DepartmentDashboardView'));
 import {
   MagneticDock,
   DockIconEye,
@@ -370,21 +370,6 @@ export default function PreviewPanel({
   }, []);
 
   const [deployNotice, setDeployNotice] = useState(false);
-  const deployTimerRef = useRef(null);
-
-  const handleDeployClick = useCallback(() => {
-    setDeployNotice(true);
-    clearTimeout(deployTimerRef.current);
-    deployTimerRef.current = setTimeout(() => {
-      setDeployNotice(false);
-    }, 4500);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      clearTimeout(deployTimerRef.current);
-    };
-  }, []);
 
   // Dimensions & scale calculation (clean fitting without auto-fit toggle)
   const currentConfig = useMemo(() => {
@@ -521,6 +506,7 @@ export default function PreviewPanel({
 
       <div className="preview-sooth__stage-shell">
       {activeDepartment !== 'engineering' ? (
+        <Suspense fallback={<div className="preview-sooth__calm-state" />}>
         <DepartmentDashboardView
           projectName={projectName}
           department={activeDepartment}
@@ -543,6 +529,7 @@ export default function PreviewPanel({
           onAgentSpecSynced={onAgentSpecSynced}
           openFileRequest={openFileRequest}
         />
+        </Suspense>
       ) : (
         <>
       <div className="preview-sooth__top-bar">
@@ -614,11 +601,13 @@ export default function PreviewPanel({
       <div className="preview-sooth__viewport">
         {viewMode === 'code' ? (
           <div className="preview-sooth__body">
-            <CodeExplorerView
-              projectName={projectName}
-              lastChangeTimestamp={lastChangeTimestamp}
-              requestedFile={openFileRequest}
-            />
+            <Suspense fallback={<div className="preview-sooth__calm-state" />}>
+              <CodeExplorerView
+                projectName={projectName}
+                lastChangeTimestamp={lastChangeTimestamp}
+                requestedFile={openFileRequest}
+              />
+            </Suspense>
           </div>
         ) : (
           <div

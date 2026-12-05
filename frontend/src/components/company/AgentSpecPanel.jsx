@@ -30,7 +30,6 @@ import { McpServersSectionBody } from './AgentaMcpSection';
 import { AgentaSkillsSection } from './AgentaSkillsSection';
 import {
   AgentaPermissionsSection,
-  PERMISSION_POLICY_OPTIONS,
   DEFAULT_PERMISSION_POLICY,
   isPermissionPolicy,
   formatRunnerPermissionSummary,
@@ -407,7 +406,7 @@ export default function AgentSpecPanel({
         return next;
       });
     },
-    [storageKey, agent, companyName, projectName]
+    [agent, companyName, projectName]
   );
 
   // Accordion open state (matches Agenta defaultOpen rules)

@@ -131,12 +131,6 @@ const TrashIcon = ({ size = 13 }) => (
   </svg>
 );
 
-const DotsVerticalIcon = ({ size = 14 }) => (
-  <svg width={size} height={size} viewBox="0 0 256 256" fill="currentColor">
-    <path d="M140,128a12,12,0,1,1-12-12A12,12,0,0,1,140,128ZM128,72a12,12,0,1,0-12-12A12,12,0,0,0,128,72Zm0,112a12,12,0,1,0,12,12A12,12,0,0,0,128,184Z" />
-  </svg>
-);
-
 const ArrowsOutIcon = ({ size = 14 }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
     <polyline points="15 3 21 3 21 9" />
@@ -343,7 +337,7 @@ export default function AgentaFilesSection({ projectName, agent }) {
   const [showHidden, setShowHidden] = useState(false);
   const [showGitignored, setShowGitignored] = useState(false);
   const [showFilterMenu, setShowFilterMenu] = useState(false);
-  const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [_showMoreMenu, setShowMoreMenu] = useState(false);
   const [expandedDirs, setExpandedDirs] = useState({
     '': true,
     company: true,

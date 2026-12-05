@@ -516,7 +516,7 @@ export default function ChatMessage({
   message,
   isActive,
   isSearchActive = false,
-  isSearchMatch = false,
+  isSearchMatch: _isSearchMatch = false,
   isOutOfContext = false,
   _onSelectOption,
   _onToolResponse,

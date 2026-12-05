@@ -22,7 +22,7 @@ export default function WorkspaceView({
   template,
   _projectName,
   pendingApproval,
-  onApproveCommand,
+  onApproveCommand: _onApproveCommand,
   onDenyCommand,
   pendingAsk = null,
   hardwareInfo,

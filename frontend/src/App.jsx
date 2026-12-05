@@ -1,12 +1,12 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
-import WelcomeView from './components/WelcomeView';
-import WorkspaceView from './components/WorkspaceView';
+import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import TabBar from './components/TabBar';
 import WorkspacePreparationView from './components/WorkspacePreparationView';
 import ModelSelector from './components/ModelSelector';
 import { normalizeSubagentName, isSubagentTool } from './components/subagentUtils';
 import { API_BASE_URL, WS_BASE_URL } from './config';
-import AuthView from './components/AuthView';
+const WelcomeView = lazy(() => import('./components/WelcomeView'));
+const WorkspaceView = lazy(() => import('./components/WorkspaceView'));
+const AuthView = lazy(() => import('./components/AuthView'));
 import {
   bootstrapAuthSession,
   onAuthUnauthorized,
@@ -1094,7 +1094,7 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
       // Establish dedicated WebSocket connection for this tab
       connectTabSocket(tabId, projectName, chosenModel, initialPrompt, initialAttachments, initialMode || 'build');
     },
-    [tabs, globalDefaultModel, connectTabSocket]
+    [tabs, globalDefaultModel, connectTabSocket, updateTab]
   );
 
   // Handle Creating a New Project from Welcome Screen with Real-Time Preparation Progress
@@ -1202,7 +1202,7 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
         setCreationProgress(null);
       }
     },
-    [globalDefaultModel, handleOpenProject]
+    [tabs, globalDefaultModel, handleOpenProject]
   );
   // Handle Cloning and Building on a GitHub Repository
   const handleConnectAndBuild = useCallback(
@@ -1918,6 +1918,7 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
       />
 
       {currentView === 'welcome' && !creationProgress && (
+        <Suspense fallback={<div className="app-container" />}>
         <WelcomeView
           onSubmit={handleCreateProject}
           onConnectAndBuild={handleConnectAndBuild}
@@ -1943,6 +1944,7 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
           theme={theme}
           onSelectTheme={setTheme}
         />
+        </Suspense>
       )}
 
       {creationProgress && (
@@ -1950,6 +1952,7 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
       )}
 
       {currentView === 'workspace' && activeTab && !creationProgress && (
+        <Suspense fallback={<div className="app-container" />}>
         <WorkspaceView
           messages={activeTab.messages}
           onSendMessage={handleSendMessage}
@@ -2034,6 +2037,7 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
           onOpenModelSelector={() => setIsGlobalModelSelectorOpen(true)}
           onSendTaskToEngineering={handleSendTaskToEngineering}
         />
+        </Suspense>
       )}
       <ModelSelector
         isOpen={isGlobalModelSelectorOpen}
@@ -2132,20 +2136,22 @@ export default function App() {
 
   if (authState.status === 'unauthenticated' && authState.authRequired) {
     return (
-      <AuthView
-        providers={authState.providers}
-        initialError={authState.oauthError}
-        theme={theme}
-        onSelectTheme={setTheme}
-        onAuthenticated={(user) =>
-          setAuthState((prev) => ({
-            ...prev,
-            status: 'authenticated',
-            user,
-            oauthError: null,
-          }))
-        }
-      />
+      <Suspense fallback={<div className="app-container" />}>
+        <AuthView
+          providers={authState.providers}
+          initialError={authState.oauthError}
+          theme={theme}
+          onSelectTheme={setTheme}
+          onAuthenticated={(user) =>
+            setAuthState((prev) => ({
+              ...prev,
+              status: 'authenticated',
+              user,
+              oauthError: null,
+            }))
+          }
+        />
+      </Suspense>
     );
   }
 

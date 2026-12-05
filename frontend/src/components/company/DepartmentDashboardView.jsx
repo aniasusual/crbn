@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, lazy, Suspense } from 'react';
 import { API_BASE_URL } from '../../config';
 import { getAgentaSessionHeaders } from '../../lib/agenta-session';
 import {
@@ -6,7 +6,7 @@ import {
   DepartmentSquircleIcon,
   getDepartmentMeta,
 } from './DepartmentDock';
-import AgentSpecPanel from './AgentSpecPanel';
+const AgentSpecPanel = lazy(() => import('./AgentSpecPanel'));
 import BlackboardPanel from '../BlackboardPanel';
 import MediaArtifactPreview, {
   getMediaBadgeLabel,
@@ -1367,24 +1367,26 @@ export default function DepartmentDashboardView({
               className="dept-drawer-sheet"
               onClick={(e) => e.stopPropagation()}
             >
-              <AgentSpecPanel
-                agent={activeInspectorAgent}
-                companyName={companyDisplayName}
-                projectName={projectName}
-                allAgents={companyRoster}
-                inheritedModelId={selectedModel}
-                reasoningEffort={reasoningEffort}
-                onSelectReasoningEffort={onSelectReasoningEffort}
-                models={models}
-                providers={providers}
-                onRefreshModels={onRefreshModels}
-                onOpenModelSelector={onOpenModelSelector}
-                isDrawer={true}
-                onCloseDrawer={() => setInspectorAgentId(null)}
-                onSelectAgent={(id) => setInspectorAgentId(id)}
-                agentSpecSyncEvent={agentSpecSyncEvent}
-                onUserSpecMutated={onAgentSpecSynced}
-              />
+              <Suspense fallback={null}>
+                <AgentSpecPanel
+                  agent={activeInspectorAgent}
+                  companyName={companyDisplayName}
+                  projectName={projectName}
+                  allAgents={companyRoster}
+                  inheritedModelId={selectedModel}
+                  reasoningEffort={reasoningEffort}
+                  onSelectReasoningEffort={onSelectReasoningEffort}
+                  models={models}
+                  providers={providers}
+                  onRefreshModels={onRefreshModels}
+                  onOpenModelSelector={onOpenModelSelector}
+                  isDrawer={true}
+                  onCloseDrawer={() => setInspectorAgentId(null)}
+                  onSelectAgent={(id) => setInspectorAgentId(id)}
+                  agentSpecSyncEvent={agentSpecSyncEvent}
+                  onUserSpecMutated={onAgentSpecSynced}
+                />
+              </Suspense>
             </div>
           </div>
         )}

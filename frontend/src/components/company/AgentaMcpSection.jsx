@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback, useReducer, useRef } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { API_BASE_URL } from '../../config';
 import { PermissionPolicySelect, PolicyGlyph } from './AgentaPermissionsSection';
 

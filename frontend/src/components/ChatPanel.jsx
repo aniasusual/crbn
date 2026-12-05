@@ -336,14 +336,16 @@ export default function ChatPanel({
   const activeTrigger =
     rawTrigger && triggerKey !== dismissedTriggerKey ? rawTrigger : null;
 
+  const activeTriggerType = activeTrigger?.type || null;
+  const activeTriggerQuery = activeTrigger?.query || '';
   useEffect(() => {
-    if (!activeTrigger || activeTrigger.type !== 'at' || !effectiveProjectName) {
+    if (activeTriggerType !== 'at' || !effectiveProjectName) {
       return;
     }
     const controller = new AbortController();
     const timer = setTimeout(() => {
       fetch(
-        `${API_BASE_URL}/api/projects/${encodeURIComponent(effectiveProjectName)}/engineering-autocomplete?q=${encodeURIComponent(activeTrigger.query || '')}`,
+        `${API_BASE_URL}/api/projects/${encodeURIComponent(effectiveProjectName)}/engineering-autocomplete?q=${encodeURIComponent(activeTriggerQuery)}`,
         { signal: controller.signal }
       )
         .then((r) => (r.ok ? r.json() : null))
@@ -353,12 +355,12 @@ export default function ChatPanel({
           }
         })
         .catch(() => {});
-    }, activeTrigger.query ? 35 : 0);
+    }, activeTriggerQuery ? 35 : 0);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [activeTrigger?.type, activeTrigger?.query, effectiveProjectName]);
+  }, [activeTriggerType, activeTriggerQuery, effectiveProjectName]);
 
   const acItems = useMemo(
     () =>

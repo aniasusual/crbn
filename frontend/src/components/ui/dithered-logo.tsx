@@ -253,7 +253,7 @@ const applyMaskInversion = (
   gridW: number,
   gridH: number,
   radiusPct: number,
-  alpha: Uint8Array,
+  _alpha: Uint8Array,
 ): Float32Array => {
   const mask = buildRoundedMask(gridW, gridH, radiusPct);
   const filled = new Set<number>();
@@ -555,7 +555,7 @@ export function DitheredLogo({
     };
 
     animFrameRef.current = requestAnimationFrame(tick);
-  }, [resolveParticleColor]);
+  }, [resolveParticleColor, resolveOuterColor]);
 
   const rebuild = useCallback(
     async (src: string) => {

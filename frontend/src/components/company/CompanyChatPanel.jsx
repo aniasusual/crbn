@@ -75,7 +75,7 @@ export default function CompanyChatPanel({
   onSelectReasoningEffort: _onSelectReasoningEffort = null,
   onOpenModelSelector: _onOpenModelSelector = null,
   isEngineeringRunning = false,
-  runningDepartments = {},
+  runningDepartments: _runningDepartments = {},
   cosNotificationSignal = null,
   onStatusChange = null,
   mcpState = null,

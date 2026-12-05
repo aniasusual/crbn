@@ -1,4 +1,4 @@
-import { useState, useEffect, useId, useMemo, useCallback, useRef } from 'react';
+import { useState, useEffect, useId, useMemo, useCallback, useRef, lazy, Suspense } from 'react';
 import ModelSelector from './ModelSelector';
 import { findModelInCatalog } from './ReasoningEffortSelector';
 import ComposerAdvancedMenu from './ComposerAdvancedMenu';
@@ -14,7 +14,7 @@ import { useMediaAttachments } from '../hooks/useMediaAttachments';
 import { API_BASE_URL, APP_VERSION } from '../config';
 import './WelcomeView.css';
 import ChromeTabBackground from './ui/ChromeTabBackground';
-import MeadowStage3D from './ui/MeadowStage3D';
+const MeadowStage3D = lazy(() => import('./ui/MeadowStage3D'));
 import { identifyUser, trackUiEvent } from '../lib/analytics';
 
 import { getAgentaSessionHeaders } from '../lib/agenta-session';
@@ -52,20 +52,6 @@ const ForkIcon = ({ size = 11 }) => (
     <circle cx="18" cy="6" r="3" />
     <path d="M18 9v1a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V9" />
     <path d="M12 12v3" />
-  </svg>
-);
-
-const FolderIcon = ({ size = 13 }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-  </svg>
-);
-
-const CubeIcon = ({ size = 12 }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
-    <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
-    <line x1="12" y1="22.08" x2="12" y2="12" />
   </svg>
 );
 
@@ -154,7 +140,7 @@ export default function WelcomeView({
   const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
   const [isApiKeyModalOpen, setIsApiKeyModalOpen] = useState(false);
   const [isCustomProviderModalOpen, setIsCustomProviderModalOpen] = useState(false);
-  const [authHighlight, setAuthHighlight] = useState(false);
+  const [authHighlight] = useState(false);
   const [isGitHubConnectModalOpen, setIsGitHubConnectModalOpen] = useState(false);
   const [isMcpModalOpen, setIsMcpModalOpen] = useState(false);
   const [mcpCount, setMcpCount] = useState(0);
@@ -1662,7 +1648,9 @@ export default function WelcomeView({
       )}
 
       {/* Exact Real-Time 3D Three.js Wildflower & Grass Meadow Stage */}
-      <MeadowStage3D theme={theme} />
+      <Suspense fallback={null}>
+        <MeadowStage3D theme={theme} />
+      </Suspense>
 
       {/* Model Selector Modal */}
       <ModelSelector

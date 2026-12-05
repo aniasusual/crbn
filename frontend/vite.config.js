@@ -23,5 +23,21 @@ export default defineConfig(({ mode }) => {
       strictPort: true,
       host: env.VITE_HOST || 'localhost',
     },
+    build: {
+      rolldownOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('three') || id.includes('@react-three')) return 'vendor-three';
+            if (id.includes('framer-motion') || id.includes('gsap')) return 'vendor-motion';
+            if (id.includes('marked') || id.includes('prismjs')) return 'vendor-markdown';
+            if (id.includes('react-dom') || id.includes('/react/') || id.includes('@headlessui')) {
+              return 'vendor-react';
+            }
+            return undefined;
+          },
+        },
+      },
+    },
   };
 });

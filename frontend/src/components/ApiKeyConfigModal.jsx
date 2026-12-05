@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useCallback } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { Dialog, DialogBackdrop, DialogPanel, DialogTitle, Description } from '@headlessui/react';
 import { API_BASE_URL } from '../config';
 import './ApiKeyConfigModal.css';
@@ -16,8 +16,8 @@ export default function ApiKeyConfigModal({
   const [editingProviders, setEditingProviders] = useState({});
   const [savingState, setSavingState] = useState({});
   const [localOverrides, setLocalOverrides] = useState({});
-  const [errorMsg, setErrorMsg] = useState(null);
-  const [successMsg, setSuccessMsg] = useState(null);
+  const [_errorMsg, setErrorMsg] = useState(null);
+  const [_successMsg, setSuccessMsg] = useState(null);
   useEffect(() => {
     if (isOpen) {
       setErrorMsg(null);
