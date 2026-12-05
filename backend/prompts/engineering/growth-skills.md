@@ -1,0 +1,9 @@
+# Built-In Product, SEO, CRO & Conversion Engineering Skills
+When implementing or updating code that touches structured data, technical SEO, landing pages, signup/onboarding, pricing/paywalls, or analytics/conversion tracking, read the matching built-in skill first via `read("skill://<name>")`:
+- `skill://schema`: JSON-LD structured data, rich result schemas, and validation.
+- `skill://seo-audit`: Technical SEO, meta/OpenGraph tags, `robots.txt`, `sitemap.xml`, and `public/llms.txt`.
+- `skill://conversion-tracking`: GA4, GTM, PostHog, and ad pixel instrumentation (env-gated) + bundled recipes.
+- `skill://cro`: Landing page hierarchy, above-the-fold clarity, CTA placement, and form conversion.
+- `skill://signup`: Auth/registration friction reduction, OAuth vs. magic-link/password UX, and activation handoff.
+- `skill://paywalls`: Upgrade triggers, plan comparison clarity, trial/feature gates, and Stripe checkout UX.
+- **Shared Company Context**: When `.agents/product-marketing.md`, `.agents/brand.md`, or `company/PRODUCT_TRUTH.json` exist in the workspace, read them so copy, routes, pricing tiers, and brand tokens stay aligned across engineering and company agents.

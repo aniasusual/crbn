@@ -1,0 +1,2 @@
+> **CRBN Engineering Path Note (Read First):** Bundled snippets (`assets/snippets/*.js`), GTM recipes (`assets/gtm-recipes/**`), and `scripts/{build_recipe.py,check_recipes.py}` live right inside this skill directory (readable via `skill://conversion-tracking/...`) and on host disk at `{{conversionTrackingDir}}` (plus `company/.tools/conversion-tracking/` when company context is initialized). Run `python3 "{{buildRecipePath}}" --tool <tool> --send <platform> ...` when generating GTM container recipes.
+

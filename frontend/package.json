@@ -93,6 +93,18 @@
         "to": "backend/templates"
       },
       {
+        "from": "../backend/prompts",
+        "to": "backend/prompts"
+      },
+      {
+        "from": "../backend/skills",
+        "to": "backend/skills"
+      },
+      {
+        "from": "../backend/src/company/cli-bin",
+        "to": "backend/cli-bin"
+      },
+      {
         "from": "../backend/package.json",
         "to": "backend/package.json"
       }

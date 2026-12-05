@@ -1,0 +1,234 @@
+{
+  "repository": "https://github.com/coreyhaines31/marketingskills",
+  "license": "MIT",
+  "commitSha": "68882ca594fc09dccb6385118df4b06ded66a26e",
+  "commitDate": "2026-12-01T09:56:48-08:00",
+  "vendoredAt": "2026-12-04T13:00:25.067Z",
+  "skillCount": 53,
+  "totalRuntimeFiles": 409,
+  "maxSkillMdCodePoints": {
+    "skill": "ai-seo",
+    "codePoints": 37604,
+    "agentaCap": 50000
+  },
+  "maxBundledFileCodePoints": {
+    "file": "reverse-engineer-marketing/scripts/teardown.mjs",
+    "codePoints": 101204,
+    "agentaCap": 200000
+  },
+  "binaryFiles": [],
+  "skills": [
+    {
+      "slug": "ab-testing",
+      "fileCount": 3
+    },
+    {
+      "slug": "ad-creative",
+      "fileCount": 13
+    },
+    {
+      "slug": "ads",
+      "fileCount": 17
+    },
+    {
+      "slug": "ai-seo",
+      "fileCount": 16
+    },
+    {
+      "slug": "analytics",
+      "fileCount": 4
+    },
+    {
+      "slug": "aso",
+      "fileCount": 6
+    },
+    {
+      "slug": "attribution",
+      "fileCount": 5
+    },
+    {
+      "slug": "churn-prevention",
+      "fileCount": 3
+    },
+    {
+      "slug": "co-marketing",
+      "fileCount": 2
+    },
+    {
+      "slug": "cold-email",
+      "fileCount": 11
+    },
+    {
+      "slug": "community-marketing",
+      "fileCount": 2
+    },
+    {
+      "slug": "competitor-profiling",
+      "fileCount": 3
+    },
+    {
+      "slug": "competitors",
+      "fileCount": 3
+    },
+    {
+      "slug": "content-strategy",
+      "fileCount": 3
+    },
+    {
+      "slug": "conversion-tracking",
+      "fileCount": 74
+    },
+    {
+      "slug": "copy-editing",
+      "fileCount": 4
+    },
+    {
+      "slug": "copywriting",
+      "fileCount": 4
+    },
+    {
+      "slug": "cro",
+      "fileCount": 3
+    },
+    {
+      "slug": "customer-research",
+      "fileCount": 3
+    },
+    {
+      "slug": "directory-submissions",
+      "fileCount": 6
+    },
+    {
+      "slug": "emails",
+      "fileCount": 4
+    },
+    {
+      "slug": "events",
+      "fileCount": 5
+    },
+    {
+      "slug": "free-tools",
+      "fileCount": 3
+    },
+    {
+      "slug": "image",
+      "fileCount": 2
+    },
+    {
+      "slug": "influencer-marketing",
+      "fileCount": 5
+    },
+    {
+      "slug": "launch",
+      "fileCount": 3
+    },
+    {
+      "slug": "lead-magnets",
+      "fileCount": 6
+    },
+    {
+      "slug": "link-building",
+      "fileCount": 4
+    },
+    {
+      "slug": "marketing-council",
+      "fileCount": 14
+    },
+    {
+      "slug": "marketing-ideas",
+      "fileCount": 3
+    },
+    {
+      "slug": "marketing-loops",
+      "fileCount": 8
+    },
+    {
+      "slug": "marketing-plan",
+      "fileCount": 15
+    },
+    {
+      "slug": "marketing-psychology",
+      "fileCount": 1
+    },
+    {
+      "slug": "offers",
+      "fileCount": 9
+    },
+    {
+      "slug": "onboarding",
+      "fileCount": 4
+    },
+    {
+      "slug": "paywalls",
+      "fileCount": 3
+    },
+    {
+      "slug": "popups",
+      "fileCount": 1
+    },
+    {
+      "slug": "pricing",
+      "fileCount": 5
+    },
+    {
+      "slug": "product-marketing",
+      "fileCount": 2
+    },
+    {
+      "slug": "programmatic-seo",
+      "fileCount": 3
+    },
+    {
+      "slug": "prospecting",
+      "fileCount": 11
+    },
+    {
+      "slug": "public-relations",
+      "fileCount": 10
+    },
+    {
+      "slug": "referrals",
+      "fileCount": 8
+    },
+    {
+      "slug": "reverse-engineer-marketing",
+      "fileCount": 44
+    },
+    {
+      "slug": "revops",
+      "fileCount": 6
+    },
+    {
+      "slug": "sales-enablement",
+      "fileCount": 7
+    },
+    {
+      "slug": "schema",
+      "fileCount": 2
+    },
+    {
+      "slug": "seo-audit",
+      "fileCount": 8
+    },
+    {
+      "slug": "signup",
+      "fileCount": 1
+    },
+    {
+      "slug": "site-architecture",
+      "fileCount": 5
+    },
+    {
+      "slug": "sms",
+      "fileCount": 5
+    },
+    {
+      "slug": "social",
+      "fileCount": 12
+    },
+    {
+      "slug": "video",
+      "fileCount": 5
+    }
+  ]
+}
