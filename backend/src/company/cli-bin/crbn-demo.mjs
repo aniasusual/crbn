@@ -1,6 +1,4 @@
 import * as fs from "node:fs";
-import * as path from "node:path";
-import { spawnSync } from "node:child_process";
 
 const cfg = JSON.parse(process.env.CRBN_CLI_CONFIG_JSON || "{}");
 const rawArgv = process.argv.slice(2);
@@ -113,6 +111,8 @@ if (op === "check-preview") {
 const hosts = [`http://127.0.0.1:${port}`, `http://host.docker.internal:${port}`];
 const proxyToken = process.env.CRBN_LOCAL_PROXY_TOKEN || cfg.embeddedToken || "";
 
+let lastErr = "host preview/media service unreachable";
+
 if (op === "inspect") {
   for (const base of hosts) {
     try {
@@ -124,42 +124,24 @@ if (op === "inspect") {
           ...(rtRole ? { "x-crbn-agent-role": rtRole } : {}),
         },
         body: JSON.stringify({ route }),
-        signal: AbortSignal.timeout(25000),
+        signal: AbortSignal.timeout(30000),
       });
+      const text = await res.text();
       if (res.ok) {
-        process.stdout.write(`${await res.text()}\n`);
+        process.stdout.write(`${text}\n`);
         process.exit(0);
       }
-    } catch {}
+      if (res.status !== 404) {
+        process.stderr.write(`crbn-demo (inspect) HTTP ${res.status}: ${text}\n`);
+        process.exit(1);
+      }
+      lastErr = `HTTP ${res.status}: ${text}`;
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message : String(err);
+    }
   }
-  if (liveUrl && fs.existsSync("/usr/local/bin/chromium")) {
-    const targetUrl =
-      route === "/" ? `${liveUrl}/` : `${liveUrl}${route.startsWith("/") ? route : `/${route}`}`;
-    const dump = spawnSync(
-      "/usr/local/bin/chromium",
-      [
-        "--headless=new",
-        "--disable-gpu",
-        "--no-sandbox",
-        "--virtual-time-budget=2500",
-        "--dump-dom",
-        targetUrl,
-      ],
-      { encoding: "utf8", timeout: 20000 }
-    );
-    const html = dump.stdout || "";
-    const buttons = Array.from(html.matchAll(/<button[^>]*>([^<]{1,60})<\/button>/gi))
-      .map((m) => m[1].trim())
-      .filter(Boolean);
-    console.log(
-      JSON.stringify(
-        { success: true, mode: "live_container", targetUrl, route, buttons: buttons.slice(0, 25) },
-        null,
-        2
-      )
-    );
-    process.exit(0);
-  }
+  process.stderr.write(`crbn-demo (inspect) failed: ${lastErr}\n`);
+  process.exit(1);
 }
 
 for (const base of hosts) {
@@ -195,102 +177,13 @@ for (const base of hosts) {
       process.stderr.write(`crbn-demo (${op}) HTTP ${res.status}: ${text}\n`);
       process.exit(1);
     }
-  } catch {}
-}
-
-if (liveUrl && fs.existsSync("/usr/local/bin/chromium")) {
-  const cleanOut = outPath.replace(/^agent-files\/+/, "").replace(/^\/+/, "");
-  fs.mkdirSync(path.dirname(cleanOut), { recursive: true });
-  const w = aspect === "9:16" ? 1080 : 1920;
-  const h = aspect === "9:16" ? 1920 : 1080;
-  const targetUrl =
-    route === "/" ? `${liveUrl}/` : `${liveUrl}${route.startsWith("/") ? route : `/${route}`}`;
-  const pngOut = op === "screenshot" ? cleanOut : `${cleanOut}.frame.png`;
-  const snap = spawnSync(
-    "/usr/local/bin/chromium",
-    [
-      "--headless=new",
-      "--disable-gpu",
-      "--no-sandbox",
-      `--window-size=${w},${h}`,
-      "--force-device-scale-factor=2",
-      `--screenshot=${pngOut}`,
-      "--virtual-time-budget=2500",
-      targetUrl,
-    ],
-    { timeout: 20000 }
-  );
-  if (snap.status === 0 && fs.existsSync(pngOut)) {
-    if (op === "screenshot") {
-      console.log(
-        JSON.stringify({ success: true, mode: "live_container", path: cleanOut, targetUrl })
-      );
-      process.exit(0);
-    }
-    const ff = spawnSync(
-      "ffmpeg",
-      [
-        "-y",
-        "-i",
-        pngOut,
-        "-vf",
-        `scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=#0B1120,zoompan=z=min(zoom+0.0008\\,1.08):d=150:s=${w}x${h}:fps=30`,
-        "-t",
-        "5",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-pix_fmt",
-        "yuv420p",
-        "-movflags",
-        "+faststart",
-        cleanOut,
-      ],
-      { timeout: 45000 }
-    );
-    try {
-      fs.unlinkSync(pngOut);
-    } catch {}
-    if (ff.status === 0 && fs.existsSync(cleanOut)) {
-      console.log(
-        JSON.stringify({ success: true, mode: "live_container", path: cleanOut, targetUrl })
-      );
-      process.exit(0);
-    }
+    lastErr = `HTTP ${res.status}: ${text}`;
+  } catch (err) {
+    lastErr = err instanceof Error ? err.message : String(err);
   }
 }
 
-const bbBin = fs.existsSync(".80degrees/tools/bin/blackboard")
-  ? ".80degrees/tools/bin/blackboard"
-  : fs.existsSync(".tools/bin/blackboard")
-  ? ".tools/bin/blackboard"
-  : null;
-if (bbBin) {
-  const tag = op === "screenshot" ? "[capture_preview]" : "[record_demo]";
-  const bbRes = spawnSync(
-    bbBin,
-    [
-      "task-create",
-      `${tag} ${route} (${aspect})`,
-      `${tag} --route ${route} --aspect ${aspect} --out ${outPath}`,
-      "high",
-      "",
-      "engineering",
-    ],
-    { encoding: "utf8", timeout: 8000 }
-  );
-  if (bbRes.status === 0) {
-    console.log(
-      JSON.stringify({
-        queued: true,
-        transport: "blackboard_sse",
-        output: (bbRes.stdout || "").trim(),
-      })
-    );
-    process.exit(0);
-  }
-}
-
-process.stderr.write("crbn-demo: no live deployment or reachable host preview available\n");
+process.stderr.write(
+  `crbn-demo (${op}) failed: ${lastErr}. Ensure the local CRBN Studio backend and Preview server (or verified live_url) are running.\n`
+);
 process.exit(1);

@@ -1,6 +1,3 @@
-import * as fs from "node:fs";
-import * as path from "node:path";
-
 const cfg = JSON.parse(process.env.CRBN_CLI_CONFIG_JSON || "{}");
 const rawArgv = process.argv.slice(2);
 const argv = rawArgv[0] === "--" ? rawArgv.slice(1) : rawArgv;
@@ -49,6 +46,7 @@ if (action === "discover") {
 
 const hosts = [`http://127.0.0.1:${port}`, `http://host.docker.internal:${port}`];
 const proxyToken = process.env.CRBN_LOCAL_PROXY_TOKEN || cfg.embeddedToken || "";
+let lastErr = "CRBN leads service unreachable";
 for (const base of hosts) {
   try {
     const res = await fetch(`${base}/api/projects/${proj}/company/leads`, {
@@ -59,53 +57,22 @@ for (const base of hosts) {
         ...(rtRole ? { "x-crbn-agent-role": rtRole } : {}),
       },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(25000),
     });
+    const text = await res.text();
     if (res.ok) {
-      process.stdout.write(`${await res.text()}\n`);
+      process.stdout.write(`${text}\n`);
       process.exit(0);
     }
-  } catch {}
+    if (res.status >= 400 && res.status !== 404) {
+      process.stderr.write(`crbn-leads (${action}) HTTP ${res.status}: ${text}\n`);
+      process.exit(1);
+    }
+    lastErr = `HTTP ${res.status}: ${text}`;
+  } catch (err) {
+    lastErr = err instanceof Error ? err.message : String(err);
+  }
 }
 
-// Local workspace fallback: company/artifacts/sales/leads.json
-const mountLeadsPath = "company/artifacts/sales/leads.json";
-let leads = [];
-if (fs.existsSync(mountLeadsPath)) {
-  try {
-    leads = JSON.parse(fs.readFileSync(mountLeadsPath, "utf8"));
-  } catch {}
-}
-if (action === "upsert") {
-  const items = payload.leads || (payload.lead ? [payload.lead] : []);
-  for (const item of items) {
-    const dom = String(item.domain || "")
-      .toLowerCase()
-      .replace(/^https?:\/\//, "")
-      .replace(/^www\./, "")
-      .split("/")[0];
-    const email = String(item.contact_email || "").toLowerCase();
-    const idx = leads.findIndex(
-      (l) => (email && l.contact_email === email) || (dom && l.domain === dom)
-    );
-    if (idx >= 0) {
-      leads[idx] = { ...leads[idx], ...item, updated_at: new Date().toISOString() };
-    } else {
-      leads.push({
-        id: `lead_${Date.now()}`,
-        stage: "new",
-        icp_score: 60,
-        ...item,
-        domain: dom || null,
-        contact_email: email || null,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      });
-    }
-  }
-  fs.mkdirSync(path.dirname(mountLeadsPath), { recursive: true });
-  fs.writeFileSync(mountLeadsPath, JSON.stringify(leads, null, 2));
-  console.log(JSON.stringify({ total: leads.length, leads }, null, 2));
-  process.exit(0);
-}
-console.log(JSON.stringify({ count: leads.length, leads }, null, 2));
+process.stderr.write(`crbn-leads (${action}) failed: ${lastErr}\n`);
+process.exit(1);

@@ -1,6 +1,5 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { spawnSync } from "node:child_process";
 
 const cfg = JSON.parse(process.env.CRBN_CLI_CONFIG_JSON || "{}");
 const rawArgv = process.argv.slice(2);
@@ -126,6 +125,7 @@ const payload = isMediaProxy
   : { mode: "card", cardSpec: spec, outRelPath: canonicalOut };
 
 const proxyToken = process.env.CRBN_LOCAL_PROXY_TOKEN || cfg.embeddedToken || "";
+let lastErr = "host media renderer unreachable";
 for (const base of hosts) {
   try {
     const res = await fetch(base + endpoint, {
@@ -182,95 +182,10 @@ for (const base of hosts) {
     }
     process.stderr.write(`crbn-media (${mode}) HTTP ${res.status}: ${text}\n`);
     process.exit(1);
-  } catch {}
-}
-
-if ((mode === "card" || mode === "carousel") && fs.existsSync("/usr/local/bin/chromium")) {
-  const truthFile = fs.existsSync("company/PRODUCT_TRUTH.json")
-    ? "company/PRODUCT_TRUTH.json"
-    : "PRODUCT_TRUTH.json";
-  const truth = fs.existsSync(truthFile) ? JSON.parse(fs.readFileSync(truthFile, "utf8")) : {};
-  const bt = truth.brand_tokens || {};
-  const bg = bt.background_color || "#0B1120";
-  const primary = bt.primary_color || "#0F766E";
-  if (mode === "carousel") {
-    const slideSpecs =
-      Array.isArray(spec.slides) && spec.slides.length > 0
-        ? spec.slides
-        : [{ headline: truth.product_name || "Product" }];
-    fs.mkdirSync(canonicalOut, { recursive: true });
-    const written = [];
-    for (let i = 0; i < slideSpecs.length; i++) {
-      const sl = slideSpecs[i] || {};
-      const slideOut = `${canonicalOut.replace(/\/+$/, "")}/slide-${String(i + 1).padStart(
-        2,
-        "0"
-      )}.png`;
-      const htmlPath = `${slideOut}.tmp.html`;
-      fs.writeFileSync(
-        htmlPath,
-        `<!doctype html><html><body style="margin:0;width:1080px;height:1350px;background:${bg};color:#fff;font-family:sans-serif;padding:72px;box-sizing:border-box;display:flex;flex-direction:column;justify-content:center;"><div style="color:${primary};font-weight:700;font-size:24px;margin-bottom:16px">${
-          sl.eyebrow || truth.product_name || ""
-        }</div><h1 style="font-size:64px;line-height:1.1;margin:0">${
-          sl.headline || `Slide ${i + 1}`
-        }</h1></body></html>`
-      );
-      const snap = spawnSync(
-        "/usr/local/bin/chromium",
-        [
-          "--headless=new",
-          "--disable-gpu",
-          "--no-sandbox",
-          "--window-size=1080,1350",
-          `--screenshot=${slideOut}`,
-          `file://${path.resolve(htmlPath)}`,
-        ],
-        { timeout: 20000 }
-      );
-      try {
-        fs.unlinkSync(htmlPath);
-      } catch {}
-      if (snap.status === 0 && fs.existsSync(slideOut)) written.push(slideOut);
-    }
-    if (written.length > 0) {
-      console.log(
-        JSON.stringify({ success: true, mode: "cloud_container_chromium", uploadedPaths: written })
-      );
-      process.exit(0);
-    }
-  } else {
-    const headline = spec.headline || truth.product_name || "Product";
-    fs.mkdirSync(path.dirname(canonicalOut), { recursive: true });
-    const htmlPath = `${canonicalOut}.tmp.html`;
-    fs.writeFileSync(
-      htmlPath,
-      `<!doctype html><html><body style="margin:0;width:1080px;height:1350px;background:${bg};color:#fff;font-family:sans-serif;padding:72px;box-sizing:border-box;display:flex;flex-direction:column;justify-content:center;"><div style="color:${primary};font-weight:700;font-size:24px;margin-bottom:16px">${
-        truth.product_name || ""
-      }</div><h1 style="font-size:64px;line-height:1.1;margin:0">${headline}</h1></body></html>`
-    );
-    const snap = spawnSync(
-      "/usr/local/bin/chromium",
-      [
-        "--headless=new",
-        "--disable-gpu",
-        "--no-sandbox",
-        "--window-size=1080,1350",
-        `--screenshot=${canonicalOut}`,
-        `file://${path.resolve(htmlPath)}`,
-      ],
-      { timeout: 20000 }
-    );
-    try {
-      fs.unlinkSync(htmlPath);
-    } catch {}
-    if (snap.status === 0 && fs.existsSync(canonicalOut)) {
-      console.log(
-        JSON.stringify({ success: true, mode: "cloud_container_chromium", path: canonicalOut })
-      );
-      process.exit(0);
-    }
+  } catch (err) {
+    lastErr = err instanceof Error ? err.message : String(err);
   }
 }
 
-process.stderr.write("crbn-media: host media renderer unreachable\n");
+process.stderr.write(`crbn-media (${mode}) failed: ${lastErr}\n`);
 process.exit(1);

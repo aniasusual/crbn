@@ -110,8 +110,8 @@ describe("Task 6 Phase 6.1 — Media Engine Quality Gates (loudnorm, blackdetect
       projectPath: tempDir,
       baseUrl: "http://127.0.0.1:5173",
       voiceoverPath: voFile,
-      captureAdapter: async ({ outPath }) => {
-        await fs.writeFile(outPath, "mock-screen", "utf-8");
+      playwrightAdapter: async ({ outVideoPath }) => {
+        await fs.writeFile(outVideoPath, "mock-walkthrough-mp4", "utf-8");
         return true;
       },
       renderAdapter: mockHtmlRender,

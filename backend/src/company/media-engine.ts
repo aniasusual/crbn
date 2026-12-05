@@ -96,6 +96,14 @@ export type DomInspectAdapter = (params: {
   screenshotPath: string;
 }) => Promise<{ html: string; screenshotWritten: boolean } | null>;
 
+export type PlaywrightWalkthroughOutcome =
+  | boolean
+  | {
+      ok: boolean;
+      error?: string;
+      availableElements?: string[];
+    };
+
 export type PlaywrightWalkthroughAdapter = (params: {
   url: string;
   width: number;
@@ -105,8 +113,7 @@ export type PlaywrightWalkthroughAdapter = (params: {
   fontSans?: string | null;
   accentColor?: string | null;
   outVideoPath: string;
-}) => Promise<boolean>;
-
+}) => Promise<PlaywrightWalkthroughOutcome>;
 export interface RecordDemoOptions {
   projectPath: string;
   baseUrl: string;
@@ -546,7 +553,18 @@ export function resolveBundledFontFaceCss(): string {
   return `@font-face { font-family: "CRBNBundledSans"; src: url("${fileUrl}") format("woff2"); font-weight: 100 900; font-style: normal; font-display: block; }`;
 }
 
-const FONTS_READY_INLINE_SCRIPT = `<script>if(document.fonts&&document.fonts.ready){document.fonts.ready.then(function(){document.documentElement.setAttribute("data-fonts-ready","1");});}</script>`;
+const FONTS_READY_INLINE_SCRIPT = `<script>
+if(document.fonts&&document.fonts.ready){document.fonts.ready.then(function(){document.documentElement.setAttribute("data-fonts-ready","1");});}
+window.addEventListener("DOMContentLoaded",function(){
+  var c=document.querySelector(".canvas");
+  if(!c)return;
+  var scales=[0.92,0.84,0.76,0.68];
+  for(var i=0;i<scales.length;i++){
+    if(c.scrollHeight<=c.clientHeight+2&&c.scrollWidth<=c.clientWidth+2)break;
+    c.style.setProperty("--fit-scale",String(scales[i]));
+  }
+});
+</script>`;
 
 export function buildBrandedCardHtml(params: {
   spec: BrandedCardSpec;
@@ -576,13 +594,7 @@ export function buildBrandedCardHtml(params: {
         <div class="device-bar"><span></span><span></span><span></span></div>
         <img src="${params.screenshotDataUri}" alt="${escapeHtml(brand.productName)} live preview" />
        </div>`
-    : `<div class="device-frame device-frame--placeholder">
-        <div class="device-bar"><span></span><span></span><span></span></div>
-        <div class="placeholder-inner">
-          <div class="placeholder-title">${escapeHtml(brand.productName)}</div>
-          <div class="placeholder-sub">${escapeHtml(brand.tagline || spec.headline)}</div>
-        </div>
-       </div>`;
+    : "";
 
   const logoMarkup = params.logoDataUri
     ? `<img class="brand-logo" src="${params.logoDataUri}" alt="${escapeHtml(brand.productName)}" />`
@@ -590,26 +602,34 @@ export function buildBrandedCardHtml(params: {
 
   let bodyInner = "";
   if (spec.template === "before_after") {
-    const beforeItems = (spec.beforePoints && spec.beforePoints.length > 0
-      ? spec.beforePoints
-      : ["Manual spreadsheets & follow-ups", "Missed customer responses", "Zero visibility into conversion"])
+    if (!Array.isArray(spec.beforePoints) || spec.beforePoints.filter((p) => String(p || "").trim()).length === 0) {
+      throw new Error(
+        "Template 'before_after' requires a non-empty 'beforePoints' array describing the verified status-quo pain points."
+      );
+    }
+    const beforeItems = spec.beforePoints
+      .map((p) => String(p || "").trim())
+      .filter(Boolean)
       .map((p) => `<li>${escapeHtml(p)}</li>`)
       .join("");
     bodyInner = `
-      <div class="split-grid">
+      <div class="split-grid${screenshotBlock ? "" : " split-grid--single"}">
         <div class="split-panel split-panel--before">
           <div class="panel-tag">${escapeHtml(spec.beforeLabel || "BEFORE")}</div>
           <ul class="pain-list">${beforeItems}</ul>
         </div>
-        <div class="split-panel split-panel--after">
-          <div class="panel-tag panel-tag--accent">${escapeHtml(spec.afterLabel || `WITH ${brand.productName.toUpperCase()}`)}</div>
-          ${screenshotBlock}
-        </div>
+        ${
+          screenshotBlock
+            ? `<div class="split-panel split-panel--after">
+                <div class="panel-tag panel-tag--accent">${escapeHtml(spec.afterLabel || `WITH ${brand.productName.toUpperCase()}`)}</div>
+                ${screenshotBlock}
+               </div>`
+            : ""
+        }
       </div>`;
-  } else {
+  } else if (screenshotBlock) {
     bodyInner = `<div class="hero-visual">${screenshotBlock}</div>`;
   }
-
   return `<!doctype html>
 <html>
 <head>
@@ -628,13 +648,14 @@ ${FONTS_READY_INLINE_SCRIPT}
     font-family: "${escapeHtml(brand.fontSans)}", "CRBNBundledSans", -apple-system, BlinkMacSystemFont, sans-serif;
   }
   .canvas {
+    --fit-scale: 1;
     width: 100%;
     height: 100%;
     padding: ${isCompact ? "44px 56px" : "68px 64px"};
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: ${isCompact ? "24px" : "36px"};
+    gap: calc(${isCompact ? "24px" : "36px"} * var(--fit-scale));
     background: radial-gradient(circle at 85% 15%, ${brand.primary}44 0%, transparent 55%),
                 radial-gradient(circle at 12% 88%, ${brand.accent}33 0%, transparent 48%),
                 ${brand.background};
@@ -672,14 +693,14 @@ ${FONTS_READY_INLINE_SCRIPT}
   }
   .copy-block { display: flex; flex-direction: column; gap: 14px; }
   h1 {
-    font-size: ${isCompact ? "44px" : "60px"};
+    font-size: calc(${isCompact ? "44px" : "60px"} * var(--fit-scale));
     line-height: 1.08;
     font-weight: 800;
     letter-spacing: -0.03em;
     color: #FFFFFF;
   }
   .sub {
-    font-size: ${isCompact ? "21px" : "26px"};
+    font-size: calc(${isCompact ? "21px" : "26px"} * var(--fit-scale));
     line-height: 1.4;
     color: #CBD5E1;
   }
@@ -1224,6 +1245,12 @@ export async function renderBrandedCard(params: {
     resolveInlineLogoSvg(params.projectPath, params.truth),
   ]);
 
+  if (safeTemplate === "ui_callout" && normalizedSpec.screenshotRelPath && !screenshotDataUri) {
+    throw new Error(
+      `Screenshot '${normalizedSpec.screenshotRelPath}' was not found on disk. Capture a real screenshot via crbn_demo screenshot before rendering a ui_callout card.`
+    );
+  }
+
   const html = buildBrandedCardHtml({
     spec: normalizedSpec,
     truth: params.truth,
@@ -1232,7 +1259,6 @@ export async function renderBrandedCard(params: {
     width: dims.width,
     height: dims.height,
   });
-
   const { relPath, absPath: outAbs } = resolveSafeCompanyMediaOutPath(
     params.projectPath,
     params.outRelPath,
@@ -1654,10 +1680,14 @@ async function runCdpInteractiveWalkthrough(params: {
   accentColor?: string | null;
   outVideoPath: string;
   lastScreenshotOutPath?: string;
-}): Promise<boolean> {
+}): Promise<{ ok: boolean; error?: string; availableElements?: string[] }> {
   const chromeBin = findChromeBinary();
-  if (!chromeBin) return false;
-  const isVertical = params.height > params.width;
+  if (!chromeBin) {
+    return {
+      ok: false,
+      error: "No local Chrome/Chromium binary found on host to record live walkthrough.",
+    };
+  }
   // HiDPI responsive CSS viewport -> exact native 1920x1080 (1.5x) or 1080x1920 (2.5x mobile) output!
   const dpr = isVertical ? 2.5 : 1.5;
   const logicalWidth = Math.round(params.width / dpr);
@@ -1705,7 +1735,9 @@ async function runCdpInteractiveWalkthrough(params: {
       }
       await Bun.sleep(100);
     }
-    if (!debugPort) return false;
+    if (!debugPort) {
+      return { ok: false, error: "Chrome DevTools protocol port failed to initialize." };
+    }
 
     const targetsRes = await fetch(`http://127.0.0.1:${debugPort}/json/list`, {
       signal: AbortSignal.timeout(4000),
@@ -1715,8 +1747,9 @@ async function runCdpInteractiveWalkthrough(params: {
       webSocketDebuggerUrl?: string;
     }>;
     const pageTarget = targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
-    if (!pageTarget?.webSocketDebuggerUrl) return false;
-
+    if (!pageTarget?.webSocketDebuggerUrl) {
+      return { ok: false, error: "No inspectable Chrome page target available." };
+    }
     ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
     const wsOpen = Promise.withResolvers<void>();
     const wsTimer = setTimeout(() => wsOpen.reject(new Error("CDP ws open timeout")), 5000);
@@ -1781,6 +1814,62 @@ async function runCdpInteractiveWalkthrough(params: {
     });
     await sendCdp("Page.navigate", { url: params.url });
     await Bun.sleep(900);
+
+    const inspectLivePageHealth = async (): Promise<{
+      healthy: boolean;
+      error?: string;
+      availableElements: string[];
+    }> => {
+      const healthEval = await sendCdp("Runtime.evaluate", {
+        expression: `(() => {
+          const viteErr = document.querySelector('vite-error-overlay');
+          if (viteErr) {
+            const shadowTxt = viteErr.shadowRoot ? (viteErr.shadowRoot.textContent || '') : '';
+            return { healthy: false, error: 'Vite compile/runtime error overlay is visible on page: ' + shadowTxt.trim().slice(0, 220), availableElements: [] };
+          }
+          const nextErr = document.querySelector('[data-nextjs-dialog], [data-nextjs-toast-errors]');
+          if (nextErr) {
+            return { healthy: false, error: 'Next.js runtime error dialog is visible on page: ' + (nextErr.textContent || '').trim().slice(0, 220), availableElements: [] };
+          }
+          const bodyText = (document.body ? document.body.innerText || '' : '').trim();
+          if (/Application error: a client-side exception has occurred/i.test(bodyText)) {
+            return { healthy: false, error: 'Application client-side exception screen is visible on page.', availableElements: [] };
+          }
+          const interactive = Array.from(document.querySelectorAll('button,a,input,textarea,select,[role="button"]'))
+            .slice(0, 25)
+            .map((el) => {
+              const tag = el.tagName.toLowerCase();
+              const tid = el.getAttribute('data-testid');
+              const id = el.getAttribute('id');
+              const name = el.getAttribute('name');
+              const txt = (el.textContent || el.getAttribute('placeholder') || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 40);
+              const sel = tid ? '[data-testid="' + tid + '"]' : id ? '#' + id : name ? tag + '[name="' + name + '"]' : txt ? tag + ':has-text("' + txt + '")' : tag;
+              return txt && !sel.includes(txt) ? sel + ' (' + txt + ')' : sel;
+            });
+          const hasVisualMedia = Boolean(document.querySelector('canvas,svg,img,video'));
+          if (bodyText.length < 10 && interactive.length === 0 && !hasVisualMedia) {
+            return { healthy: false, error: 'Target route rendered a blank/empty DOM.', availableElements: [] };
+          }
+          return { healthy: true, availableElements: interactive };
+        })()`,
+        returnByValue: true,
+      });
+      const val = (
+        healthEval.result as
+          | { value?: { healthy: boolean; error?: string; availableElements: string[] } }
+          | undefined
+      )?.value;
+      return val || { healthy: true, availableElements: [] };
+    };
+
+    const initialHealth = await inspectLivePageHealth();
+    if (!initialHealth.healthy) {
+      return {
+        ok: false,
+        error: initialHealth.error || `Target URL ${params.url} failed live page health check.`,
+        availableElements: initialHealth.availableElements,
+      };
+    }
 
     const installOverlayHud = async () => {
       await sendCdp("Runtime.evaluate", {
@@ -1911,7 +2000,8 @@ async function runCdpInteractiveWalkthrough(params: {
       curY = Math.round(ty);
     };
 
-    for (const s of params.steps) {
+    for (let stepIdx = 0; stepIdx < params.steps.length; stepIdx++) {
+      const s = params.steps[stepIdx]!;
       if (s.action === "wait") {
         const ms = Math.min(3000, Math.max(200, Number(s.ms) || 600));
         await Bun.sleep(Math.min(300, ms));
@@ -1928,80 +2018,99 @@ async function runCdpInteractiveWalkthrough(params: {
         const nextUrl = new URL(s.value, params.url).toString();
         await sendCdp("Page.navigate", { url: nextUrl });
         await Bun.sleep(650);
+        const navHealth = await inspectLivePageHealth();
+        if (!navHealth.healthy) {
+          return {
+            ok: false,
+            error: `Step ${stepIdx + 1} (navigate '${s.value}') landed on broken page: ${navHealth.error}`,
+            availableElements: navHealth.availableElements,
+          };
+        }
         await installOverlayHud();
         lastActiveCaption = "";
         await captureFrame(6);
       } else if (s.action === "click") {
         const box = await findBox(s);
-        if (box) {
-          // Land pointer slightly right of center so button label stays 100% readable
-          const targetX = Math.min(logicalWidth - 18, Math.round(box.x + Math.min(48, box.width * 0.22)));
-          const targetY = Math.round(box.y + 4);
-          await moveCursorSmooth(targetX, targetY);
-          await sendCdp("Runtime.evaluate", {
-            expression: `(() => {
-              const c = document.getElementById('__crbn_cursor');
-              const r = document.getElementById('__crbn_ripple');
-              if (c) c.style.transform = 'scale(0.88)';
-              if (r) { r.style.left = '${targetX}px'; r.style.top = '${targetY}px'; r.style.transform = 'translate(-50%,-50%) scale(0.55)'; r.style.opacity = '0.95'; }
-            })()`,
-          });
-          await sendCdp("Input.dispatchMouseEvent", {
-            type: "mousePressed",
-            x: box.x,
-            y: box.y,
-            button: "left",
-            clickCount: 1,
-          });
-          await sendCdp("Input.dispatchMouseEvent", {
-            type: "mouseReleased",
-            x: box.x,
-            y: box.y,
-            button: "left",
-            clickCount: 1,
-          });
-          await captureFrame(2);
-          await sendCdp("Runtime.evaluate", {
-            expression: `(() => {
-              const c = document.getElementById('__crbn_cursor');
-              const r = document.getElementById('__crbn_ripple');
-              if (c) c.style.transform = 'scale(1)';
-              if (r) { r.style.transform = 'translate(-50%,-50%) scale(1.35)'; r.style.opacity = '0.45'; }
-            })()`,
-          });
-          await captureFrame(2);
-          await sendCdp("Runtime.evaluate", {
-            expression: `(() => { const r = document.getElementById('__crbn_ripple'); if (r) r.style.opacity = '0'; })()`,
-          });
-          await Bun.sleep(180);
-          await captureFrame(8);
+        if (!box) {
+          const domSnap = await inspectLivePageHealth();
+          return {
+            ok: false,
+            error: `Step ${stepIdx + 1} (click '${s.selector || s.text || ""}') failed: target element not found on ${params.url}.`,
+            availableElements: domSnap.availableElements,
+          };
         }
+        const targetX = Math.min(logicalWidth - 18, Math.round(box.x + Math.min(48, box.width * 0.22)));
+        const targetY = Math.round(box.y + 4);
+        await moveCursorSmooth(targetX, targetY);
+        await sendCdp("Runtime.evaluate", {
+          expression: `(() => {
+            const c = document.getElementById('__crbn_cursor');
+            const r = document.getElementById('__crbn_ripple');
+            if (c) c.style.transform = 'scale(0.88)';
+            if (r) { r.style.left = '${targetX}px'; r.style.top = '${targetY}px'; r.style.transform = 'translate(-50%,-50%) scale(0.55)'; r.style.opacity = '0.95'; }
+          })()`,
+        });
+        await sendCdp("Input.dispatchMouseEvent", {
+          type: "mousePressed",
+          x: box.x,
+          y: box.y,
+          button: "left",
+          clickCount: 1,
+        });
+        await sendCdp("Input.dispatchMouseEvent", {
+          type: "mouseReleased",
+          x: box.x,
+          y: box.y,
+          button: "left",
+          clickCount: 1,
+        });
+        await captureFrame(2);
+        await sendCdp("Runtime.evaluate", {
+          expression: `(() => {
+            const c = document.getElementById('__crbn_cursor');
+            const r = document.getElementById('__crbn_ripple');
+            if (c) c.style.transform = 'scale(1)';
+            if (r) { r.style.transform = 'translate(-50%,-50%) scale(1.35)'; r.style.opacity = '0.45'; }
+          })()`,
+        });
+        await captureFrame(2);
+        await sendCdp("Runtime.evaluate", {
+          expression: `(() => { const r = document.getElementById('__crbn_ripple'); if (r) r.style.opacity = '0'; })()`,
+        });
+        await Bun.sleep(180);
+        await captureFrame(8);
       } else if (s.action === "fill") {
         const box = await findBox(s);
-        if (box) {
-          await moveCursorSmooth(box.x, box.y);
-          await sendCdp("Input.dispatchMouseEvent", {
-            type: "mousePressed",
-            x: box.x,
-            y: box.y,
-            button: "left",
-            clickCount: 1,
-          });
-          await sendCdp("Input.dispatchMouseEvent", {
-            type: "mouseReleased",
-            x: box.x,
-            y: box.y,
-            button: "left",
-            clickCount: 1,
-          });
-          const val = String(s.value || "");
-          const chunkSize = Math.max(1, Math.ceil(val.length / 8));
-          for (let i = 0; i < val.length; i += chunkSize) {
-            await sendCdp("Input.insertText", { text: val.slice(i, i + chunkSize) });
-            await captureFrame(1);
-          }
-          await captureFrame(4);
+        if (!box) {
+          const domSnap = await inspectLivePageHealth();
+          return {
+            ok: false,
+            error: `Step ${stepIdx + 1} (fill '${s.selector || s.text || ""}') failed: input element not found on ${params.url}.`,
+            availableElements: domSnap.availableElements,
+          };
         }
+        await moveCursorSmooth(box.x, box.y);
+        await sendCdp("Input.dispatchMouseEvent", {
+          type: "mousePressed",
+          x: box.x,
+          y: box.y,
+          button: "left",
+          clickCount: 1,
+        });
+        await sendCdp("Input.dispatchMouseEvent", {
+          type: "mouseReleased",
+          x: box.x,
+          y: box.y,
+          button: "left",
+          clickCount: 1,
+        });
+        const val = String(s.value || "");
+        const chunkSize = Math.max(1, Math.ceil(val.length / 8));
+        for (let i = 0; i < val.length; i += chunkSize) {
+          await sendCdp("Input.insertText", { text: val.slice(i, i + chunkSize) });
+          await captureFrame(1);
+        }
+        await captureFrame(4);
       }
     }
     await captureFrame(10);
@@ -2010,7 +2119,9 @@ async function runCdpInteractiveWalkthrough(params: {
       await fs.writeFile(params.lastScreenshotOutPath, lastCleanShotBuf).catch(() => {});
     }
 
-    if (frameIdx < 2) return false;
+    if (frameIdx < 2) {
+      return { ok: false, error: "Walkthrough captured fewer than 2 frames." };
+    }
     const cdpMp4 = path.join(tmpDir, "cdp-walkthrough.mp4");
     const encoded = await defaultFfmpegRunner(
       [
@@ -2032,11 +2143,16 @@ async function runCdpInteractiveWalkthrough(params: {
       ],
       cdpMp4
     );
-    if (!encoded || !fsSync.existsSync(cdpMp4)) return false;
+    if (!encoded || !fsSync.existsSync(cdpMp4)) {
+      return { ok: false, error: "FFmpeg failed to encode captured browser frames into MP4." };
+    }
     await fs.copyFile(cdpMp4, params.outVideoPath);
-    return fsSync.existsSync(params.outVideoPath);
-  } catch {
-    return false;
+    return { ok: fsSync.existsSync(params.outVideoPath) };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
   } finally {
     try {
       ws?.close();
@@ -2076,121 +2192,21 @@ const defaultPlaywrightWalkthroughAdapter: PlaywrightWalkthroughAdapter = async 
   accentColor,
   outVideoPath,
 }) => {
-  if (!Array.isArray(steps) || steps.length === 0) return false;
-  const nodeBin = fsSync.existsSync("/usr/local/bin/node")
-    ? "/usr/local/bin/node"
-    : "node";
+  const effectiveSteps: DemoActionStep[] =
+    Array.isArray(steps) && steps.length > 0
+      ? steps
+      : [
+          { action: "wait", ms: 900 },
+          { action: "scroll", y: 320 },
+          { action: "wait", ms: 900 },
+        ];
 
-  if (await isPlaywrightPackageResolvable(nodeBin)) {
-    const isVertical = height > width;
-    const dpr = isVertical ? 2.5 : 1.5;
-    const logicalW = Math.round(width / dpr);
-    const logicalH = Math.round(height / dpr);
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "crbn-pw-rec-"));
-    const scriptPath = path.join(tmpDir, "record.mjs");
-    const scriptBody = `
-      import { chromium } from "playwright";
-      import fs from "node:fs";
-      const [url, wRaw, hRaw, lwRaw, lhRaw, dprRaw, stepsJson, capsJson, videoDir, outPath] = process.argv.slice(2);
-      const width = Number(wRaw) || 1920;
-      const height = Number(hRaw) || 1080;
-      const logicalW = Number(lwRaw) || 1280;
-      const logicalH = Number(lhRaw) || 720;
-      const dpr = Number(dprRaw) || 1.5;
-      const steps = JSON.parse(stepsJson || "[]");
-      const captions = JSON.parse(capsJson || "[]");
-      const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
-      const context = await browser.newContext({
-        viewport: { width: logicalW, height: logicalH },
-        deviceScaleFactor: dpr,
-        isMobile: height > width,
-        recordVideo: { dir: videoDir, size: { width, height } },
-      });
-      const page = await context.newPage();
-      const tStart = Date.now();
-      await page.goto(url, { waitUntil: "networkidle", timeout: 15000 }).catch(() => {});
-      await page.addStyleTag({ content: "#__crbn_cursor{position:fixed;z-index:2147483647;width:26px;height:26px;pointer-events:none;transition:left .26s cubic-bezier(.22,1,.36,1),top .26s cubic-bezier(.22,1,.36,1),transform .15s ease;filter:drop-shadow(0 4px 10px rgba(0,0,0,0.55));}#__crbn_caption{position:fixed;z-index:2147483645;left:50%;bottom:30px;transform:translateX(-50%);max-width:88%;padding:11px 22px;border-radius:999px;background:rgba(11,17,32,0.9);border:1px solid rgba(255,255,255,0.2);color:#fff;font-weight:700;font-size:17px;text-align:center;pointer-events:none;display:none;}" }).catch(() => {});
-      await page.evaluate(() => {
-        const el = document.createElement("div"); el.id = "__crbn_cursor"; el.style.left = "55%"; el.style.top = "55%";
-        el.innerHTML = '<svg viewBox="0 0 24 24" width="26" height="26" fill="none"><path d="M3.2 2.4L20.4 10.7C21.3 11.1 21.2 12.4 20.2 12.7L13.1 14.7L9.8 21.3C9.4 22.2 8.1 22.0 7.9 21.0L2.0 3.6C1.8 2.7 2.5 2.0 3.2 2.4Z" fill="#0F172A" stroke="#FFFFFF" stroke-width="2"/></svg>';
-        document.body.appendChild(el);
-        const cap = document.createElement("div"); cap.id = "__crbn_caption"; document.body.appendChild(cap);
-      }).catch(() => {});
-      const syncCap = async () => {
-        if (!captions.length) return;
-        const sec = (Date.now() - tStart) / 1000;
-        const hit = captions.find((c) => sec >= c.startSec && sec <= c.endSec) || captions[0];
-        const txt = hit ? String(hit.text || "").trim() : "";
-        await page.evaluate((t) => { const c = document.getElementById("__crbn_caption"); if (c) { c.textContent = t; c.style.display = t ? "block" : "none"; } }, txt).catch(() => {});
-      };
-      const moveCursor = async (loc) => {
-        await syncCap();
-        const box = await loc.boundingBox().catch(() => null);
-        if (box) {
-          const x = box.x + box.width * 0.65;
-          const y = box.y + box.height / 2;
-          await page.evaluate(([cx, cy]) => { const el = document.getElementById("__crbn_cursor"); if (el) { el.style.left = cx + "px"; el.style.top = cy + "px"; } }, [x, y]).catch(() => {});
-          await page.waitForTimeout(300);
-        }
-      };
-      await syncCap();
-      await page.waitForTimeout(500);
-      for (const s of steps) {
-        try {
-          await syncCap();
-          if (s.action === "wait") { await page.waitForTimeout(Math.min(5000, Number(s.ms) || 600)); }
-          else if (s.action === "scroll") { await page.evaluate((dy) => window.scrollBy({ top: dy, behavior: "smooth" }), Number(s.y) || 400); await page.waitForTimeout(500); }
-          else if (s.action === "navigate" && s.value) { const nextUrl = new URL(s.value, url).toString(); await page.goto(nextUrl, { waitUntil: "networkidle", timeout: 10000 }); await page.waitForTimeout(500); }
-          else if (s.action === "click") {
-            const loc = s.selector ? page.locator(s.selector).first() : s.text ? page.getByText(s.text).first() : null;
-            if (loc) { await moveCursor(loc); await loc.click({ timeout: 5000 }); await page.waitForTimeout(550); }
-          } else if (s.action === "fill") {
-            const loc = s.selector ? page.locator(s.selector).first() : null;
-            if (loc) { await moveCursor(loc); await loc.click({ timeout: 5000 }); await loc.pressSequentially(String(s.value || ""), { delay: 40 }); await page.waitForTimeout(350); }
-          }
-        } catch {}
-      }
-      await syncCap();
-      await page.waitForTimeout(900);
-      const vid = page.video();
-      await context.close();
-      await browser.close();
-      if (vid) {
-        const src = await vid.path();
-        if (src && fs.existsSync(src)) fs.copyFileSync(src, outPath);
-      }
-    `;
-    try {
-      await fs.writeFile(scriptPath, scriptBody, "utf-8");
-      const proc = Bun.spawn(
-        [
-          nodeBin,
-          scriptPath,
-          url,
-          String(width),
-          String(height),
-          String(logicalW),
-          String(logicalH),
-          String(dpr),
-          JSON.stringify(steps),
-          JSON.stringify(captions || []),
-          tmpDir,
-          outVideoPath,
-        ],
-        { stdout: "ignore", stderr: "ignore" }
-      );
-      const code = await awaitProcWithTimeout(proc, 35_000);
-      if (code === 0 && fsSync.existsSync(outVideoPath)) return true;
-    } catch {
-    } finally {
-      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-    }
-  }
+  // Use direct CDP interactive recorder so every step, Vite/Next error overlay, and DOM selector list is deterministically verified
   return await runCdpInteractiveWalkthrough({
     url,
     width,
     height,
-    steps,
+    steps: effectiveSteps,
     captions,
     fontSans,
     accentColor,
@@ -2261,6 +2277,8 @@ export async function recordAppDemoVideo(
   ffmpegArgs: string[];
   targetUrl: string;
   usedPlaywright: boolean;
+  error?: string;
+  availableElements?: string[];
 }> {
   const aspect = options.aspect || "16:9";
   const width = aspect === "9:16" ? 1080 : 1920;
@@ -2333,165 +2351,108 @@ export async function recordAppDemoVideo(
     const rawWalkthroughVideo = path.join(tmpDir, "walkthrough.mp4");
     const walkthroughMp4 = path.join(tmpDir, "seg-walkthrough.mp4");
     const usingDefaultPwAdapter = !options.playwrightAdapter;
-    if (Array.isArray(options.steps) && options.steps.length > 0) {
-      const pwOk = await pwAdapter({
-        url: targetUrl,
-        width,
-        height,
-        steps: options.steps,
-        captions: options.captions,
-        fontSans: options.productTruth?.brand_tokens?.font_sans,
-        accentColor: options.productTruth?.brand_tokens?.accent_color,
-        outVideoPath: rawWalkthroughVideo,
-      });
-      if (pwOk && fsSync.existsSync(rawWalkthroughVideo)) {
-        usedPlaywright = true;
-      }
+    const effectiveSteps: DemoActionStep[] =
+      Array.isArray(options.steps) && options.steps.length > 0
+        ? options.steps
+        : [
+            { action: "wait", ms: 900 },
+            { action: "scroll", y: 320 },
+            { action: "wait", ms: 900 },
+          ];
+
+    const pwOutcome = await pwAdapter({
+      url: targetUrl,
+      width,
+      height,
+      steps: effectiveSteps,
+      captions: options.captions,
+      fontSans: options.productTruth?.brand_tokens?.font_sans,
+      accentColor: options.productTruth?.brand_tokens?.accent_color,
+      outVideoPath: rawWalkthroughVideo,
+    });
+    const pwOk = typeof pwOutcome === "boolean" ? pwOutcome : pwOutcome.ok;
+    const pwError = typeof pwOutcome === "object" ? pwOutcome.error : undefined;
+    const pwAvailable = typeof pwOutcome === "object" ? pwOutcome.availableElements : undefined;
+
+    if (!pwOk || !fsSync.existsSync(rawWalkthroughVideo)) {
+      return {
+        asset: null,
+        keyframes: [],
+        ffmpegArgs: [],
+        targetUrl,
+        usedPlaywright: false,
+        error:
+          pwError ||
+          `Live browser walkthrough recording failed for ${targetUrl}. Ensure the preview server or live_url is running and reachable (never substituting static screenshot slideshows).`,
+        ...(pwAvailable ? { availableElements: pwAvailable } : {}),
+      };
     }
+    usedPlaywright = true;
 
     let mainFfmpegArgs: string[] = [];
-    if (usedPlaywright) {
-      const vfParts = [
-        `scale=${width}:${height}:flags=lanczos:force_original_aspect_ratio=decrease`,
-        `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=#0B1120`,
-        "fps=30",
-      ];
-      // Default adapter already burns crisp HTML/CSS captions inside the browser viewport;
-      // only apply FFmpeg `subtitles=` when a custom adapter or mock ffmpegRunner is supplied.
-      const shouldApplyFfmpegSubtitles =
-        Boolean(options.captions && options.captions.length > 0) &&
-        !usingDefaultPwAdapter &&
-        (options.ffmpegRunner ? true : await ffmpegHasSubtitlesFilter());
-      if (shouldApplyFfmpegSubtitles && options.captions) {
-        const srtPath = path.join(tmpDir, "captions.srt");
-        await fs.writeFile(srtPath, buildSrtContent(options.captions), "utf-8");
-        const escapedSrt = srtPath.replace(/\\/g, "/").replace(/:/g, "\\:");
-        vfParts.push(
-          `subtitles='${escapedSrt}':force_style='Fontsize=22,PrimaryColour=&H00FFFFFF&,OutlineColour=&H00000000&,Outline=2'`
-        );
-      }
-      const targetMainOut = segments.length > 0 || options.ctaText ? walkthroughMp4 : outAbs;
-      mainFfmpegArgs = [
-        "-i",
-        rawWalkthroughVideo,
-        "-vf",
-        vfParts.join(","),
-        "-c:v",
-        "libx264",
-        "-crf",
-        "18",
-        "-preset",
-        "fast",
-        "-pix_fmt",
-        "yuv420p",
-        "-movflags",
-        "+faststart",
-        targetMainOut,
-      ];
-      const ok = await runner(mainFfmpegArgs, targetMainOut);
-      if (!ok) return { asset: null, keyframes: [], ffmpegArgs: mainFfmpegArgs, targetUrl, usedPlaywright };
-      if (targetMainOut !== outAbs) segments.push(walkthroughMp4);
-    } else {
-      const shots = await capturePreviewScreenshots({
-        projectPath: options.projectPath,
-        baseUrl: options.baseUrl,
-        routes: [route],
-        captureAdapter: options.captureAdapter,
-      });
-      const preferredShot =
-        shots.find((s) => (aspect === "9:16" ? s.viewport === "mobile" : s.viewport === "desktop")) ||
-        shots[0];
-      const framePath = path.join(tmpDir, "frame.png");
-      if (preferredShot) {
-        await fs.writeFile(framePath, preferredShot.bytes);
-      } else {
-        const existing = path.join(
-          options.projectPath,
-          ".80degrees",
-          "screenshots",
-          aspect === "9:16" ? "mobile-home.png" : "desktop-home.png"
-        );
-        if (fsSync.existsSync(existing)) {
-          await fs.copyFile(existing, framePath);
-        } else {
-          return { asset: null, keyframes: [], ffmpegArgs: [], targetUrl, usedPlaywright };
-        }
-      }
-
-      const canBurnSubtitles = options.ffmpegRunner
-        ? true
-        : await ffmpegHasSubtitlesFilter();
-      // When FFmpeg lacks `libass` on host OS, composite caption pill via HTML renderer before zoompan
-      if (options.captions && options.captions.length > 0 && !canBurnSubtitles && !options.renderAdapter) {
-        try {
-          const rawShotB64 = (await fs.readFile(framePath)).toString("base64");
-          const capText = escapeHtml(options.captions[0]?.text || "");
-          const capOverlayHtml = `<!doctype html><html><body style="margin:0;width:${width}px;height:${height}px;background:#0B1120;position:relative;overflow:hidden;font-family:-apple-system,sans-serif;"><img src="data:image/png;base64,${rawShotB64}" style="width:100%;height:100%;object-fit:contain;"/><div style="position:absolute;left:50%;bottom:${aspect === "9:16" ? "96px" : "48px"};transform:translateX(-50%);max-width:86%;padding:16px 32px;border-radius:999px;background:rgba(11,17,32,0.9);border:1px solid rgba(255,255,255,0.2);color:#fff;font-size:${aspect === "9:16" ? "32px" : "28px"};font-weight:700;text-align:center;">${capText}</div></body></html>`;
-          const captionedPng = path.join(tmpDir, "frame-captioned.png");
-          const capOk = await renderAdapter({
-            html: capOverlayHtml,
-            outPath: captionedPng,
-            width,
-            height,
-            deviceScaleFactor: 1,
-            format: "png",
-          });
-          if (capOk && fsSync.existsSync(captionedPng)) {
-            await fs.copyFile(captionedPng, framePath);
-          }
-        } catch {}
-      }
-
-      const filterParts: string[] = [
-        `scale=${width}:${height}:flags=lanczos:force_original_aspect_ratio=decrease`,
-        `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=#0B1120`,
-        `zoompan=z='min(zoom+0.0008,1.08)':d=150:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${width}x${height}:fps=30`,
-      ];
-      if (options.captions && options.captions.length > 0 && canBurnSubtitles) {
-        const srtPath = path.join(tmpDir, "captions.srt");
-        await fs.writeFile(srtPath, buildSrtContent(options.captions), "utf-8");
-        const escapedSrt = srtPath.replace(/\\/g, "/").replace(/:/g, "\\:");
-        filterParts.push(
-          `subtitles='${escapedSrt}':force_style='Fontsize=22,PrimaryColour=&H00FFFFFF&,OutlineColour=&H00000000&,Outline=2'`
-        );
-      }
-      const targetMainOut = segments.length > 0 || options.ctaText ? walkthroughMp4 : outAbs;
-      mainFfmpegArgs = ["-i", framePath];
-      if (options.voiceoverPath && fsSync.existsSync(options.voiceoverPath) && targetMainOut === outAbs) {
-        mainFfmpegArgs.push(
-          "-i",
-          options.voiceoverPath,
-          "-af",
-          EBU_LOUDNORM_FILTER,
-          "-c:a",
-          "aac",
-          "-b:a",
-          "192k",
-          "-shortest"
-        );
-      }
-      mainFfmpegArgs.push(
-        "-vf",
-        filterParts.join(","),
-        "-t",
-        "5",
-        "-c:v",
-        "libx264",
-        "-crf",
-        "18",
-        "-preset",
-        "fast",
-        "-pix_fmt",
-        "yuv420p",
-        "-movflags",
-        "+faststart",
-        targetMainOut
+    const vfParts = [
+      `scale=${width}:${height}:flags=lanczos:force_original_aspect_ratio=decrease`,
+      `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=#0B1120`,
+      "fps=30",
+    ];
+    const shouldApplyFfmpegSubtitles =
+      Boolean(options.captions && options.captions.length > 0) &&
+      !usingDefaultPwAdapter &&
+      (options.ffmpegRunner ? true : await ffmpegHasSubtitlesFilter());
+    if (shouldApplyFfmpegSubtitles && options.captions) {
+      const srtPath = path.join(tmpDir, "captions.srt");
+      await fs.writeFile(srtPath, buildSrtContent(options.captions), "utf-8");
+      const escapedSrt = srtPath.replace(/\\/g, "/").replace(/:/g, "\\:");
+      vfParts.push(
+        `subtitles='${escapedSrt}':force_style='Fontsize=22,PrimaryColour=&H00FFFFFF&,OutlineColour=&H00000000&,Outline=2'`
       );
-      const ok = await runner(mainFfmpegArgs, targetMainOut);
-      if (!ok) return { asset: null, keyframes: [], ffmpegArgs: mainFfmpegArgs, targetUrl, usedPlaywright };
-      if (targetMainOut !== outAbs) segments.push(walkthroughMp4);
     }
-
+    const targetMainOut = segments.length > 0 || options.ctaText ? walkthroughMp4 : outAbs;
+    mainFfmpegArgs = ["-i", rawWalkthroughVideo];
+    if (
+      options.voiceoverPath &&
+      fsSync.existsSync(options.voiceoverPath) &&
+      targetMainOut === outAbs
+    ) {
+      mainFfmpegArgs.push(
+        "-i",
+        options.voiceoverPath,
+        "-af",
+        EBU_LOUDNORM_FILTER,
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-shortest"
+      );
+    }
+    mainFfmpegArgs.push(
+      "-vf",
+      vfParts.join(","),
+      "-c:v",
+      "libx264",
+      "-crf",
+      "18",
+      "-preset",
+      "fast",
+      "-pix_fmt",
+      "yuv420p",
+      "-movflags",
+      "+faststart",
+      targetMainOut
+    );
+    const ok = await runner(mainFfmpegArgs, targetMainOut);
+    if (!ok) {
+      return {
+        asset: null,
+        keyframes: [],
+        ffmpegArgs: mainFfmpegArgs,
+        targetUrl,
+        usedPlaywright,
+        error: "FFmpeg failed to encode walkthrough video segment.",
+      };
+    }
+    if (targetMainOut !== outAbs) segments.push(walkthroughMp4);
     if (options.ctaText?.trim()) {
       const ctaHtml = buildVideoBumperHtml({
         variant: "cta",

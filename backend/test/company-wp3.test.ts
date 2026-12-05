@@ -215,7 +215,10 @@ describe("WP3: Binary Media Streaming, Demo Video Recorder & Branded Creative En
       aspect: "9:16",
       captions: [{ startSec: 0, endSec: 3, text: "Auto-fill canceled chairs in 2 taps." }],
       outRelPath: "artifacts/growth/demo-9x16.mp4",
-      captureAdapter: mockCapture,
+      playwrightAdapter: async ({ outVideoPath }) => {
+        await fs.writeFile(outVideoPath, fakeMp4);
+        return true;
+      },
       ffmpegRunner: mockFfmpeg,
     });
 
@@ -227,6 +230,23 @@ describe("WP3: Binary Media Streaming, Demo Video Recorder & Branded Creative En
     expect(recordedFfmpegCalls[0]?.join(" ")).toContain("1080:1920");
     expect(recordedFfmpegCalls[0]?.join(" ")).toContain("subtitles=");
 
+    // Verify missing Playwright step fails honestly with availableElements instead of falling back to a static screenshot zoompan!
+    const failedStepDemo = await recordAppDemoVideo({
+      projectPath: tempDir,
+      baseUrl: "https://chairpulse.vercel.app",
+      route: "/appointments",
+      steps: [{ action: "click", selector: "#nonexistent-btn" }],
+      captureAdapter: mockCapture,
+      playwrightAdapter: async () => ({
+        ok: false,
+        error: "Step 1 (click '#nonexistent-btn') failed: target element not found.",
+        availableElements: ['[data-testid="send-sms-btn"] (Send SMS)'],
+      }),
+      ffmpegRunner: mockFfmpeg,
+    });
+    expect(failedStepDemo.asset).toBeNull();
+    expect(failedStepDemo.error).toContain("#nonexistent-btn");
+    expect(failedStepDemo.availableElements).toEqual(['[data-testid="send-sms-btn"] (Send SMS)']);
     // Verify `.tools/bin/crbn-demo` and `.tools/bin/crbn-media` mount and appear in creative's AGENTS.md
     const bundle = await buildProjectContextBundle(tempDir, "chairpulse", "ChairPulse");
     expect(bundle.mountFiles.some((f) => f.path === ".tools/bin/crbn-demo")).toBe(true);

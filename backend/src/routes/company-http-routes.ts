@@ -734,10 +734,12 @@ export async function handleCompanyHttpRoutes(params: {
           {
             success: false,
             detail:
-              "Could not capture demo video (ensure preview server or live_url + Chromium/FFmpeg are available).",
+              result.error ||
+              "Could not capture live demo video (ensure preview server or live_url + Chromium/FFmpeg are running).",
+            ...(result.availableElements ? { availableElements: result.availableElements } : {}),
             targetUrl: result.targetUrl,
           },
-          { status: 503, headers: CORS_HEADERS }
+          { status: result.error ? 422 : 503, headers: CORS_HEADERS }
         );
       }
       return Response.json(

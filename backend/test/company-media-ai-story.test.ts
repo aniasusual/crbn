@@ -113,10 +113,10 @@ describe("Gemini Creative Studio, Hybrid Story Video Compositor & Story Video Di
       estimateGeminiStudioCostUsd({ action: "ai-clip", model: "veo-3.0-generate-001", durationSec: 5 })
     ).toBe(1.75);
     expect(
-      estimateGeminiStudioCostUsd({ action: "ai-clip", model: "gemini-3.1-flash-image", durationSec: 5 })
-    ).toBe(0.08);
+      estimateGeminiStudioCostUsd({ action: "ai-clip", model: "veo-3.0-generate-001", durationSec: 4 })
+    ).toBe(1.4);
 
-    // Mock Gemini endpoints for capabilities, 2-beat cinematic motion, TTS, and Lyria music
+    // Mock Gemini endpoints: first verify NO Veo model -> honest 503 (never a static-image zoompan fallback!), then verify real Veo polling + TTS + Lyria music
     const seenUrls: string[] = [];
     const mockFetch: typeof fetch = (async (input: RequestInfo | URL) => {
       const u = String(input);
@@ -187,14 +187,15 @@ describe("Gemini Creative Studio, Hybrid Story Video Compositor & Story Video Di
       return new Response("Not found", { status: 404 });
     }) as typeof fetch;
 
-    const caps = await inspectGeminiStudioCapabilities({
+    const capsNoVeo = await inspectGeminiStudioCapabilities({
       explicitApiKey: "gem_test_1",
       fetchImpl: mockFetch,
     });
-    expect(caps.configured).toBe(true);
-    expect(caps.video.mode).toBe("gemini_cinematic_motion");
-    expect(caps.tts.defaultModel).toBe("gemini-3.8-flash-tts");
-    expect(caps.music.defaultModel).toBe("lyria-3-clip-preview");
+    expect(capsNoVeo.configured).toBe(true);
+    expect(capsNoVeo.video.available).toBe(false);
+    expect(capsNoVeo.video.mode).toBe("unavailable");
+    expect(capsNoVeo.tts.defaultModel).toBe("gemini-3.8-flash-tts");
+    expect(capsNoVeo.music.defaultModel).toBe("lyria-3-clip-preview");
 
     const ffmpegCalls: string[][] = [];
     const mockFf: FfmpegRunner = async (args, outPath) => {
@@ -203,23 +204,65 @@ describe("Gemini Creative Studio, Hybrid Story Video Compositor & Story Video Di
       return true;
     };
 
-    const proxyClip = await handleMediaProxyRequest({
+    // Without Veo access on the key, `ai-clip` must fail honestly with 503 instead of generating a static-image zoompan slideshow!
+    const refusedClip = await handleMediaProxyRequest({
       action: "ai-clip",
       prompt: "Tired SRE engineer at desk at 3 AM under red monitor light",
-      progression: "leans forward as warm dawn light appears",
       aspect: "9:16",
       durationSec: 4.5,
       geminiApiKey: "gem_test_1",
       fetchImpl: mockFetch,
       ffmpegRunner: mockFf,
     });
+    expect(refusedClip.status).toBe(503);
+    expect(String(refusedClip.body)).toContain("veo_model_unavailable");
+    expect(ffmpegCalls.length).toBe(0);
+
+    // With Veo enabled on the key, `ai-clip` polls `:predictLongRunning` and normalizes real Veo video
+    const veoFetch: typeof fetch = (async (input: RequestInfo | URL) => {
+      const u = String(input);
+      if (u.includes("/v1beta/models?")) {
+        return Response.json({
+          models: [
+            { name: "models/veo-3.0-generate-001", supportedGenerationMethods: ["predictLongRunning"] },
+          ],
+        });
+      }
+      if (u.includes("veo-3.0-generate-001:predictLongRunning")) {
+        return Response.json({ name: "operations/veo-op-123" });
+      }
+      if (u.includes("/v1beta/operations/veo-op-123")) {
+        return Response.json({
+          done: true,
+          response: {
+            generateVideoResponse: {
+              generatedSamples: [
+                {
+                  video: {
+                    bytesBase64Encoded: Buffer.from(fakeMp4).toString("base64"),
+                  },
+                },
+              ],
+            },
+          },
+        });
+      }
+      return mockFetch(input);
+    }) as typeof fetch;
+
+    const proxyClip = await handleMediaProxyRequest({
+      action: "ai-clip",
+      prompt: "Tired SRE engineer at desk at 3 AM under red monitor light",
+      aspect: "9:16",
+      durationSec: 4.5,
+      geminiApiKey: "gem_test_1",
+      fetchImpl: veoFetch,
+      ffmpegRunner: mockFf,
+    });
     expect(proxyClip.status).toBe(200);
     expect(proxyClip.contentType).toBe("video/mp4");
-    expect(proxyClip.modeUsed).toBe("gemini_cinematic_motion");
-    // 2x supersampling (`2160:3840`) + xfade cross-dissolve used
-    expect(ffmpegCalls[0]?.join(" ")).toContain("2160:3840");
-    expect(ffmpegCalls[0]?.join(" ")).toContain("xfade=transition=fade");
-
+    expect(proxyClip.modeUsed).toBe("veo_native");
+    expect(ffmpegCalls[0]?.join(" ")).toContain("1080:1920");
     const proxyTts = await handleMediaProxyRequest({
       action: "tts",
       text: "Incident updates in ten seconds.",

@@ -213,6 +213,8 @@ export async function produceCompanyDemoVideoAsset(params: {
   targetUrl: string | null;
   uploaded: boolean;
   usedPlaywright: boolean;
+  error?: string;
+  availableElements?: string[];
 }> {
   const { projectPath, projectName, emitUiEvent } = params;
   const bundle = await buildProjectContextBundle(projectPath, projectName);
@@ -232,6 +234,8 @@ export async function produceCompanyDemoVideoAsset(params: {
       targetUrl: null,
       uploaded: false,
       usedPlaywright: false,
+      error:
+        "No live preview server or verified live_url is running for this project. Ask the Founder to start Preview or set the live deployment URL before recording a demo video.",
     };
   }
   let effectiveVoiceoverPath = params.voiceoverPath;
@@ -269,6 +273,8 @@ export async function produceCompanyDemoVideoAsset(params: {
       targetUrl: res.targetUrl,
       uploaded: false,
       usedPlaywright: res.usedPlaywright,
+      ...(res.error ? { error: res.error } : {}),
+      ...(res.availableElements ? { availableElements: res.availableElements } : {}),
     };
   }
   const up = await uploadWorkspaceMediaAsset({

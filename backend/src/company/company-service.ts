@@ -4085,17 +4085,34 @@ export class CompanyService {
       // Preview capture job requested by a cloud agent
       if (/\[capture_preview\]/i.test(combined)) {
         const routeMatches = Array.from(combined.matchAll(/--route\s+([^\s]+)/g)).map((m) => m[1]);
-        await this.captureAndSyncPreviewScreenshots(projectPath, projectName, {
-          routes: routeMatches.length > 0 ? routeMatches : undefined,
-          captureAdapter: options?.captureAdapter,
-        }).catch(() => {});
+        let capturedCount = 0;
+        let captureErrMsg = "";
+        try {
+          const capRes = await this.captureAndSyncPreviewScreenshots(projectPath, projectName, {
+            routes: routeMatches.length > 0 ? routeMatches : undefined,
+            captureAdapter: options?.captureAdapter,
+          });
+          capturedCount = capRes.captured;
+        } catch (err) {
+          captureErrMsg = err instanceof Error ? err.message : String(err);
+        }
         if (taskId) {
+          const nextStatus = capturedCount > 0 ? "done" : "blocked";
           await agentaProvisioner
             .callBlackboardApi(
               projId,
               `/tasks/${encodeURIComponent(taskId)}`,
               "PATCH",
-              { status: "done" },
+              {
+                status: nextStatus,
+                ...(nextStatus === "blocked"
+                  ? {
+                      description: `${description}\n\n[Blocker] Preview screenshot capture produced 0 images${
+                        captureErrMsg ? `: ${captureErrMsg}` : " (preview server or Chromium unavailable)"
+                      }.`.trim(),
+                    }
+                  : {}),
+              },
               authCtx
             )
             .catch(() => {});
@@ -4108,19 +4125,37 @@ export class CompanyService {
         const routeMatch = combined.match(/--route\s+([^\s]+)/);
         const aspectMatch = combined.match(/--aspect\s+(16:9|9:16)/);
         const outMatch = combined.match(/--out\s+([^\s]+)/);
-        await this.produceDemoVideoAsset(projectPath, projectName, {
-          route: routeMatch?.[1] || "/",
-          aspect: (aspectMatch?.[1] as "16:9" | "9:16" | undefined) || "16:9",
-          outRelPath: outMatch?.[1],
-          captureAdapter: options?.captureAdapter,
-        }).catch(() => {});
+        let demoSucceeded = false;
+        let demoErrMsg = "";
+        try {
+          const demoRes = await this.produceDemoVideoAsset(projectPath, projectName, {
+            route: routeMatch?.[1] || "/",
+            aspect: (aspectMatch?.[1] as "16:9" | "16:9" | "9:16" | undefined) || "16:9",
+            outRelPath: outMatch?.[1],
+            captureAdapter: options?.captureAdapter,
+          });
+          demoSucceeded = Boolean(demoRes.asset && demoRes.uploaded);
+          if (!demoSucceeded) {
+            demoErrMsg = demoRes.error || "Demo recording failed (no live preview or browser available)";
+          }
+        } catch (err) {
+          demoErrMsg = err instanceof Error ? err.message : String(err);
+        }
         if (taskId) {
+          const nextStatus = demoSucceeded ? "done" : "blocked";
           await agentaProvisioner
             .callBlackboardApi(
               projId,
               `/tasks/${encodeURIComponent(taskId)}`,
               "PATCH",
-              { status: "done" },
+              {
+                status: nextStatus,
+                ...(nextStatus === "blocked"
+                  ? {
+                      description: `${description}\n\n[Blocker] ${demoErrMsg}`.trim(),
+                    }
+                  : {}),
+              },
               authCtx
             )
             .catch(() => {});

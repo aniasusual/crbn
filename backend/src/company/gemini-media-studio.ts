@@ -43,7 +43,7 @@ export interface GeminiStudioCapabilities {
   keySource: "explicit" | "vault" | "models_service" | "env" | "none";
   video: {
     available: boolean;
-    mode: "veo_native" | "gemini_cinematic_motion" | "unavailable";
+    mode: "veo_native" | "unavailable";
     veoModels: string[];
     keyframeModels: string[];
   };
@@ -94,12 +94,7 @@ export function estimateGeminiStudioCostUsd(params: {
         : GEMINI_STUDIO_RATES_USD.imageFlash;
     case "ai-clip": {
       const dur = Math.max(3, Math.min(10, Number(params.durationSec) || 5));
-      if (model.includes("veo")) {
-        return Number((dur * GEMINI_STUDIO_RATES_USD.veoPerSec).toFixed(3));
-      }
-      return model.includes("pro")
-        ? GEMINI_STUDIO_RATES_USD.cinematicClipPro
-        : GEMINI_STUDIO_RATES_USD.cinematicClipFlash;
+      return Number((dur * GEMINI_STUDIO_RATES_USD.veoPerSec).toFixed(3));
     }
     default:
       return 0.04;
@@ -248,12 +243,7 @@ export async function inspectGeminiStudioCapabilities(options?: {
       : [...preferredMusicModels];
 
   const videoMode: GeminiStudioCapabilities["video"]["mode"] =
-    veoModels.length > 0
-      ? "veo_native"
-      : imageModels.length > 0
-      ? "gemini_cinematic_motion"
-      : "unavailable";
-
+    veoModels.length > 0 ? "veo_native" : "unavailable";
   return {
     configured: true,
     keySource: source,
@@ -731,7 +721,10 @@ async function tryGenerateNativeVeoClip(params: {
   durationSec: number;
   referenceImage?: { bytes: Uint8Array; mimeType: string } | null;
   fetchFn: typeof fetch;
-}): Promise<Uint8Array | null> {
+}): Promise<
+  | { ok: true; bytes: Uint8Array }
+  | { ok: false; status: number; detail: string }
+> {
   try {
     const instance: Record<string, unknown> = {
       prompt: `${params.prompt}. Natural motion, strictly no text, no UI screens, no logos.`,
@@ -759,10 +752,19 @@ async function tryGenerateNativeVeoClip(params: {
         signal: AbortSignal.timeout(30_000),
       }
     );
-    if (!startRes.ok) return null;
+    if (!startRes.ok) {
+      const errText = await startRes.text().catch(() => `HTTP ${startRes.status}`);
+      return { ok: false, status: startRes.status, detail: errText.slice(0, 600) };
+    }
     const startJson = (await startRes.json()) as { name?: string };
     const opName = startJson.name;
-    if (!opName) return null;
+    if (!opName) {
+      return {
+        ok: false,
+        status: 502,
+        detail: `Veo model '${params.veoModel}' returned no operation name.`,
+      };
+    }
 
     const deadline = Date.now() + 180_000;
     while (Date.now() < deadline) {
@@ -774,9 +776,14 @@ async function tryGenerateNativeVeoClip(params: {
         )}?key=${encodeURIComponent(params.apiKey)}`,
         { signal: AbortSignal.timeout(15_000) }
       );
-      if (!pollRes.ok) continue;
+      if (!pollRes.ok) {
+        if (pollRes.status >= 500 || pollRes.status === 429) continue;
+        const pollErr = await pollRes.text().catch(() => `HTTP ${pollRes.status}`);
+        return { ok: false, status: pollRes.status, detail: pollErr.slice(0, 600) };
+      }
       const pollJson = (await pollRes.json()) as {
         done?: boolean;
+        error?: { code?: number; message?: string };
         response?: {
           generateVideoResponse?: {
             generatedSamples?: Array<{
@@ -786,10 +793,20 @@ async function tryGenerateNativeVeoClip(params: {
         };
       };
       if (!pollJson.done) continue;
+      if (pollJson.error) {
+        return {
+          ok: false,
+          status: pollJson.error.code && pollJson.error.code >= 400 ? pollJson.error.code : 502,
+          detail: pollJson.error.message || "Veo video generation operation failed.",
+        };
+      }
       const vid =
         pollJson.response?.generateVideoResponse?.generatedSamples?.[0]?.video;
       if (vid?.bytesBase64Encoded) {
-        return new Uint8Array(Buffer.from(vid.bytesBase64Encoded, "base64"));
+        return {
+          ok: true,
+          bytes: new Uint8Array(Buffer.from(vid.bytesBase64Encoded, "base64")),
+        };
       }
       if (vid?.uri) {
         const sep = vid.uri.includes("?") ? "&" : "?";
@@ -798,13 +815,32 @@ async function tryGenerateNativeVeoClip(params: {
           { signal: AbortSignal.timeout(45_000) }
         );
         if (dl.ok) {
-          return new Uint8Array(await dl.arrayBuffer());
+          return { ok: true, bytes: new Uint8Array(await dl.arrayBuffer()) };
         }
+        return {
+          ok: false,
+          status: dl.status,
+          detail: `Failed to download generated Veo clip (HTTP ${dl.status}).`,
+        };
       }
-      return null;
+      return {
+        ok: false,
+        status: 502,
+        detail: `Veo model '${params.veoModel}' completed without returning video bytes.`,
+      };
     }
-  } catch {}
-  return null;
+    return {
+      ok: false,
+      status: 504,
+      detail: `Veo model '${params.veoModel}' timed out after 180s.`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 502,
+      detail: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 export async function generateGeminiStudioAiClip(params: {
@@ -822,7 +858,7 @@ export async function generateGeminiStudioAiClip(params: {
       ok: true;
       videoBytes: Uint8Array;
       keyframePngBytes: Uint8Array | null;
-      mode: "veo_native" | "gemini_cinematic_motion";
+      mode: "veo_native";
       modelUsed: string;
       durationSec: number;
     }
@@ -847,94 +883,135 @@ export async function generateGeminiStudioAiClip(params: {
   const fetchFn = params.fetchImpl ?? globalThis.fetch;
   const requestedModel = (params.model || "auto").trim();
 
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "crbn-gem-clip-"));
-  try {
-    const wantsVeo =
-      requestedModel === "auto" ||
-      requestedModel === "veo" ||
-      requestedModel.startsWith("veo-");
+  if (
+    requestedModel &&
+    requestedModel !== "auto" &&
+    requestedModel !== "veo" &&
+    !requestedModel.startsWith("veo-")
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      error: "invalid_video_model",
+      detail: `Model '${requestedModel}' is not a video generation model. Use 'veo' / 'veo-*' for AI video clips, or use 'bg-image' if you explicitly want a static image.`,
+    };
+  }
 
-    if (wantsVeo) {
-      const veoCandidates: string[] = [];
-      if (requestedModel.startsWith("veo-")) {
-        veoCandidates.push(requestedModel);
-      } else {
-        const catalog = await fetchGeminiModelList(params.apiKey, fetchFn);
-        for (const m of catalog) {
-          if (
-            m.name.startsWith("veo-") &&
-            m.supportedGenerationMethods.includes("predictLongRunning")
-          ) {
-            veoCandidates.push(m.name);
-          }
-        }
+  const veoCandidates: string[] = [];
+  if (requestedModel.startsWith("veo-")) {
+    veoCandidates.push(requestedModel);
+  } else {
+    const catalog = await fetchGeminiModelList(params.apiKey, fetchFn);
+    for (const m of catalog) {
+      if (
+        m.name.startsWith("veo-") &&
+        m.supportedGenerationMethods.includes("predictLongRunning")
+      ) {
+        veoCandidates.push(m.name);
       }
+    }
+  }
 
-      for (const veoModel of veoCandidates) {
-        const rawVeoBytes = await tryGenerateNativeVeoClip({
-          apiKey: params.apiKey,
-          veoModel,
-          prompt: check.sanitizedPrompt,
-          aspect,
-          durationSec,
-          referenceImage: params.referenceImage,
-          fetchFn,
-        });
-        if (rawVeoBytes && rawVeoBytes.byteLength > 0) {
-          const rawPath = path.join(tmpDir, "veo-raw.mp4");
-          const normPath = path.join(tmpDir, "veo-norm.mp4");
-          const kfPath = path.join(tmpDir, "mid.png");
-          await fs.writeFile(rawPath, rawVeoBytes);
+  if (veoCandidates.length === 0) {
+    return {
+      ok: false,
+      status: 503,
+      error: "veo_model_unavailable",
+      detail:
+        "No Veo video generation model is enabled on the configured Google/Gemini API key. Enable Veo access on your Google AI project (or provide a Veo-enabled key) rather than substituting static image slideshows.",
+    };
+  }
 
-          const vfScale = `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},fps=30,format=yuv420p`;
-          const normOk = params.ffmpegRunner
-            ? await params.ffmpegRunner(
-                [
-                  "-i",
-                  rawPath,
-                  "-vf",
-                  vfScale,
-                  "-c:v",
-                  "libx264",
-                  "-crf",
-                  "18",
-                  "-movflags",
-                  "+faststart",
-                  normPath,
-                ],
-                normPath
-              )
-            : (
-                await runLocalFfmpeg([
-                  "-i",
-                  rawPath,
-                  "-vf",
-                  vfScale,
-                  "-c:v",
-                  "libx264",
-                  "-preset",
-                  "fast",
-                  "-crf",
-                  "18",
-                  "-pix_fmt",
-                  "yuv420p",
-                  "-movflags",
-                  "+faststart",
-                  normPath,
-                ])
-              ).ok;
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "crbn-gem-clip-"));
+  let lastStatus = 502;
+  let lastDetail = "Veo video generation failed.";
 
-          const finalBytes =
-            normOk && fsSync.existsSync(normPath)
-              ? new Uint8Array(await fs.readFile(normPath))
-              : rawVeoBytes;
+  try {
+    for (const veoModel of veoCandidates) {
+      const veoRes = await tryGenerateNativeVeoClip({
+        apiKey: params.apiKey,
+        veoModel,
+        prompt: check.sanitizedPrompt,
+        aspect,
+        durationSec,
+        referenceImage: params.referenceImage,
+        fetchFn,
+      });
+      if (!veoRes.ok) {
+        lastStatus = veoRes.status;
+        lastDetail = veoRes.detail;
+        if (veoRes.status === 404 || veoRes.status === 429 || veoRes.status >= 500) continue;
+        break;
+      }
+      if (veoRes.bytes.byteLength > 0) {
+        const rawPath = path.join(tmpDir, "veo-raw.mp4");
+        const normPath = path.join(tmpDir, "veo-norm.mp4");
+        const kfPath = path.join(tmpDir, "mid.png");
+        await fs.writeFile(rawPath, veoRes.bytes);
 
-          let kfBytes: Uint8Array | null = null;
+        const vfScale = `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},fps=30,format=yuv420p`;
+        const normOk = params.ffmpegRunner
+          ? await params.ffmpegRunner(
+              [
+                "-i",
+                rawPath,
+                "-vf",
+                vfScale,
+                "-c:v",
+                "libx264",
+                "-crf",
+                "18",
+                "-movflags",
+                "+faststart",
+                normPath,
+              ],
+              normPath
+            )
+          : (
+              await runLocalFfmpeg([
+                "-i",
+                rawPath,
+                "-vf",
+                vfScale,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-crf",
+                "18",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                normPath,
+              ])
+            ).ok;
+
+        if (!normOk || !fsSync.existsSync(normPath)) {
+          return {
+            ok: false,
+            status: 500,
+            error: "ffmpeg_encode_failed",
+            detail: "Veo returned video bytes, but local FFmpeg H.264 normalization failed.",
+          };
+        }
+
+        const finalBytes = new Uint8Array(await fs.readFile(normPath));
+        let kfBytes: Uint8Array | null = null;
+        if (params.ffmpegRunner) {
+          const okKf = await params.ffmpegRunner(
+            ["-ss", String(Math.max(0.5, durationSec * 0.45)), "-i", normPath, "-frames:v", "1", kfPath],
+            kfPath
+          );
+          if (okKf && fsSync.existsSync(kfPath)) {
+            kfBytes = new Uint8Array(await fs.readFile(kfPath));
+          }
+        } else {
           const kfRes = await runLocalFfmpeg([
             "-ss",
             String(Math.max(0.5, durationSec * 0.45)),
             "-i",
-            normOk && fsSync.existsSync(normPath) ? normPath : rawPath,
+            normPath,
             "-frames:v",
             "1",
             kfPath,
@@ -942,176 +1019,25 @@ export async function generateGeminiStudioAiClip(params: {
           if (kfRes.ok && fsSync.existsSync(kfPath)) {
             kfBytes = new Uint8Array(await fs.readFile(kfPath));
           }
-          return {
-            ok: true,
-            videoBytes: finalBytes,
-            keyframePngBytes: kfBytes,
-            mode: "veo_native",
-            modelUsed: veoModel,
-            durationSec,
-          };
         }
-      }
-    }
-
-    const imageModel =
-      requestedModel &&
-      requestedModel !== "auto" &&
-      !requestedModel.startsWith("veo")
-        ? requestedModel
-        : "gemini-3.1-flash-image";
-
-    const beat1Res = await generateGeminiStudioImage({
-      apiKey: params.apiKey,
-      prompt: check.sanitizedPrompt,
-      aspect,
-      model: imageModel,
-      referenceImage: params.referenceImage,
-      skipSlopCheck: true,
-      fetchImpl: fetchFn,
-    });
-    if (!beat1Res.ok) {
-      return beat1Res;
-    }
-
-    const progressionHint = params.progression?.trim()
-      ? params.progression.trim()
-      : "subtle natural movement, shift in expression and camera perspective 2 seconds later";
-
-    const beat2Res = await generateGeminiStudioImage({
-      apiKey: params.apiKey,
-      prompt: `Exact same subject, wardrobe, environment, props, and color palette 2 seconds later: ${progressionHint}. Maintain strict visual continuity with the reference frame`,
-      aspect,
-      model: beat1Res.modelUsed,
-      referenceImage: { bytes: beat1Res.bytes, mimeType: beat1Res.mimeType },
-      skipSlopCheck: true,
-      fetchImpl: fetchFn,
-    });
-
-    const beat1Path = path.join(tmpDir, "beat1.png");
-    const beat2Path = path.join(tmpDir, "beat2.png");
-    const outMp4Path = path.join(tmpDir, "cinematic.mp4");
-    const midPngPath = path.join(tmpDir, "mid.png");
-
-    await fs.writeFile(beat1Path, beat1Res.bytes);
-    const hasBeat2 = beat2Res.ok && beat2Res.bytes.byteLength > 0;
-    if (hasBeat2) {
-      await fs.writeFile(beat2Path, beat2Res.bytes);
-    }
-
-    const xfadeDur = 0.65;
-    const segDur = hasBeat2 ? Number(((durationSec + xfadeDur) / 2).toFixed(2)) : durationSec;
-    const segFrames = Math.max(45, Math.round(segDur * 30));
-    const superW = width * 2;
-    const superH = height * 2;
-
-    const ffArgs = hasBeat2
-      ? [
-          "-loop",
-          "1",
-          "-t",
-          String(segDur),
-          "-i",
-          beat1Path,
-          "-loop",
-          "1",
-          "-t",
-          String(segDur),
-          "-i",
-          beat2Path,
-          "-filter_complex",
-          [
-            `[0:v]scale=${superW}:${superH}:force_original_aspect_ratio=increase,crop=${superW}:${superH},zoompan=z='min(zoom+0.0009,1.10)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${segFrames}:s=${width}x${height}:fps=30,format=yuv420p[v0]`,
-            `[1:v]scale=${superW}:${superH}:force_original_aspect_ratio=increase,crop=${superW}:${superH},zoompan=z='if(eq(on,1),1.09,max(1.01,zoom-0.0008))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${segFrames}:s=${width}x${height}:fps=30,format=yuv420p[v1]`,
-            `[v0][v1]xfade=transition=fade:duration=${xfadeDur}:offset=${Number(
-              (segDur - xfadeDur).toFixed(2)
-            )},format=yuv420p[vout]`,
-          ].join(";"),
-          "-map",
-          "[vout]",
-          "-t",
-          String(durationSec),
-          "-c:v",
-          "libx264",
-          "-preset",
-          "fast",
-          "-crf",
-          "18",
-          "-pix_fmt",
-          "yuv420p",
-          "-movflags",
-          "+faststart",
-          outMp4Path,
-        ]
-      : [
-          "-loop",
-          "1",
-          "-t",
-          String(durationSec),
-          "-i",
-          beat1Path,
-          "-vf",
-          `scale=${superW}:${superH}:force_original_aspect_ratio=increase,crop=${superW}:${superH},zoompan=z='min(zoom+0.0009,1.10)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${Math.round(
-            durationSec * 30
-          )}:s=${width}x${height}:fps=30,format=yuv420p`,
-          "-t",
-          String(durationSec),
-          "-c:v",
-          "libx264",
-          "-preset",
-          "fast",
-          "-crf",
-          "18",
-          "-pix_fmt",
-          "yuv420p",
-          "-movflags",
-          "+faststart",
-          outMp4Path,
-        ];
-
-    const encoded = params.ffmpegRunner
-      ? await params.ffmpegRunner(ffArgs, outMp4Path)
-      : (await runLocalFfmpeg(ffArgs)).ok;
-
-    if (!encoded || !fsSync.existsSync(outMp4Path)) {
-      return {
-        ok: false,
-        status: 500,
-        error: "ffmpeg_encode_failed",
-        detail: "Failed to encode cinematic motion MP4 clip via FFmpeg.",
-      };
-    }
-
-    const videoBytes = new Uint8Array(await fs.readFile(outMp4Path));
-    let kfBytes: Uint8Array | null = beat1Res.bytes;
-    if (!params.ffmpegRunner) {
-      const kfRes = await runLocalFfmpeg([
-        "-ss",
-        String(Math.max(0.4, durationSec * 0.5)),
-        "-i",
-        outMp4Path,
-        "-frames:v",
-        "1",
-        midPngPath,
-      ]);
-      if (kfRes.ok && fsSync.existsSync(midPngPath)) {
-        kfBytes = new Uint8Array(await fs.readFile(kfPathFallback(midPngPath, beat1Path)));
+        return {
+          ok: true,
+          videoBytes: finalBytes,
+          keyframePngBytes: kfBytes,
+          mode: "veo_native",
+          modelUsed: veoModel,
+          durationSec,
+        };
       }
     }
 
     return {
-      ok: true,
-      videoBytes,
-      keyframePngBytes: kfBytes,
-      mode: "gemini_cinematic_motion",
-      modelUsed: beat1Res.modelUsed,
-      durationSec,
+      ok: false,
+      status: lastStatus >= 400 ? lastStatus : 502,
+      error: "veo_generation_failed",
+      detail: lastDetail,
     };
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
-}
-
-function kfPathFallback(primary: string, fallback: string): string {
-  return fsSync.existsSync(primary) ? primary : fallback;
 }
