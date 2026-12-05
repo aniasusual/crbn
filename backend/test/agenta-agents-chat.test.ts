@@ -13,7 +13,15 @@ import {
 import { companyService } from "../src/company/company-service";
 import { ModelsService } from "../src/models-service";
 import type { ProjectManager } from "../src/project-manager";
+import { isProtectedWorkspaceRelPath } from "../src/company/local-workspace-executor";
 import {
+  appendFallbackInvokeTurn,
+  mirrorProjectSessions,
+  queryMirroredSessions,
+  readMirroredSessionRecords,
+} from "../src/company/company-sessions-store";
+import {
+  agentaSessionsApi,
   applyUiMessageChunk,
   batchResponseToChunks,
   buildAgentRequest,
@@ -30,8 +38,16 @@ import {
   describeApproval,
   resolveToolDisplay,
 } from "../../frontend/src/lib/agenta-tool-skin.js";
+import {
+  answerLinkedPaths,
+  drivePathFromToolPath,
+  fileCandidate,
+  isExternalHref,
+  isProtocolRelativeHref,
+  normalizeChatFilePath,
+  renderChatMarkdownHtml,
+} from "../../frontend/src/lib/agenta-chat-links.js";
 import { isModelSetupRefusal } from "../../frontend/src/components/company/chat/AgentaInteractionDocks.jsx";
-
 describe("Agenta Chat Transport, Transcript Replay & Canonical Catalog", () => {
   let tempDir: string;
   let mockProjectManager: ProjectManager;
@@ -535,5 +551,263 @@ describe("Agenta Chat Transport, Transcript Replay & Canonical Catalog", () => {
     }
     expect(batchMsg.parts[0]?.text).toBe("Batch reply OK");
     expect(batchMsg.metadata.traceId).toBe("tr_99");
+  });
+
+  test("resolves chat file links, inline code file references, protocol-relative link gates, and turn timestamps/copyText", async () => {
+    // 1. Protocol-relative host targets are blocked (#6666 parity)
+    const blockedTargets = [
+      "//evil.com/x",
+      "..//evil.com/x",
+      "a/..//evil.com/x",
+      "//EVIL.com/x",
+      "%2F%2Fevil.com",
+      "%2f%2fevil.com",
+      "\\\\evil.com",
+      "/\\evil.com",
+      "  //evil.com/x",
+    ];
+    for (const target of blockedTargets) {
+      expect(isProtocolRelativeHref(target)).toBe(true);
+    }
+
+    // 2. External links and drive paths are distinguished accurately
+    expect(isProtocolRelativeHref("https://example.com//deep/report.md")).toBe(false);
+    expect(isExternalHref("https://example.com//deep/report.md")).toBe(true);
+    expect(isProtocolRelativeHref("/agent-files/report.md")).toBe(false);
+    expect(isExternalHref("/agent-files/report.md")).toBe(false);
+
+    // 3. Tool path and percent-encoded drive href normalization
+    expect(normalizeChatFilePath("/agent-files/my%20report.md")).toBe("agent-files/my report.md");
+    expect(
+      drivePathFromToolPath(
+        "/var/lib/agenta/mounts/scope_123/mount_456-agent/02-specs/PRD.md"
+      )
+    ).toEqual({
+      origin: "agent",
+      path: "02-specs/PRD.md",
+    });
+    expect(
+      normalizeChatFilePath(
+        "/var/lib/agenta/mounts/scope_123/mount_456-agent/02-specs/PRD.md"
+      )
+    ).toBe("agent-files/02-specs/PRD.md");
+
+    // 4. Inline code file candidate detection
+    expect(fileCandidate("agent-files/COMPANY.md")).toBe("agent-files/COMPANY.md");
+    expect(fileCandidate("agent-files/dashboards/growth.json")).toBe(
+      "agent-files/dashboards/growth.json"
+    );
+    expect(fileCandidate("src/components/App.jsx")).toBe("src/components/App.jsx");
+    expect(fileCandidate("console.log")).toBeNull();
+    expect(fileCandidate("user.name")).toBeNull();
+    expect(fileCandidate("3.14")).toBeNull();
+
+    // 5. Answer-linked paths and buildTurnViewModels timestamp + copyText + writtenFiles
+    const linked = answerLinkedPaths([
+      "See [PRD](/agent-files/02-specs/PRD.md) and [External](https://example.com/doc.md) or [Blocked](//evil.com/bad.md).",
+    ]);
+    expect(linked).toEqual(["agent-files/02-specs/PRD.md"]);
+
+    const turnId = "turn-ts-1";
+    const turnsMap = new Map([
+      [
+        turnId,
+        {
+          id: turnId,
+          turn_id: turnId,
+          start_time: "2026-11-24T10:15:00.000Z",
+          end_time: "2026-11-24T10:15:05.000Z",
+        },
+      ],
+    ]);
+    const vms = buildTurnViewModels(
+      [
+        {
+          id: "u-ts-1",
+          role: "user",
+          parts: [{ type: "text", text: "Draft the PRD" }],
+          metadata: { turnId },
+        },
+        {
+          id: "a-ts-1",
+          role: "assistant",
+          parts: [
+            {
+              type: "tool-write_file",
+              toolCallId: "tc-w1",
+              toolName: "write_file",
+              input: {
+                file_path:
+                  "/var/lib/agenta/mounts/s1/m1-agent/02-specs/PRD.md",
+              },
+              state: "output-available",
+            },
+            {
+              type: "text",
+              text: "I drafted the PRD and linked [Roadmap](/agent-files/02-specs/ROADMAP.md).",
+            },
+          ],
+          metadata: { turnId },
+        },
+      ],
+      { busy: false, turnsById: turnsMap }
+    );
+
+    expect(vms[0]?.createdAt).toBe("2026-11-24T10:15:00.000Z");
+    expect(vms[0]?.copyText).toBe("Draft the PRD");
+    expect(vms[1]?.createdAt).toBe("2026-11-24T10:15:00.000Z");
+    expect(vms[1]?.copyText).toContain("I drafted the PRD");
+    expect(vms[1]?.writtenFiles.map((f: { path: string }) => f.path)).toEqual([
+      "agent-files/02-specs/PRD.md",
+      "agent-files/02-specs/ROADMAP.md",
+    ]);
+
+    // 6. Verify getDepartmentArtifact resolves local mount / vault files when opened from chat
+    const prdDir = path.join(tempDir, ".80degrees", "mounts", "product", "agent-files", "02-specs");
+    await fs.mkdir(prdDir, { recursive: true });
+    await fs.writeFile(path.join(prdDir, "PRD.md"), "# Product Spec\n\nShip v1.", "utf-8");
+
+    const artRes = await companyService.getDepartmentArtifact(
+      tempDir,
+      "orbit-crm",
+      "product",
+      "agent-files/02-specs/PRD.md",
+      undefined,
+      "product"
+    );
+    expect(artRes.found).toBe(true);
+    expect(artRes.content).toContain("# Product Spec");
+
+    // 7. Verify MarkdownRenderer HTML output for external links, drive file links, inline code files, and blocked links
+    const renderedHtml = renderChatMarkdownHtml(
+      "Check [Report](/agent-files/my%20report.md), [Docs](https://example.com/docs), [Evil](//evil.com/x), and `agent-files/COMPANY.md`."
+    );
+    expect(renderedHtml).toContain('data-file-path="agent-files/my report.md"');
+    expect(renderedHtml).toContain('href="https://example.com/docs"');
+    expect(renderedHtml).toContain('target="_blank"');
+    expect(renderedHtml).toContain('rel="noopener noreferrer"');
+    expect(renderedHtml).toContain("[blocked]");
+    expect(renderedHtml).not.toContain('href="//evil.com/x"');
+    expect(renderedHtml).toContain('data-file-path="agent-files/COMPANY.md"');
+  });
+
+  test("mirrors Agenta sessions and transcripts locally, falls back offline, and sends nested query filters for turns/interactions", async () => {
+    expect(isProtectedWorkspaceRelPath(".80degrees/company-sessions")).toBe(true);
+    expect(isProtectedWorkspaceRelPath(".80degrees/company-sessions/index.json")).toBe(true);
+
+    const wfCreative = "01a218f9-c70e-7283-a77e-4e302734abe6";
+    const wfCopywriter = "2856f981-b69a-5459-bb65-fc9d34619488";
+    const sidCreative = "39db71ff-6d78-4841-8f46-0bfe65b7a00c";
+    const sidCopywriter = "f363fa38-9d7e-419c-b498-0fac4c8d1e5c";
+
+    await mirrorProjectSessions(tempDir, [
+      {
+        session_id: sidCreative,
+        name: "PulseBoard launch creative pack",
+        agent_id: "creative",
+        workflow_id: wfCreative,
+        references: [{ id: wfCreative, key: "workflow" }],
+        created_at: "2026-11-26T17:52:51.000Z",
+        updated_at: "2026-11-26T17:58:52.000Z",
+      },
+      {
+        session_id: sidCopywriter,
+        name: "PulseBoard Launch Copy & Video Kit",
+        agent_id: "copywriter",
+        workflow_id: wfCopywriter,
+        references: [{ id: wfCopywriter, key: "workflow" }],
+        created_at: "2026-11-26T18:01:00.000Z",
+        updated_at: "2026-11-26T18:05:00.000Z",
+      },
+    ]);
+    await appendFallbackInvokeTurn({
+      projectPath: tempDir,
+      sessionId: sidCreative,
+      agentId: "creative",
+      workflowId: wfCreative,
+      userText: "Create demo video",
+      assistantText: "Demo video rendered.",
+    });
+    const scopedCreative = await queryMirroredSessions(tempDir, { workflowIds: [wfCreative] });
+    expect(scopedCreative.length).toBe(1);
+    expect(scopedCreative[0]?.session_id).toBe(sidCreative);
+    expect(scopedCreative[0]?.record_count).toBe(2);
+
+    const mirroredRecs = await readMirroredSessionRecords(tempDir, sidCreative);
+    expect(mirroredRecs.records.length).toBe(2);
+
+    // Offline route fallback when Agenta is disconnected (`!liveSessionsCtx`)
+    const offlineQueryReq = new Request(
+      "http://127.0.0.1:8000/api/projects/orbit-crm/company/sessions/query",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ turn_references: [{ id: wfCreative }], include_ended: true }),
+      }
+    );
+    const offlineQueryRes = await handleAgentaCompanyRoute({
+      req: offlineQueryReq,
+      url: new URL(offlineQueryReq.url),
+      projectManager: mockProjectManager,
+      modelsService,
+      corsHeaders,
+    });
+    expect(offlineQueryRes?.status).toBe(200);
+    const offlineSessions = (await offlineQueryRes?.json()) as {
+      source?: string;
+      sessions?: Array<{ session_id: string; record_count?: number }>;
+    };
+    expect(offlineSessions.source).toBe("local_mirror");
+    expect(offlineSessions.sessions?.map((s) => s.session_id)).toEqual([sidCreative]);
+    expect(offlineSessions.sessions?.[0]?.record_count).toBe(2);
+
+    const offlineRecordsReq = new Request(
+      "http://127.0.0.1:8000/api/projects/orbit-crm/company/sessions/records/query",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sidCreative }),
+      }
+    );
+    const offlineRecordsRes = await handleAgentaCompanyRoute({
+      req: offlineRecordsReq,
+      url: new URL(offlineRecordsReq.url),
+      projectManager: mockProjectManager,
+      modelsService,
+      corsHeaders,
+    });
+    expect(offlineRecordsRes?.status).toBe(200);
+    const offlineRecordsData = (await offlineRecordsRes?.json()) as {
+      records?: Array<Record<string, unknown>>;
+    };
+    const rebuilt = transcriptToMessages(offlineRecordsData.records || []);
+    expect(rebuilt.length).toBe(2);
+
+    // Verify frontend agentaSessionsApi wire contracts
+    const capturedCalls: Array<{ url: string; body: Record<string, unknown> | null }> = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const urlStr = String(input);
+      const parsedBody =
+        typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null;
+      capturedCalls.push({ url: urlStr, body: parsedBody });
+      if (urlStr.includes("/streams?session_id=")) {
+        return Response.json({ stream: { session_id: sidCreative, flags: { is_running: false } } });
+      }
+      return Response.json({ sessions: [], turns: [], interactions: [] });
+    }) as typeof fetch;
+    try {
+      await agentaSessionsApi.querySessions("orbit-crm", { workflowId: wfCreative });
+      await agentaSessionsApi.queryTurns("orbit-crm", sidCreative);
+      await agentaSessionsApi.queryInteractions("orbit-crm", sidCreative);
+      const snap = await agentaSessionsApi.fetchSnapshot("orbit-crm", sidCreative);
+      expect(snap?.session?.session_id).toBe(sidCreative);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    expect(capturedCalls[0]?.body?.exclude).toBeUndefined();
+    expect(capturedCalls[1]?.body).toEqual({ query: { session_id: sidCreative } });
+    expect(capturedCalls[2]?.body).toEqual({ query: { session_id: sidCreative } });
   });
 });

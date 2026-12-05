@@ -21,6 +21,8 @@ export interface ProjectInfo {
   template: string;
   model?: string;
   reasoning_effort?: string;
+  initial_prompt?: string;
+  live_url?: string | null;
   status: "running" | "stopped";
   port: number | null;
   backend_port: number | null;
@@ -61,6 +63,7 @@ const BINARY_EXTENSIONS = new Set([
   ".otf",
   ".mp4",
   ".webm",
+  ".mov",
   ".mp3",
   ".wav",
   ".ogg",
@@ -85,7 +88,11 @@ const MIME_TYPES: Record<string, string> = {
   ".eot": "application/vnd.ms-fontobject",
   ".otf": "font/otf",
   ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
   ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
   ".pdf": "application/pdf",
   ".json": "application/json",
   ".js": "application/javascript",
@@ -154,6 +161,16 @@ export class ProjectManager {
     }
   }
 
+  isImportedSymlink(name: string): boolean {
+    try {
+      const validatedName = this.validateName(name);
+      const entryPath = path.join(this.root, validatedName);
+      return fsSync.lstatSync(entryPath).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  }
+
   suggestName(basePrompt: string = "app"): string {
     const words = basePrompt
       .toLowerCase()
@@ -186,7 +203,8 @@ export class ProjectManager {
     name: string,
     template: string = "node_react",
     model?: string,
-    onProgress?: (progress: ProjectCreationProgress) => void
+    onProgress?: (progress: ProjectCreationProgress) => void,
+    initialPrompt?: string
   ): Promise<ProjectInfo> {
     const validatedName = this.validateName(name);
     const projectDir = path.join(this.root, validatedName);
@@ -255,11 +273,15 @@ export class ProjectManager {
 
     onProgress?.({ phase: "ready", message: "Workspace ready! Handing off to AI agent..." });
     const now = new Date().toISOString();
+    const cleanInitialPrompt =
+      typeof initialPrompt === "string" && initialPrompt.trim() ? initialPrompt.trim() : undefined;
     const project: ProjectInfo = {
       name: validatedName,
       path: projectDir,
       template,
       model: model || undefined,
+      ...(cleanInitialPrompt ? { initial_prompt: cleanInitialPrompt } : {}),
+      live_url: null,
       status: livePort ? "running" : "stopped",
       port: livePort,
       backend_port: liveBackendPort,
@@ -303,6 +325,14 @@ export class ProjectManager {
           template: meta.template ?? "node_react",
           model: meta.model ?? undefined,
           reasoning_effort: meta.reasoning_effort ?? undefined,
+          initial_prompt:
+            typeof meta.initial_prompt === "string" && meta.initial_prompt.trim()
+              ? meta.initial_prompt.trim()
+              : undefined,
+          live_url:
+            typeof meta.live_url === "string" && meta.live_url.trim()
+              ? meta.live_url.trim()
+              : null,
           status: live ? "running" : (this.devServerManager ? "stopped" : (meta.status ?? "stopped")),
           port: live ? live.port : (this.devServerManager ? null : (meta.port ?? null)),
           backend_port: live ? live.backend_port : (this.devServerManager ? null : (meta.backend_port ?? null)),
@@ -357,30 +387,61 @@ export class ProjectManager {
   async deleteProject(name: string): Promise<void> {
     const validatedName = this.validateName(name);
     const projectDir = path.join(this.root, validatedName);
+    const isSymlink = this.isImportedSymlink(validatedName);
     const meta = await this.getProject(validatedName).catch(() => null);
-    telemetry.track("project_deleted", {
-      name: validatedName,
-      template: meta?.template,
-      model: meta?.model,
-    });
-    if (fsSync.existsSync(projectDir)) {
-      try {
-        const stat = fsSync.lstatSync(projectDir);
-        if (stat.isSymbolicLink()) {
-          fsSync.unlinkSync(projectDir);
-        } else {
-          await fs.rm(projectDir, { recursive: true, force: true });
-        }
-      } catch {
-        await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
-      }
-    }
+    const targetProjectPath = meta?.path || projectDir;
+
+    await companyService.prepareProjectForDeletion(targetProjectPath, validatedName);
     try {
-      const sessionDir = SessionManager.getDefaultSessionDir(projectDir);
-      if (fsSync.existsSync(sessionDir)) {
-        await fs.rm(sessionDir, { recursive: true, force: true });
+      if (fsSync.existsSync(targetProjectPath)) {
+        await companyService
+          .deleteCompany(targetProjectPath, validatedName, {
+            preserveSourceRepo: isSymlink,
+          })
+          .catch((err) => {
+            console.warn(
+              `[ProjectManager] Non-fatal error cleaning company for "${validatedName}":`,
+              err
+            );
+          });
       }
-    } catch {}
+
+      telemetry.track("project_deleted", {
+        name: validatedName,
+        template: meta?.template,
+        model: meta?.model,
+      });
+
+      if (this.pathEntryExists(projectDir)) {
+        try {
+          const stat = fsSync.lstatSync(projectDir);
+          if (stat.isSymbolicLink()) {
+            fsSync.unlinkSync(projectDir);
+          } else {
+            await fs.rm(projectDir, { recursive: true, force: true });
+          }
+        } catch {
+          if (!isSymlink) {
+            await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
+          }
+        }
+      }
+
+      const candidatePaths =
+        targetProjectPath === projectDir
+          ? [projectDir]
+          : [projectDir, targetProjectPath];
+      for (const candidatePath of candidatePaths) {
+        try {
+          const sessionDir = SessionManager.getDefaultSessionDir(candidatePath);
+          if (fsSync.existsSync(sessionDir)) {
+            await fs.rm(sessionDir, { recursive: true, force: true });
+          }
+        } catch {}
+      }
+    } finally {
+      companyService.finishProjectDeletion(targetProjectPath);
+    }
   }
   async importLocalProject(dirPath: string, preferredName?: string): Promise<ProjectInfo> {
     const resolvedPath = path.resolve(dirPath);
@@ -454,6 +515,8 @@ export class ProjectManager {
         ".80degrees_checkpoints.json",
         ".80degrees_branches.json",
         ".80degrees_meta.json",
+        ".80degrees_company.json",
+        ".80degrees_company_state.json",
       ].filter((line) => !currentExclude.includes(line));
       if (linesToAdd.length > 0) {
         await fs.appendFile(excludePath, "\n" + linesToAdd.join("\n") + "\n", "utf-8");
@@ -537,6 +600,8 @@ export class ProjectManager {
       template: project.template,
       model: project.model,
       reasoning_effort: project.reasoning_effort,
+      ...(project.initial_prompt ? { initial_prompt: project.initial_prompt } : {}),
+      ...(project.live_url !== undefined ? { live_url: project.live_url } : {}),
       status: project.status,
       port: project.port,
       backend_port: project.backend_port ?? null,
@@ -545,6 +610,54 @@ export class ProjectManager {
       last_opened: project.last_opened,
     };
     await fs.writeFile(metaPath, JSON.stringify(payload, null, 2), "utf-8");
+  }
+
+  async recordInitialPrompt(projectPath: string, rawPrompt: string): Promise<boolean> {
+    const prompt = String(rawPrompt || "").trim();
+    if (!prompt || prompt.toLowerCase() === "continue") {
+      return false;
+    }
+    const metaPath = path.join(projectPath, META_FILENAME);
+    let meta: Record<string, unknown> = {};
+    if (fsSync.existsSync(metaPath)) {
+      try {
+        const parsed = JSON.parse(await fs.readFile(metaPath, "utf-8"));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          meta = parsed as Record<string, unknown>;
+        }
+      } catch {}
+    }
+    if (typeof meta.initial_prompt === "string" && meta.initial_prompt.trim()) {
+      return false;
+    }
+    const now = new Date().toISOString();
+    const nextMeta = {
+      name: typeof meta.name === "string" && meta.name ? meta.name : path.basename(projectPath),
+      template: typeof meta.template === "string" ? meta.template : "node_react",
+      ...meta,
+      initial_prompt: prompt,
+      last_opened: now,
+      created_at: typeof meta.created_at === "string" ? meta.created_at : now,
+    };
+    await fs.writeFile(metaPath, JSON.stringify(nextMeta, null, 2), "utf-8");
+    return true;
+  }
+
+  async setLiveUrl(name: string, rawUrl: string | null): Promise<ProjectInfo> {
+    let normalized: string | null = null;
+    if (typeof rawUrl === "string" && rawUrl.trim()) {
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl.trim());
+      } catch {
+        throw new Error(`Invalid live_url: "${rawUrl}"`);
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new Error(`live_url must use http:// or https://`);
+      }
+      normalized = parsed.toString().replace(/\/$/, "");
+    }
+    return await this.updateMeta(name, { live_url: normalized });
   }
 
   async updateMeta(name: string, updates: Partial<ProjectInfo>): Promise<ProjectInfo> {
@@ -858,8 +971,11 @@ export class ProjectManager {
   }
 
   async deleteCompany(projectName: string): Promise<boolean> {
+    const isSymlink = this.isImportedSymlink(projectName);
     const project = await this.getProject(projectName);
-    return await companyService.deleteCompany(project.path, project.name);
+    return await companyService.deleteCompany(project.path, project.name, {
+      preserveSourceRepo: isSymlink,
+    });
   }
 
   async listCompanies(sessionHint?: AgentaSessionHint): Promise<CompanyInfo[]> {

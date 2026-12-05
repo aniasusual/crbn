@@ -22,6 +22,10 @@ import {
   buildProjectContextBundle,
   mergeCompanyContextIntoAgentsMd,
 } from "../src/company/project-context";
+import {
+  DASHBOARD_DEPARTMENTS,
+  resolveDepartmentOwnerAgent,
+} from "../src/company/dashboard-schema";
 
 describe("CompanyService & Template Scaffolding", () => {
   let tempDir: string;
@@ -40,15 +44,27 @@ describe("CompanyService & Template Scaffolding", () => {
     await fs.rm(tempDir, { recursive: true, force: true });
   });
 
-  test("initializes company and scaffolds all 7 baseline Agenta packages", async () => {
+  test("initializes company and scaffolds all 10 baseline Agenta packages (+ local engineering = 11 roster)", async () => {
     const company = await companyService.initializeCompany(tempDir, "super-analytics");
 
     expect(company.name).toBe("Super Analytics");
     expect(company.projectName).toBe("super-analytics");
-    expect(company.agents.length).toBe(7);
+    expect(company.agents.length).toBe(10);
 
+    const expectedIds = [
+      "ops",
+      "product",
+      "changelog",
+      "qa",
+      "growth",
+      "copywriter",
+      "creative",
+      "sales",
+      "support",
+      "finance",
+    ];
     const agentIds = company.agents.map((a) => a.id);
-    expect(agentIds).toEqual(["ops", "changelog", "qa", "growth", "copywriter", "sales", "support"]);
+    expect(agentIds).toEqual(expectedIds);
     for (const ag of company.agents) {
       expect(ag.model).toBeUndefined();
     }
@@ -64,11 +80,11 @@ describe("CompanyService & Template Scaffolding", () => {
     const companyJsonPath = path.join(tempDir, ".80degrees_company.json");
     expect(fsSync.existsSync(companyJsonPath)).toBe(true);
     const companyJson = JSON.parse(await fs.readFile(companyJsonPath, "utf-8"));
-    expect(companyJson.agents.length).toBe(7);
-    expect(companyJson.templateAgents.length).toBe(7);
+    expect(companyJson.agents.length).toBe(10);
+    expect(companyJson.templateAgents.length).toBe(10);
 
     // Verify each agent has valid Agenta-native package structure
-    for (const agentId of ["ops", "changelog", "qa", "growth", "copywriter", "sales", "support"]) {
+    for (const agentId of expectedIds) {
       const agentDir = path.join(tempDir, "company", "agents", agentId);
       const pluginJsonPath = path.join(agentDir, "plugin.json");
       const agentsJsonPath = path.join(agentDir, "ai.agenta", "agents.json");
@@ -95,8 +111,8 @@ describe("CompanyService & Template Scaffolding", () => {
     const second = await companyService.initializeCompany(tempDir, "super-analytics");
 
     expect(first.agentaUrl).toBe(second.agentaUrl);
-    expect(first.agents.length).toBe(7);
-    expect(second.agents.length).toBe(7);
+    expect(first.agents.length).toBe(10);
+    expect(second.agents.length).toBe(10);
   }, 30000);
 
   test("deletes company workspace files and cascades deletion", async () => {
@@ -411,7 +427,7 @@ describe("CompanyService & Template Scaffolding", () => {
       expect(defaultMilestoneRes.unblockedDispatches[0]?.agentInitials).toBe("GM");
       expect(defaultMilestoneRes.milestoneDispatches.length).toBe(0);
 
-      // 1b. Explicit immediateMilestoneTriggers: true triggers QA + RM + CW in parallel
+      // 1b. Explicit immediateMilestoneTriggers: true triggers QA + RM first (Copywriter wakes after release_notes.published)
       companyService.clearDispatchCooldowns();
       gtmTaskUnblocked = false;
       const explicitMilestoneRes = await companyService.recordGitMilestoneOnBlackboard(
@@ -431,8 +447,7 @@ describe("CompanyService & Template Scaffolding", () => {
       const milestoneAgentIds = explicitMilestoneRes.milestoneDispatches.map((d) => d.agentId);
       expect(milestoneAgentIds).toContain("qa");
       expect(milestoneAgentIds).toContain("changelog");
-      expect(milestoneAgentIds).toContain("copywriter");
-
+      expect(milestoneAgentIds).not.toContain("copywriter");
       // 2. Test direct PATCH /tasks/:id to in_progress (clicking [ Unblock ] in UI) wakes assigned Copywriter
       const patchRes = await companyService.proxyBlackboardRequest(
         tempDir,
@@ -477,10 +492,12 @@ describe("CompanyService & Template Scaffolding", () => {
     ]);
 
     const refTools = opsTools.filter((t) => t.type === "reference");
-    // 6 baseline specialists (changelog, qa, growth, copywriter, sales, support) + 1 custom agent = 7 subagents
+    // 6 baseline subagents on ops (product, growth, sales, support, finance, qa) + 1 custom agent = 7
     expect(refTools.length).toBe(7);
     expect(refTools.some((t) => t.slug === "security-auditor-sec001")).toBe(true);
     expect(refTools.some((t) => t.slug === "deleted-old-agent-xyz")).toBe(false);
+    expect(refTools.some((t) => String(t.slug).startsWith("copywriter"))).toBe(false);
+    expect(refTools.some((t) => String(t.slug).startsWith("creative"))).toBe(false);
     for (const ref of refTools) {
       expect(ref.ref_by).toBe("variant");
       const schema = ref.input_schema as {
@@ -489,11 +506,23 @@ describe("CompanyService & Template Scaffolding", () => {
       expect(schema?.properties?.messages?.["x-ag-type-ref"]).toBe("messages");
     }
 
-    // Specialist agents have 0 subagents (strictly 1-hop star topology)
-    const qaTools = buildSubagentReferenceTools("qa", activeRoster);
-    expect(qaTools.filter((t) => t.type === "reference").length).toBe(0);
+    // Growth Lead attaches its 3 creative/launch subagents (copywriter, creative, changelog)
+    const growthTools = buildSubagentReferenceTools("growth", activeRoster);
+    const growthRefs = growthTools.filter((t) => t.type === "reference");
+    expect(growthRefs.length).toBe(3);
+    expect(growthRefs.map((r) => String(r.slug).split("-0")[0])).toEqual([
+      "content-repurposer",
+      "creative",
+      "changelog-writer",
+    ]);
 
-    // Chief of Staff AGENTS.md lists attached subagents including custom agent
+    // Leaf specialist agents have 0 subagents
+    for (const leafId of ["qa", "product", "sales", "support", "finance", "creative", "copywriter"]) {
+      const leafTools = buildSubagentReferenceTools(leafId, activeRoster);
+      expect(leafTools.filter((t) => t.type === "reference").length).toBe(0);
+    }
+
+    // Chief of Staff & Growth Lead AGENTS.md list their respective attached subagents
     const bundle = await buildProjectContextBundle(
       tempDir,
       "super-analytics",
@@ -503,9 +532,13 @@ describe("CompanyService & Template Scaffolding", () => {
     );
     const opsTemplate = BASELINE_COMPANY_AGENTS.find((a) => a.id === "ops")!;
     const opsMd = mergeCompanyContextIntoAgentsMd(opsTemplate, bundle);
-    expect(opsMd).toContain("Attached Subagents (1-Hop Direct Delegation)");
+    expect(opsMd).toContain("Attached Subagents (Direct Tool Delegation)");
     expect(opsMd).toContain("**Security Auditor** (`security-auditor-sec001` / `SA`, Custom Agent)");
 
+    const growthTemplate = BASELINE_COMPANY_AGENTS.find((a) => a.id === "growth")!;
+    const growthMd = mergeCompanyContextIntoAgentsMd(growthTemplate, bundle);
+    expect(growthMd).toContain("Attached Subagents (Direct Tool Delegation)");
+    expect(growthMd).toContain("Demo Video & Ad Creative Producer");
     // Creating a new unblocked task assigned to Sales (SO) via POST /tasks auto-sets status=in_progress and dispatches turn
     const salesAgent = company.agents.find((a) => a.id === "sales")!;
     const origCallBb = agentaProvisioner.callBlackboardApi.bind(agentaProvisioner);
@@ -731,19 +764,21 @@ describe("CompanyService & Template Scaffolding", () => {
       agentaProvisioner.callBlackboardApi = origCallBb;
     }
 
-    // Verify .tools/bin/crbn-project fallback execution in a real shell subprocess
+    // Verify .tools/bin/crbn-release execution in a real shell subprocess
     const bundle = await buildProjectContextBundle(tempDir, "super-analytics", "Super Analytics");
-    const agentFilesDir = path.join(tempDir, "agent-files", "project");
-    await fs.mkdir(agentFilesDir, { recursive: true });
-    await fs.writeFile(path.join(tempDir, "agent-files", "COMPANY.md"), bundle.companyMd, "utf-8");
-    await fs.writeFile(path.join(agentFilesDir, "CODEBASE_MAP.md"), bundle.codebaseMapMd, "utf-8");
+    await fs.mkdir(path.join(tempDir, "company"), { recursive: true });
+    await fs.writeFile(
+      path.join(tempDir, "company", "PRODUCT_TRUTH.json"),
+      JSON.stringify(bundle.productTruth, null, 2),
+      "utf-8"
+    );
 
-    const crbnProjectFile = bundle.mountFiles.find((m) => m.path === ".tools/bin/crbn-project")!;
-    expect(crbnProjectFile).toBeDefined();
-    const scriptPath = path.join(tempDir, "crbn-project");
-    await fs.writeFile(scriptPath, crbnProjectFile.content, { mode: 0o755 });
+    const crbnReleaseFile = bundle.mountFiles.find((m) => m.path === ".tools/bin/crbn-release")!;
+    expect(crbnReleaseFile).toBeDefined();
+    const scriptPath = path.join(tempDir, "crbn-release");
+    await fs.writeFile(scriptPath, crbnReleaseFile.content, { mode: 0o755 });
 
-    const proc = Bun.spawn(["sh", scriptPath, "summary"], {
+    const proc = Bun.spawn(["sh", scriptPath, "context"], {
       cwd: tempDir,
       env: { ...process.env, CRBN_BACKEND_PORT: "59998" },
       stdout: "pipe",
@@ -752,7 +787,193 @@ describe("CompanyService & Template Scaffolding", () => {
     const stdout = await new Response(proc.stdout).text();
     const exitCode = await proc.exited;
     expect(exitCode).toBe(0);
-    expect(stdout).toContain("Super Analytics");
-    expect(stdout).toContain("Realtime web analytics engine");
+    const parsedOut = JSON.parse(stdout);
+    expect(parsedOut.command).toBe("context");
+    expect(parsedOut.release_state).toBeDefined();
+  });
+
+  test("assigns all 6 department dashboards to 6 distinct workflow owners with zero ops fallback collisions", async () => {
+    const company = await companyService.initializeCompany(tempDir, "super-analytics");
+    const fullRoster = getCompanyRoster(company.agents);
+    expect(fullRoster.length).toBe(11);
+
+    const ownerByDept: Record<string, string> = {};
+    const ownerWorkflowIds = new Set<string>();
+    for (const dept of DASHBOARD_DEPARTMENTS) {
+      const owner = resolveDepartmentOwnerAgent(dept, company.agents);
+      expect(owner).toBeDefined();
+      ownerByDept[dept] = owner!.id;
+      ownerWorkflowIds.add(owner!.workflowId!);
+    }
+
+    expect(ownerByDept).toEqual({
+      hq: "ops",
+      product: "product",
+      growth: "growth",
+      sales: "sales",
+      support: "support",
+      finance: "finance",
+    });
+    expect(ownerWorkflowIds.size).toBe(6);
+
+    // Verify empty-templateKey baseline workflows match cleanly without false-matching custom agents
+    const prodMeta = workflowRowToAgentMeta({
+      id: "aaaaaaaa-1111-4111-8111-111111111111",
+      name: "Product, Research & PRD Lead",
+      slug: null,
+      description: "PRD Lead",
+      meta: null,
+    });
+    expect(prodMeta.id).toBe("product");
+    expect(prodMeta.isCustom).toBe(false);
+    expect(prodMeta.department).toBe("product");
+    expect(prodMeta.parentId).toBe("ops");
+    expect(prodMeta.slug).toBe("product");
+
+    const customWithMeta = workflowRowToAgentMeta({
+      id: "cccccccc-3333-4333-8333-333333333333",
+      name: "Cohort Data Analyst",
+      slug: "cohort-data-analyst-abc123",
+      description: "Product analytics specialist",
+      meta: {
+        crbn: {
+          department: "product",
+          parentId: "product",
+          category: "Product",
+        },
+      },
+    });
+    expect(customWithMeta.isCustom).toBe(true);
+    expect(customWithMeta.department).toBe("product");
+    expect(customWithMeta.parentId).toBe("product");
+    expect(customWithMeta.category).toBe("Product");
+
+    const unrelatedCustom = workflowRowToAgentMeta({
+      id: "bbbbbbbb-2222-4222-8222-222222222222",
+      name: "Custom Discord Bot",
+      slug: "-leading-dash-bot",
+      description: "Community bot",
+      meta: null,
+    });
+    expect(unrelatedCustom.isCustom).toBe(true);
+  });
+
+  test("dynamically wires any newly added agent under its declared parentId and department without hardcoded maps", async () => {
+    const company = await companyService.initializeCompany(tempDir, "super-analytics");
+
+    const created = await companyService.createCustomCompanyAgent(tempDir, "super-analytics", {
+      name: "Cohort Data Analyst",
+      role: "Queries PostHog funnels and cohort retention",
+      category: "Product",
+      department: "product",
+      parentId: "product",
+    });
+
+    expect(created.department).toBe("product");
+    expect(created.parentId).toBe("product");
+
+    const updatedRoster = getCompanyRoster([...company.agents, created]);
+    const productTools = buildSubagentReferenceTools("product", updatedRoster);
+    const productRefs = productTools.filter((t) => t.type === "reference");
+    expect(productRefs.length).toBe(1);
+    expect(productRefs[0]?.slug).toBe(created.slug);
+
+    // Because parentId="product", it attaches under `product` rather than bloating `ops`
+    const opsTools = buildSubagentReferenceTools("ops", updatedRoster);
+    const opsRefs = opsTools.filter((t) => t.type === "reference");
+    expect(opsRefs.some((t) => t.slug === created.slug)).toBe(false);
+
+    const bundle = await buildProjectContextBundle(
+      tempDir,
+      "super-analytics",
+      "Super Analytics",
+      undefined,
+      updatedRoster
+    );
+    const prodTpl = BASELINE_COMPANY_AGENTS.find((a) => a.id === "product")!;
+    const prodMd = mergeCompanyContextIntoAgentsMd(prodTpl, bundle);
+    expect(prodMd).toContain("Attached Subagents (Direct Tool Delegation)");
+    expect(prodMd).toContain("Cohort Data Analyst");
+  });
+
+  test("syncCompanyContext preserves custom agent department/parentId and tracks seededBaselineIds", async () => {
+    const company = await companyService.initializeCompany(tempDir, "super-analytics");
+    const created = await companyService.createCustomCompanyAgent(tempDir, "super-analytics", {
+      name: "Pricing Analyst",
+      role: "Models SaaS tier margins",
+      category: "Finance",
+      department: "finance",
+      parentId: "finance",
+    });
+
+    const companyPath = path.join(tempDir, ".80degrees_company.json");
+    const before = JSON.parse(await fs.readFile(companyPath, "utf-8"));
+    before.seededBaselineIds = ["ops", "changelog", "qa", "growth", "copywriter", "sales", "support"];
+    await fs.writeFile(companyPath, JSON.stringify(before, null, 2), "utf-8");
+
+    const origProvision = agentaProvisioner.provisionCompanyAgents.bind(agentaProvisioner);
+    let capturedOptions: { alreadySeeded?: boolean; previouslySeededIds?: string[] } | undefined;
+    agentaProvisioner.provisionCompanyAgents = (async (
+      _cName,
+      _pName,
+      _agents,
+      _desc,
+      _hint,
+      _bundle,
+      options
+    ) => {
+      capturedOptions = options;
+      return {
+        success: true,
+        agentaProjectId: company.agentaProjectId,
+        agentaWorkspaceId: company.agentaWorkspaceId,
+        agentaUrl: company.agentaUrl,
+        seeded: true,
+        agents: [
+          ...company.agents.map((a) => ({ ...a, isCustom: false, isEngineering: false })),
+          // Simulate an older custom workflow returned from Agenta without meta.crbn
+          {
+            id: created.id,
+            name: created.name,
+            role: created.role,
+            category: "Custom",
+            initials: created.initials,
+            color: created.color,
+            starterPrompts: [],
+            workflowId: created.workflowId,
+            slug: created.slug,
+            isCustom: true,
+            isEngineering: false,
+          },
+        ],
+      };
+    }) as typeof agentaProvisioner.provisionCompanyAgents;
+
+    try {
+      await companyService.syncCompanyContext(tempDir, "super-analytics");
+    } finally {
+      agentaProvisioner.provisionCompanyAgents = origProvision;
+    }
+
+    expect(capturedOptions?.alreadySeeded).toBe(true);
+    expect(capturedOptions?.previouslySeededIds).toEqual([
+      "ops",
+      "changelog",
+      "qa",
+      "growth",
+      "copywriter",
+      "sales",
+      "support",
+    ]);
+
+    const after = JSON.parse(await fs.readFile(companyPath, "utf-8"));
+    expect(after.seededBaselineIds).toContain("product");
+    expect(after.seededBaselineIds).toContain("creative");
+    expect(after.seededBaselineIds).toContain("finance");
+
+    const syncedCustom = after.agents.find((a: { id: string }) => a.id === created.id);
+    expect(syncedCustom?.department).toBe("finance");
+    expect(syncedCustom?.parentId).toBe("finance");
+    expect(syncedCustom?.category).toBe("Finance");
   });
 });

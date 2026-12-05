@@ -13,6 +13,7 @@ import {
 import { ModelsService } from "../src/models-service";
 import {
   buildAgentaGatewayAllowlistModels,
+  canonicalizeCrbnGatewayModelId,
   ensureProjectCrbnGatewaySynced,
   invalidateCrbnGatewaySyncCache,
 } from "../src/company/crbn-gateway-sync";
@@ -420,9 +421,10 @@ describe("Unified CRBN Gateway, omp Submodule Contract & Dynamic Company Sync", 
       }
       if (u.pathname.endsWith("/vault/v1/secrets/") && init?.method === "POST") {
         const body = JSON.parse(String(init.body));
+        const isBridge = body.secret.kind === "custom_secret";
         const created = {
-          id: "sec-uuid-001",
-          slug: "crbn-model-gateway-abc123",
+          id: isBridge ? "sec-uuid-bridge-002" : "sec-uuid-001",
+          slug: isBridge ? "crbn-workspace-bridge-xyz789" : "crbn-model-gateway-abc123",
           kind: body.secret.kind,
           header: body.header,
           data: body.secret.data,
@@ -430,14 +432,19 @@ describe("Unified CRBN Gateway, omp Submodule Contract & Dynamic Company Sync", 
         vaultSecrets.push(created);
         return Response.json(created, { status: 200 });
       }
-      if (u.pathname.includes("/vault/v1/secrets/sec-uuid-001") && init?.method === "PUT") {
-        const body = JSON.parse(String(init.body));
-        vaultSecrets[0] = {
-          ...vaultSecrets[0],
-          header: body.header,
-          data: body.secret.data,
-        };
-        return Response.json(vaultSecrets[0], { status: 200 });
+      const putSecMatch = u.pathname.match(/\/vault\/v1\/secrets\/([^/?]+)/);
+      if (putSecMatch && init?.method === "PUT") {
+        const secId = decodeURIComponent(putSecMatch[1]!);
+        const idx = vaultSecrets.findIndex((s) => s.id === secId);
+        if (idx >= 0) {
+          const body = JSON.parse(String(init.body));
+          vaultSecrets[idx] = {
+            ...vaultSecrets[idx]!,
+            header: body.header,
+            data: body.secret.data,
+          };
+          return Response.json(vaultSecrets[idx], { status: 200 });
+        }
       }
       if (u.pathname.endsWith("/workflows/revisions/query") && init?.method === "POST") {
         return Response.json({
@@ -480,10 +487,12 @@ describe("Unified CRBN Gateway, omp Submodule Contract & Dynamic Company Sync", 
       expect(firstSync.gatewayMode).toBe("standalone-container");
       expect(firstSync.effectiveModel).toBe("custom-InferenceHub/nebula-coder-v9");
       expect(firstSync.gatewaySlug).toBe("crbn-model-gateway-abc123");
+      expect(firstSync.workspaceBridgeSlug).toBe("crbn-workspace-bridge-xyz789");
       expect(firstSync.updatedWorkflows).toBe(2);
-      expect(vaultSecrets.length).toBe(1);
+      expect(vaultSecrets.length).toBe(2);
 
-      const savedData = vaultSecrets[0]!.data;
+      const modelGatewaySecret = vaultSecrets.find((s) => s.kind === "custom_provider")!;
+      const savedData = modelGatewaySecret.data;
       expect(savedData.provider.url).toBe("http://crbn-gateway:8090/v1");
       expect(savedData.provider.key.startsWith("crbngw_")).toBe(true);
       expect(savedData.models.some((m) => m.slug === "custom-InferenceHub/nebula-coder-v9")).toBe(true);
@@ -511,11 +520,49 @@ describe("Unified CRBN Gateway, omp Submodule Contract & Dynamic Company Sync", 
 
       expect(secondSync.effectiveModel).toBe(chosenOpenAiId);
       expect(secondSync.gatewaySlug).toBe("crbn-model-gateway-abc123"); // slug preserved across PUT!
-      expect(vaultSecrets.length).toBe(1);
-      const updatedSlugs = vaultSecrets[0]!.data.models.map((m) => m.slug);
+      expect(vaultSecrets.length).toBe(2);
+      const updatedSlugs = vaultSecrets
+        .find((s) => s.kind === "custom_provider")!
+        .data.models.map((m) => m.slug);
       expect(updatedSlugs).toContain(chosenOpenAiId);
       expect(updatedSlugs).toContain(openAiModel!.id); // stripped bare ID also allowed for Agenta runner!
 
+
+      // Verify Step-1 defaultModel stayed locked on both uncustomized agents when Engineering switched
+      expect(secondSync.defaultCompanyModel).toBe("custom-InferenceHub/nebula-coder-v9");
+      expect(latestAgentParamsByWf.get(wfOps)?.llm?.model).toBe(
+        "custom-InferenceHub/nebula-coder-v9"
+      );
+      expect(latestAgentParamsByWf.get(wfSales)?.llm?.model).toBe(
+        "custom-InferenceHub/nebula-coder-v9"
+      );
+
+      // Now user explicitly selects `chosenOpenAiId` ONLY for `sales` -> `sales` switches, `ops` stays!
+      const companyRawNow = JSON.parse(
+        await fs.readFile(path.join(projectDir, ".80degrees_company.json"), "utf-8")
+      ) as Record<string, unknown>;
+      companyRawNow.agentSpecs = {
+        sales: { modelId: chosenOpenAiId },
+      };
+      await fs.writeFile(
+        path.join(projectDir, ".80degrees_company.json"),
+        JSON.stringify(companyRawNow, null, 2),
+        "utf-8"
+      );
+
+      const thirdSync = await ensureProjectCrbnGatewaySynced({
+        projectPath: projectDir,
+        projectName: "my-saas-project",
+        modelsService: isolatedModelsService,
+        force: true,
+        fetchImpl: mockFetch,
+      });
+      expect(thirdSync.explicitModelByAgentId.sales).toBe(chosenOpenAiId);
+      expect(thirdSync.explicitModelByAgentId.ops).toBeUndefined();
+      expect(latestAgentParamsByWf.get(wfSales)?.llm?.model).toBe(chosenOpenAiId);
+      expect(latestAgentParamsByWf.get(wfOps)?.llm?.model).toBe(
+        "custom-InferenceHub/nebula-coder-v9"
+      );
       // 3. Verify frontend & backend transport keep `google/*` and custom IDs verbatim on custom namespace
       const anyGoogleModel = localRegistry.getAvailable("chat").find((m) => m.provider === "google");
       const googleCanonical = `${anyGoogleModel!.provider}/${anyGoogleModel!.id}`;
@@ -550,12 +597,89 @@ describe("Unified CRBN Gateway, omp Submodule Contract & Dynamic Company Sync", 
       expect(normalizedCustom.model).toBe(googleCanonical);
       expect(normalizedCustom.provider).toBe("openai");
 
+
+      // Regression: sending `google/gemini-4-carbon` BEFORE `/spec` finishes loading (`namespace` omitted)
+      // MUST preserve `google/gemini-4-carbon` instead of rewriting to `gemini/gemini-4-carbon`!
+      const earlyGoogleReq = buildAgentRequest({
+        projectName: "buildmeavibecompany",
+        agent: { id: "ops", workflowId: wfOps },
+        spec: { modelId: "google/gemini-4-carbon" },
+        sessionId: "sess_early",
+        messages: [{ id: "m2", role: "user", parts: [{ type: "text", text: "Hi" }] }],
+      });
+      expect(earlyGoogleReq.requestBody.data.parameters.agent.llm.model).toBe(
+        "google/gemini-4-carbon"
+      );
+      expect(canonicalizeCrbnGatewayModelId("gemini/gemini-4-carbon")).toBe(
+        "google/gemini-4-carbon"
+      );
       // Also verify allowlist builder never hardcodes and always includes bare OpenAI IDs
       const allowlist = buildAgentaGatewayAllowlistModels("openai/o3-mini", [
         "openai/o3-mini",
         googleCanonical,
       ]);
       expect(allowlist.map((x) => x.slug)).toEqual(["openai/o3-mini", "o3-mini", googleCanonical]);
+
+      // 4. 80 Providers + 6,000 Models Scale Verification:
+      //    Picking model #5,999 or multi-slash OpenRouter/Fireworks/Bedrock IDs works with zero
+      //    truncation while keeping Agenta Vault's `custom_provider.models` compact (<20 entries).
+      const providerIds = Array.from({ length: 80 }, (_, idx) =>
+        idx === 0
+          ? "openrouter"
+          : idx === 1
+          ? "fireworks"
+          : idx === 2
+          ? "together"
+          : idx === 3
+          ? "amazon-bedrock"
+          : `provider-${idx}`
+      );
+      const sixThousandCatalog: string[] = [];
+      for (let i = 0; i < 6000; i++) {
+        const p = providerIds[i % providerIds.length]!;
+        const m =
+          p === "openrouter" && i === 4320
+            ? "deepseek/deepseek-r1:nitro"
+            : p === "fireworks" && i === 5921
+            ? "accounts/fireworks/models/deepseek-v3"
+            : `model-v${i}`;
+        sixThousandCatalog.push(`${p}/${m}`);
+      }
+      const model4320 = sixThousandCatalog[4320]!; // "openrouter/deepseek/deepseek-r1:nitro"
+      const model5999 = sixThousandCatalog[5999]!; // last model (#6,000) in a 6,000-model catalog!
+
+      const companyScaleRaw = JSON.parse(
+        await fs.readFile(path.join(projectDir, ".80degrees_company.json"), "utf-8")
+      ) as Record<string, unknown>;
+      companyScaleRaw.agentSpecs = {
+        ops: { modelId: model4320 },
+        sales: { modelId: model5999 },
+      };
+      await fs.writeFile(
+        path.join(projectDir, ".80degrees_company.json"),
+        JSON.stringify(companyScaleRaw, null, 2),
+        "utf-8"
+      );
+
+      const scaleSync = await ensureProjectCrbnGatewaySynced({
+        projectPath: projectDir,
+        projectName: "my-saas-project",
+        modelsService: isolatedModelsService,
+        extraModels: ["fireworks/accounts/fireworks/models/deepseek-v3"],
+        force: true,
+        fetchImpl: mockFetch,
+      });
+      expect(scaleSync.synced).toBe(true);
+      const scaleSavedSlugs = vaultSecrets
+        .find((s) => s.kind === "custom_provider")!
+        .data.models.map((m) => m.slug);
+      expect(scaleSavedSlugs).toContain(model4320);
+      expect(scaleSavedSlugs).toContain(model5999);
+      expect(scaleSavedSlugs).toContain("fireworks/accounts/fireworks/models/deepseek-v3");
+      // Compact active-only allowlist avoids O(N^2) slowdown inside Agenta Python gateway!
+      expect(scaleSavedSlugs.length).toBeLessThan(20);
+      expect(latestAgentParamsByWf.get(wfOps)?.llm?.model).toBe(model4320);
+      expect(latestAgentParamsByWf.get(wfSales)?.llm?.model).toBe(model5999);
     } finally {
       if (prevAdminUrl === undefined) delete process.env.CRBN_GATEWAY_ADMIN_URL;
       else process.env.CRBN_GATEWAY_ADMIN_URL = prevAdminUrl;

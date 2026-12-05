@@ -1,6 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { AgentSession, MCPManager } from "../../pi-harness/packages/coding-agent/src/index";
+import {
+  Settings,
+  type AgentSession,
+  type MCPManager,
+} from "../../pi-harness/packages/coding-agent/src/index";
+import { cfgSkillsCustomDirectories } from "../../pi-harness/packages/coding-agent/src/extensibility/settings";
 import {
   buildAvailableSlashCommands,
   type InternalAvailableSlashCommand,
@@ -19,6 +24,27 @@ import { SKILL_PROMPT_MESSAGE_TYPE } from "../../pi-harness/packages/coding-agen
 import { reconnectMcpManagerServer } from "../../pi-harness/packages/coding-agent/src/mcp/oauth-reauth";
 import { fuzzyFind } from "../../pi-harness/packages/natives/native/index.js";
 import type { AttachmentService, ImageContentBlock, RawAttachment } from "./attachment-service";
+import { ensureEngineeringSkillsBundleDir } from "./company/skills-catalog/loader";
+
+export function getEngineeringCustomSkillDirectories(existing?: readonly string[]): string[] {
+  const base = Array.isArray(existing) ? [...existing] : [];
+  try {
+    const engDir = ensureEngineeringSkillsBundleDir();
+    if (engDir && !base.includes(engDir)) {
+      base.push(engDir);
+    }
+  } catch {}
+  return base;
+}
+
+export async function buildEngineeringSessionSettings(projectPath: string): Promise<Settings> {
+  const sessionSettings = await Settings.init({ cwd: projectPath });
+  const nextDirs = getEngineeringCustomSkillDirectories(
+    cfgSkillsCustomDirectories.get(sessionSettings)
+  );
+  cfgSkillsCustomDirectories.override(sessionSettings, nextDirs);
+  return sessionSettings;
+}
 
 export interface EngineeringSlashCommandItem {
   name: string;
@@ -162,7 +188,10 @@ export async function listEngineeringSlashCommands(options: {
 
   const cwd = projectPath || process.cwd();
   try {
-    const skillsRes = await loadSkills({ cwd });
+    const skillsRes = await loadSkills({
+      cwd,
+      customDirectories: getEngineeringCustomSkillDirectories(),
+    });
     for (const skill of skillsRes.skills) {
       push({
         name: getSkillSlashCommandName(skill),
@@ -212,7 +241,12 @@ export async function autocompleteEngineeringAtToken(options: {
     let skills: ReadonlyArray<Skill> = session?.skills ?? [];
     if (skills.length === 0) {
       try {
-        skills = (await loadSkills({ cwd: projectPath })).skills;
+        skills = (
+          await loadSkills({
+            cwd: projectPath,
+            customDirectories: getEngineeringCustomSkillDirectories(),
+          })
+        ).skills;
       } catch {}
     }
     for (const s of skills) {

@@ -1849,7 +1849,16 @@ export class ModelsService {
       customProviders[provId] = { ...cfg };
     }
 
-    const availableModels = Array.from(new Set(available.map((m) => `${m.provider}/${m.id}`)));
+    const modelIdSet = new Set<string>(available.map((m) => `${m.provider}/${m.id}`));
+    for (const [provId, cfg] of Object.entries(ymlProviders)) {
+      if (!cfg || typeof cfg !== "object" || !Array.isArray(cfg.models)) continue;
+      for (const gm of cfg.models as Array<{ id?: unknown }>) {
+        if (typeof gm?.id === "string" && gm.id.trim()) {
+          modelIdSet.add(`${provId}/${gm.id.trim()}`);
+        }
+      }
+    }
+    const availableModels = Array.from(modelIdSet);
     return { credentials, customProviders, availableModels };
   }
 }

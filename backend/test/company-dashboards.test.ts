@@ -238,35 +238,22 @@ describe("Phase 1: Agenta-Native Department Dashboards", () => {
     await fs.rm(tempDir, { recursive: true, force: true });
   });
 
-  test("seeds all 6 dashboards inside Agenta mounts with If-None-Match: * and creates zero local dashboard files", async () => {
+  test("seeds all 6 dashboards directly in company/dashboards/<dept>.json on local workspace", async () => {
     const summaries = await companyService.listDepartmentDashboards(tempDir, "orbit-crm");
     expect(summaries.length).toBe(6);
     expect(summaries.map((s) => s.department)).toEqual([...DASHBOARD_DEPARTMENTS]);
 
-    // Must NOT create any local company/dashboards directory in user's project repo
-    expect(fsSync.existsSync(path.join(tempDir, "company", "dashboards"))).toBe(false);
-
-    // Every initial seed PUT to Agenta must use If-None-Match: *
-    expect(putLog.length).toBe(6);
-    for (const entry of putLog) {
-      expect(entry.ifNoneMatch).toBe("*");
+    for (const dept of DASHBOARD_DEPARTMENTS) {
+      expect(fsSync.existsSync(path.join(tempDir, "company", "dashboards", `${dept}.json`))).toBe(
+        true
+      );
     }
-
-    // Verify Growth went to Growth mount, while HQ/Product/Finance safely co-exist on OPS mount without collision
-    const opsMountId = workflowToMountId.get(WF_OPS)!;
-    const growthMountId = workflowToMountId.get(WF_GROWTH)!;
-    expect(mountFilesStore.has(`${opsMountId}::dashboards/hq.json`)).toBe(true);
-    expect(mountFilesStore.has(`${opsMountId}::dashboards/product.json`)).toBe(true);
-    expect(mountFilesStore.has(`${opsMountId}::dashboards/finance.json`)).toBe(true);
-    expect(mountFilesStore.has(`${growthMountId}::dashboards/growth.json`)).toBe(true);
+    expect(putLog.length).toBe(0);
   });
 
-  test("never overwrites agent edits in Agenta mount when re-seeding, and reads live agent updates + artifacts", async () => {
-    // 1. Initial seed
+  test("never overwrites agent edits in company/dashboards/ when re-seeding, and reads live agent updates + artifacts", async () => {
     await companyService.getDepartmentDashboard(tempDir, "orbit-crm", "growth");
-    const growthMountId = workflowToMountId.get(WF_GROWTH)!;
 
-    // 2. Simulate Growth agent editing `agent-files/dashboards/growth.json` and writing an artifact inside Agenta
     const agentEditedDashboard = {
       department: "growth",
       title: "Orbit Q4 ProductHunt Launch",
@@ -284,64 +271,62 @@ describe("Phase 1: Agenta-Native Department Dashboards", () => {
               title: "ProductHunt Launch Post",
               status: "done",
               owner: "Social Manager",
-              artifactPath: "artifacts/growth/ph-post.md",
+              artifactPath: "company/artifacts/growth/ph-post.md",
             },
           ],
         },
       ],
     };
-    mountFilesStore.set(
-      `${growthMountId}::dashboards/growth.json`,
-      JSON.stringify(agentEditedDashboard)
+    await fs.mkdir(path.join(tempDir, "company", "dashboards"), { recursive: true });
+    await fs.mkdir(path.join(tempDir, "company", "artifacts", "growth"), { recursive: true });
+    await fs.writeFile(
+      path.join(tempDir, "company", "dashboards", "growth.json"),
+      JSON.stringify(agentEditedDashboard),
+      "utf-8"
     );
-    mountFilesStore.set(
-      `${growthMountId}::artifacts/growth/ph-post.md`,
-      "# Orbit CRM 2.0 on ProductHunt\n\nClose B2B deals with an autonomous revenue team."
+    await fs.writeFile(
+      path.join(tempDir, "company", "artifacts", "growth", "ph-post.md"),
+      "# Orbit CRM 2.0 on ProductHunt\n\nClose B2B deals with an autonomous revenue team.",
+      "utf-8"
     );
 
-    // 3. Re-running provisioner seed must send If-None-Match: * (HTTP 412) and preserve agent edits
-    await agentaProvisioner.seedDepartmentDashboardsInMounts(
-      PROJ_ID,
+    await agentaProvisioner.seedDepartmentDashboardsInWorkspace(
+      tempDir,
       [
         { id: "ops", workflowId: WF_OPS },
         { id: "growth", workflowId: WF_GROWTH },
       ],
       "Orbit CRM",
-      "Autonomous B2B revenue workspace",
-      "ApiKey test-agenta-key"
+      "Autonomous B2B revenue workspace"
     );
 
-    // 4. Read back via CompanyService -> must return the agent's live edited dashboard from Agenta mount
     const readBack = await companyService.getDepartmentDashboard(
       tempDir,
       "orbit-crm",
       "@Growth".slice(1)
     );
-    expect(readBack.source).toBe("agenta_mount");
     expect(readBack.dashboard.title).toBe("Orbit Q4 ProductHunt Launch");
     expect(readBack.dashboard.kpis[0]?.value).toBe("340");
     expect(readBack.dashboard.sections[0]?.type).toBe("checklist");
 
-    // 5. Read linked Markdown artifact from Growth agent's Agenta mount
     const artifact = await companyService.getDepartmentArtifact(
       tempDir,
       "orbit-crm",
       "growth",
-      "agent-files/artifacts/growth/ph-post.md"
+      "company/artifacts/growth/ph-post.md"
     );
     expect(artifact.found).toBe(true);
     expect(artifact.content).toContain("Orbit CRM 2.0 on ProductHunt");
 
-    // 6. Save an update via saveDepartmentDashboard -> persists back to Agenta mount
     const saved = await companyService.saveDepartmentDashboard(tempDir, "orbit-crm", "growth", {
       ...readBack.dashboard,
       summary: "Approved by Founder for Tuesday launch.",
     });
     expect(saved.persistedToAgenta).toBe(true);
-    const rawInMount = JSON.parse(
-      mountFilesStore.get(`${growthMountId}::dashboards/growth.json`) || "{}"
+    const rawOnDisk = JSON.parse(
+      await fs.readFile(path.join(tempDir, "company", "dashboards", "growth.json"), "utf-8")
     );
-    expect(rawInMount.summary).toBe("Approved by Founder for Tuesday launch.");
+    expect(rawOnDisk.summary).toBe("Approved by Founder for Tuesday launch.");
   });
 
   test("normalizes messy or partial LLM JSON without throwing and resolves Stage-2 dedicated leads", () => {
@@ -407,22 +392,21 @@ describe("Phase 1: Agenta-Native Department Dashboards", () => {
     }
   });
 
-  test("injects agent-files/dashboards/<dept>.json instructions into Chief of Staff and Department Leads", async () => {
+  test("injects company/dashboards/<dept>.json instructions into Chief of Staff and Department Leads", async () => {
     const bundle = await buildProjectContextBundle(tempDir, "orbit-crm", "Orbit CRM");
 
     const cosMd = mergeCompanyContextIntoAgentsMd(
       { id: "ops", name: "Chief of Staff" },
       bundle
     );
-    expect(cosMd).toContain("agent-files/dashboards/hq.json");
+    expect(cosMd).toContain("company/dashboards/hq.json");
 
     const growthMd = mergeCompanyContextIntoAgentsMd(
       { id: "lead-growth", name: "Growth Lead" },
       bundle
     );
-    expect(growthMd).toContain("agent-files/dashboards/growth.json");
-    expect(growthMd).toContain("agent-files/artifacts/growth/");
-
+    expect(growthMd).toContain("company/dashboards/growth.json");
+    expect(growthMd).toContain("company/artifacts/growth/");
     const qaMd = mergeCompanyContextIntoAgentsMd(
       { id: "qa", name: "Code Reviewer & QA" },
       bundle
@@ -439,6 +423,7 @@ describe("Phase 1: Agenta-Native Department Dashboards", () => {
           BACKEND_PORT: "0",
           BACKEND_HOST: "127.0.0.1",
           AGENTA_API_URL: process.env.AGENTA_API_URL || "",
+          PROJECTS_ROOT: path.join(tempDir, ".isolated-projects"),
         },
         stdout: "pipe",
         stderr: "pipe",
@@ -535,4 +520,39 @@ describe("Phase 1: Agenta-Native Department Dashboards", () => {
       await backendProc.exited.catch(() => {});
     }
   }, 20_000);
+
+  test("updates ownerAgentId dynamically when dedicated product & finance workflows are active while preserving custom edits", async () => {
+    const WF_PRODUCT_NEW = "dddddddd-0000-4000-8000-000000000010";
+    const WF_FINANCE_NEW = "dddddddd-0000-4000-8000-000000000011";
+
+    await companyService.getDepartmentDashboard(tempDir, "orbit-crm", "product");
+    await companyService.saveDepartmentDashboard(tempDir, "orbit-crm", "product", {
+      department: "product",
+      title: "Custom Product Roadmap",
+      summary: "Keep these Founder PRD edits across reseeds!",
+      kpis: [{ id: "k1", label: "Active PRDs", value: "7", status: "on_track" }],
+      sections: [],
+    });
+
+    const reseeded = await agentaProvisioner.seedDepartmentDashboardsInWorkspace(
+      tempDir,
+      [
+        { id: "ops", workflowId: WF_OPS },
+        { id: "product", workflowId: WF_PRODUCT_NEW },
+        { id: "growth", workflowId: WF_GROWTH },
+        { id: "sales", workflowId: WF_SALES },
+        { id: "support", workflowId: WF_SUPPORT },
+        { id: "finance", workflowId: WF_FINANCE_NEW },
+      ],
+      "Orbit CRM",
+      "Autonomous B2B revenue workspace"
+    );
+    expect(reseeded).toBe(5); // product.json already existed, other 5 created
+
+    const diskRaw = JSON.parse(
+      await fs.readFile(path.join(tempDir, "company", "dashboards", "product.json"), "utf-8")
+    );
+    expect(diskRaw.title).toBe("Custom Product Roadmap");
+    expect(diskRaw.summary).toBe("Keep these Founder PRD edits across reseeds!");
+  });
 });

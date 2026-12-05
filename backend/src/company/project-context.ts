@@ -4,7 +4,9 @@ import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { getAugmentedEnv } from "../runtime-env";
 import {
+  BASELINE_COMPANY_AGENTS,
   getCompanyRoster,
+  getDefaultSubagentIdsForParent,
   LOCAL_ENGINEERING_UUID,
   ROLE_ALIASES,
   type AgentTemplatePackage,
@@ -14,11 +16,21 @@ import {
   dashboardMountPathFor,
   primaryDashboardForAgentId,
 } from "./dashboard-schema";
+import {
+  extractProductTruth,
+  readInitialPromptFromMetaOrChat,
+  type ProductTruth,
+  type ProductTruthCommit,
+} from "./product-truth";
+import { readCachedProjectScreenshots } from "./preview-capture";
+import { readCompanyStateSidecar } from "./leads-service";
+import { getLocalProxyBearerToken } from "./crbn-gateway-sync";
+import { renderCliExecutable, renderPromptTemplate } from "../prompts/loader";
 
 export interface SyncableMountFile {
-  /** Mount-relative path inside agent-files/ (e.g. "COMPANY.md", "project/src/App.tsx", ".tools/bin/crbn-project") */
+  /** Workspace-relative path (e.g. "company/COMPANY.md", ".tools/bin/crbn-release") */
   path: string;
-  content: string;
+  content: string | Uint8Array;
   sha256: string;
 }
 
@@ -31,16 +43,24 @@ export interface ProjectContextBundle {
   htmlDescription?: string;
   initialPrompt?: string;
   recentPrompts: Array<{ step: number; prompt: string; commit: string; timestamp: string }>;
+  recentCommits: ProductTruthCommit[];
   techStack: string[];
   scripts: Record<string, string>;
   treeSummary: string;
-  gitHistorySummary: string;
   companyMd: string;
   contextReadmeMd: string;
-  codebaseMapMd: string;
-  gitHistoryMd: string;
+  productTruth: ProductTruth;
+  isWorkingTreeDirty: boolean;
   mountFiles: SyncableMountFile[];
   roster?: ResolvedAgentMeta[];
+}
+
+export interface BuildProjectContextOptions {
+  blackboardLiveUrl?: string | null;
+  githubLiveUrl?: string | null;
+  probeDeployment?: boolean;
+  fetchImpl?: typeof fetch;
+  embedCliSecrets?: boolean;
 }
 
 const IGNORED_DIRS: Record<string, true> = {
@@ -53,6 +73,9 @@ const IGNORED_DIRS: Record<string, true> = {
   ".vite": true,
   ".vite-temp": true,
   ".next": true,
+  ".nuxt": true,
+  ".output": true,
+  ".svelte-kit": true,
   ".turbo": true,
   ".vercel": true,
   ".80degrees": true,
@@ -63,6 +86,10 @@ const IGNORED_DIRS: Record<string, true> = {
   __pycache__: true,
   ".venv": true,
   venv: true,
+  vendor: true,
+  target: true,
+  ".gradle": true,
+  Pods: true,
 };
 
 const IGNORED_FILES: Record<string, true> = {
@@ -71,12 +98,17 @@ const IGNORED_FILES: Record<string, true> = {
   "package-lock.json": true,
   "pnpm-lock.yaml": true,
   "yarn.lock": true,
+  "Cargo.lock": true,
+  "poetry.lock": true,
+  "Gemfile.lock": true,
+  "composer.lock": true,
   ".DS_Store": true,
   ".80degrees_chat.json": true,
   ".80degrees_checkpoints.json": true,
   ".80degrees_branches.json": true,
   ".80degrees_meta.json": true,
   ".80degrees_company.json": true,
+  ".80degrees_company_state.json": true,
 };
 
 const BINARY_EXTENSIONS: Record<string, true> = {
@@ -87,7 +119,6 @@ const BINARY_EXTENSIONS: Record<string, true> = {
   ".webp": true,
   ".ico": true,
   ".icns": true,
-  ".svg": true,
   ".mp3": true,
   ".wav": true,
   ".ogg": true,
@@ -118,6 +149,8 @@ const BINARY_EXTENSIONS: Record<string, true> = {
   ".exe": true,
 };
 
+const MAX_SYNC_FILE_BYTES = 1_048_576; // 1 MB single-file safety guard
+
 const GENERIC_TITLES: Record<string, true> = {
   "vite + react": true,
   "vite + react + ts": true,
@@ -130,12 +163,18 @@ const GENERIC_TITLES: Record<string, true> = {
 export const COMPANY_CONTEXT_START_MARKER = "<!-- 80DEGREES_COMPANY_CONTEXT_START -->";
 export const COMPANY_CONTEXT_END_MARKER = "<!-- 80DEGREES_COMPANY_CONTEXT_END -->";
 
-function makeMountFile(relPath: string, content: string): SyncableMountFile {
+function makeMountFile(relPath: string, content: string | Uint8Array): SyncableMountFile {
   const normalizedPath = relPath.replace(/^\/+/, "");
+  const hash = crypto.createHash("sha256");
+  if (typeof content === "string") {
+    hash.update(content, "utf8");
+  } else {
+    hash.update(content);
+  }
   return {
     path: normalizedPath,
     content,
-    sha256: crypto.createHash("sha256").update(content, "utf8").digest("hex"),
+    sha256: hash.digest("hex"),
   };
 }
 
@@ -206,13 +245,30 @@ function computeFilePriority(relPath: string): number {
   return 20;
 }
 
-async function walkProjectFiles(
+function shouldSkipRelativePath(relPath: string): boolean {
+  const normalized = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!normalized) return true;
+  const segments = normalized.split("/");
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (!seg) return true;
+    if (i < segments.length - 1) {
+      if (IGNORED_DIRS[seg]) return true;
+    } else {
+      if (seg.startsWith(".env")) return true;
+      if (IGNORED_FILES[seg]) return true;
+      const ext = path.extname(seg).toLowerCase();
+      if (BINARY_EXTENSIONS[ext]) return true;
+    }
+  }
+  return false;
+}
+
+async function walkProjectFilesFs(
   rootDir: string,
   currentDir: string = rootDir,
-  depth = 0,
   acc: WalkedFileEntry[] = []
 ): Promise<WalkedFileEntry[]> {
-  if (depth > 5 || acc.length >= 250) return acc;
   let entries: fsSync.Dirent[] = [];
   try {
     entries = await fs.readdir(currentDir, { withFileTypes: true });
@@ -223,7 +279,6 @@ async function walkProjectFiles(
   entries.sort((a, b) => a.name.localeCompare(b.name));
 
   for (const entry of entries) {
-    if (acc.length >= 250) break;
     const name = entry.name;
     if (name.startsWith(".env")) continue;
     if (IGNORED_DIRS[name] || IGNORED_FILES[name]) continue;
@@ -232,12 +287,12 @@ async function walkProjectFiles(
     const relPath = path.relative(rootDir, fullPath).split(path.sep).join("/");
 
     if (entry.isDirectory()) {
-      await walkProjectFiles(rootDir, fullPath, depth + 1, acc);
+      await walkProjectFilesFs(rootDir, fullPath, acc);
     } else if (entry.isFile()) {
-      const ext = path.extname(name).toLowerCase();
-      if (BINARY_EXTENSIONS[ext]) continue;
+      if (shouldSkipRelativePath(relPath)) continue;
       try {
         const st = await fs.stat(fullPath);
+        if (st.size > MAX_SYNC_FILE_BYTES) continue;
         acc.push({
           relPath,
           size: st.size,
@@ -249,111 +304,246 @@ async function walkProjectFiles(
   return acc;
 }
 
-function buildCliBridgeScript(projectName: string, port: number): string {
-  return `#!/bin/sh
-# 80degrees Live Project Context Bridge
-# Queries the running 80degrees desktop backend on the host, with automatic fallback to local agent-files/
-export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.bun/bin:$PATH"
-OP="\${1:-summary}"
-TARGET_PATH="\${2:-}"
-PORT="\${CRBN_BACKEND_PORT:-${port}}"
-PROJECT="${encodeURIComponent(projectName)}"
-LOCAL_URL="http://127.0.0.1:\${PORT}/api/projects/\${PROJECT}/company/live-context"
-DOCKER_URL="http://host.docker.internal:\${PORT}/api/projects/\${PROJECT}/company/live-context"
-JS_BIN="\$(command -v node || command -v bun || true)"
-
-if [ -n "\$JS_BIN" ]; then
-  "\$JS_BIN" -e '
-    const op = process.argv[1] || "summary";
-    const rel = process.argv[2] || "";
-    const urls = [process.argv[3], process.argv[4]].filter(Boolean);
-    const suffix = "?op=" + encodeURIComponent(op) + (rel ? "&path=" + encodeURIComponent(rel) : "");
-    (async () => {
-      for (const base of urls) {
-        try {
-          const res = await fetch(base + suffix, { signal: AbortSignal.timeout(2500) });
-          if (res.ok) {
-            process.stdout.write(await res.text());
-            return;
-          }
-        } catch {}
+async function walkProjectFiles(rootDir: string): Promise<WalkedFileEntry[]> {
+  // Inside a Git repo, use `git ls-files --cached --others --exclude-standard -z` to respect .gitignore
+  // automatically without any artificial file count or depth cap.
+  if (fsSync.existsSync(path.join(rootDir, ".git"))) {
+    try {
+      const proc = Bun.spawn(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+        {
+          cwd: rootDir,
+          stdout: "pipe",
+          stderr: "pipe",
+          env: getAugmentedEnv({ GIT_TERMINAL_PROMPT: "0" }),
+        }
+      );
+      const raw = await new Response(proc.stdout).text();
+      const exitCode = await proc.exited;
+      if (exitCode === 0) {
+        const paths = raw
+          .split("\0")
+          .map((p) => p.trim())
+          .filter(Boolean);
+        const seen = new Set<string>();
+        const acc: WalkedFileEntry[] = [];
+        for (const rel of paths) {
+          const normalized = rel.split(path.sep).join("/");
+          if (seen.has(normalized) || shouldSkipRelativePath(normalized)) continue;
+          seen.add(normalized);
+          const fullPath = path.join(rootDir, normalized);
+          try {
+            const st = await fs.lstat(fullPath);
+            if (!st.isFile() || st.size > MAX_SYNC_FILE_BYTES) continue;
+            acc.push({
+              relPath: normalized,
+              size: st.size,
+              priority: computeFilePriority(normalized),
+            });
+          } catch {}
+        }
+        acc.sort((a, b) => a.relPath.localeCompare(b.relPath));
+        return acc;
       }
-      const fs = require("fs");
-      const fallbackMap = {
-        summary: "agent-files/COMPANY.md",
-        tree: "agent-files/project/CODEBASE_MAP.md",
-        log: "agent-files/project/GIT_HISTORY.md",
-        diff: "agent-files/project/GIT_HISTORY.md",
-        read: rel ? "agent-files/project/" + rel.replace(/^\\/+/, "") : "agent-files/COMPANY.md"
-      };
-      const target = fallbackMap[op] || "agent-files/COMPANY.md";
-      if (fs.existsSync(target)) {
-        process.stdout.write(fs.readFileSync(target, "utf8"));
-      } else {
-        process.stderr.write("File not found in live host or agent-files/: " + target + "\\n");
-        process.exit(1);
-      }
-    })();
-  ' "$OP" "$TARGET_PATH" "$LOCAL_URL" "$DOCKER_URL"
-else
-  case "$OP" in
-    tree) cat agent-files/project/CODEBASE_MAP.md 2>/dev/null ;;
-    log|diff) cat agent-files/project/GIT_HISTORY.md 2>/dev/null ;;
-    read) cat "agent-files/project/\${TARGET_PATH}" 2>/dev/null ;;
-    *) cat agent-files/COMPANY.md 2>/dev/null ;;
-  esac
-fi
-`;
+    } catch {}
+  }
+  return await walkProjectFilesFs(rootDir);
 }
 
-export function buildEngineeringCliScript(projectName: string, port: number): string {
-  return `#!/bin/sh
-# 80degrees Chief of Staff -> Local Engineering (pi-harness) Dispatch Bridge
-export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.bun/bin:$PATH"
-PROMPT_TEXT="\${1:-}"
-TASK_ID="\${2:-}"
-if [ -z "$PROMPT_TEXT" ]; then
-  echo "Usage: .tools/bin/crbn-engineering \"<coding task prompt>\" [optional_blackboard_task_uuid]" >&2
-  exit 1
-fi
-PORT="\${CRBN_BACKEND_PORT:-${port}}"
-PROJECT="${encodeURIComponent(projectName)}"
-JS_BIN="\$(command -v node || command -v bun || true)"
-if [ -z "$JS_BIN" ]; then
-  echo "Error: node or bun runtime required for crbn-engineering bridge" >&2
-  exit 1
-fi
-exec "$JS_BIN" -e '
-  const [prompt, taskId, port, proj] = process.argv.slice(1);
-  const urls = [
-    "http://127.0.0.1:" + port + "/api/projects/" + proj + "/company/dispatch-engineering",
-    "http://host.docker.internal:" + port + "/api/projects/" + proj + "/company/dispatch-engineering"
-  ];
-  (async () => {
-    let lastErr = "unreachable";
-    for (const url of urls) {
-      try {
-        const res = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ prompt, ...(taskId ? { taskId } : {}) }),
-          signal: AbortSignal.timeout(5000)
-        });
-        const text = await res.text();
-        if (res.ok) {
-          process.stdout.write(text + "\\n");
-          return;
-        }
-        lastErr = "HTTP " + res.status + ": " + text;
-      } catch (e) {
-        lastErr = e && e.message ? e.message : String(e);
-      }
-    }
-    process.stderr.write("Failed to dispatch to Engineering runtime: " + lastErr + "\\n");
-    process.exit(1);
-  })();
-' "$PROMPT_TEXT" "$TASK_ID" "$PORT" "$PROJECT"
-`;
+function buildCompanyProxyCli(
+  scriptFileName: string,
+  headerComment: string,
+  projectName: string,
+  port: number,
+  options?: { embedSecrets?: boolean }
+): string {
+  const embeddedToken = options?.embedSecrets === false ? "" : getLocalProxyBearerToken();
+  return renderCliExecutable(scriptFileName, headerComment, {
+    port,
+    projectEncoded: encodeURIComponent(projectName),
+    embeddedToken,
+  });
+}
+
+export function buildReleaseCliScript(
+  projectName: string,
+  port: number,
+  options?: { embedSecrets?: boolean }
+): string {
+  return buildCompanyProxyCli(
+    "crbn-release.mjs",
+    "80degrees Release & GitHub Context CLI (.tools/bin/crbn-release)",
+    projectName,
+    port,
+    options
+  );
+}
+
+export function buildEngineeringCliScript(
+  projectName: string,
+  port: number,
+  options?: { embedSecrets?: boolean }
+): string {
+  return buildCompanyProxyCli(
+    "crbn-engineering.mjs",
+    "80degrees Chief of Staff -> Local Engineering (pi-harness) Dispatch Bridge",
+    projectName,
+    port,
+    options
+  );
+}
+
+export function buildDemoCliScript(
+  projectName: string,
+  port: number,
+  options?: { embedSecrets?: boolean }
+): string {
+  return buildCompanyProxyCli(
+    "crbn-demo.mjs",
+    "80degrees Live-App Demo Video & Inspector CLI (.tools/bin/crbn-demo)",
+    projectName,
+    port,
+    options
+  );
+}
+
+export function buildMediaCliScript(
+  projectName: string,
+  port: number,
+  options?: { embedSecrets?: boolean }
+): string {
+  return buildCompanyProxyCli(
+    "crbn-media.mjs",
+    "80degrees Branded Creative Engine CLI (.tools/bin/crbn-media)",
+    projectName,
+    port,
+    options
+  );
+}
+
+export function buildResearchCliScript(
+  projectName: string,
+  port: number,
+  options?: { embedSecrets?: boolean }
+): string {
+  return buildCompanyProxyCli(
+    "crbn-research.mjs",
+    "80degrees Social, Competitor Ad Library & SEO/GEO Research CLI (.tools/bin/crbn-research)",
+    projectName,
+    port,
+    options
+  );
+}
+
+export function buildLeadsCliScript(
+  projectName: string,
+  port: number,
+  options?: { embedSecrets?: boolean }
+): string {
+  return buildCompanyProxyCli(
+    "crbn-leads.mjs",
+    "80degrees Deduplicated ICP Leads CLI (.tools/bin/crbn-leads)",
+    projectName,
+    port,
+    options
+  );
+}
+
+export const ALL_MANAGED_CLI_TOOL_PATHS = [
+  ".tools/bin/blackboard",
+  ".tools/bin/crbn-release",
+  ".tools/bin/crbn-engineering",
+  ".tools/bin/crbn-demo",
+  ".tools/bin/crbn-media",
+  ".tools/bin/crbn-research",
+  ".tools/bin/crbn-leads",
+] as const;
+
+const ROLE_ALLOWED_CLI_TOOLS: Record<string, readonly string[]> = {
+  ops: [
+    ".tools/bin/blackboard",
+    ".tools/bin/crbn-release",
+    ".tools/bin/crbn-engineering",
+    ".tools/bin/crbn-research",
+  ],
+  product: [
+    ".tools/bin/blackboard",
+    ".tools/bin/crbn-engineering",
+    ".tools/bin/crbn-research",
+  ],
+  growth: [
+    ".tools/bin/blackboard",
+    ".tools/bin/crbn-release",
+    ".tools/bin/crbn-engineering",
+    ".tools/bin/crbn-demo",
+    ".tools/bin/crbn-media",
+    ".tools/bin/crbn-research",
+    ".tools/bin/crbn-leads",
+  ],
+  sales: [
+    ".tools/bin/blackboard",
+    ".tools/bin/crbn-research",
+    ".tools/bin/crbn-leads",
+  ],
+  support: [
+    ".tools/bin/blackboard",
+    ".tools/bin/crbn-engineering",
+  ],
+  finance: [".tools/bin/blackboard"],
+  qa: [
+    ".tools/bin/blackboard",
+    ".tools/bin/crbn-engineering",
+    ".tools/bin/crbn-demo",
+  ],
+  copywriter: [".tools/bin/blackboard"],
+  creative: [
+    ".tools/bin/blackboard",
+    ".tools/bin/crbn-demo",
+    ".tools/bin/crbn-media",
+  ],
+  changelog: [".tools/bin/blackboard", ".tools/bin/crbn-release"],
+};
+
+/**
+ * Least-privilege filter: mounts only the `.tools/bin/*` CLI binaries permitted
+ * for a given agent role so Tier-2 and non-engineering agents cannot call out-of-scope CLIs.
+ */
+export function getAllowedCliToolPathsForRole(agentRole?: string | null): readonly string[] {
+  const raw = (agentRole || "").trim().toLowerCase();
+  const canonical = ROLE_ALIASES[raw] || raw;
+  if (
+    canonical === "founder" ||
+    canonical === "human" ||
+    canonical === "admin" ||
+    canonical === "engineering"
+  ) {
+    return ALL_MANAGED_CLI_TOOL_PATHS;
+  }
+  return ROLE_ALLOWED_CLI_TOOLS[canonical] || [".tools/bin/blackboard"];
+}
+
+export function isCliToolAllowedForRole(
+  toolNameOrPath: string,
+  agentRole?: string | null
+): boolean {
+  const baseName = path.posix.basename(toolNameOrPath.trim().replace(/\\/g, "/"));
+  if (!baseName) return false;
+  const canonicalMountPath = `.tools/bin/${baseName}`;
+  if (!(ALL_MANAGED_CLI_TOOL_PATHS as readonly string[]).includes(canonicalMountPath)) {
+    return true;
+  }
+  return getAllowedCliToolPathsForRole(agentRole).includes(canonicalMountPath);
+}
+
+export function filterMountFilesForAgentRole(
+  mountFiles: SyncableMountFile[],
+  agentRole?: string
+): SyncableMountFile[] {
+  const allowedSet = new Set<string>(getAllowedCliToolPathsForRole(agentRole));
+  return mountFiles.filter((f) => {
+    if (!f.path.startsWith(".tools/bin/")) return true;
+    return allowedSet.has(f.path);
+  });
 }
 
 export interface BlackboardCliOptions {
@@ -361,6 +551,7 @@ export interface BlackboardCliOptions {
   selfAgentId?: string;
   selfAgentName?: string;
   roleUuidMap?: Record<string, string>;
+  embedSecrets?: boolean;
 }
 
 export function buildBlackboardCliScript(
@@ -374,309 +565,59 @@ export function buildBlackboardCliScript(
   const selfAgentId = options?.selfAgentId || "";
   const selfAgentName = options?.selfAgentName || "";
   const roleUuidMap = options?.roleUuidMap || {};
+  const embedSecrets = options?.embedSecrets !== false;
+  const embeddedAuthHeader = embedSecrets ? authHeader : "";
+  const embeddedProxyToken = embedSecrets ? getLocalProxyBearerToken() : "";
 
-  const script = `#!/bin/sh
-# 80degrees Multi-Agent Blackboard CLI
-# Enables all company agents (baseline and custom) to share a Kanban task ledger,
-# publish cross-team artifacts, and queue 1-click founder approvals in Agenta.
-export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.bun/bin:$PATH"
-JS_BIN="\$(command -v node || command -v bun)"
-exec "\$JS_BIN" -e '
-  const [cmd = "briefing", ...args] = process.argv.slice(1);
-  const projId = ${JSON.stringify(projId)};
-  const authHeader = ${JSON.stringify(authHeader)};
-  const projectName = ${JSON.stringify(projectName)};
-  const hostPort = process.env.CRBN_BACKEND_PORT || ${JSON.stringify(String(port))};
-  const selfRole = ${JSON.stringify(selfRole)};
-  const selfAgentId = ${JSON.stringify(selfAgentId)};
-  const selfAgentName = ${JSON.stringify(selfAgentName)};
-  const fallbackRoleMap = ${JSON.stringify(roleUuidMap)};
-  const roleAliases = ${JSON.stringify(ROLE_ALIASES)};
-  const localEngUuid = ${JSON.stringify(LOCAL_ENGINEERING_UUID)};
-  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-  const candidates = [
-    "http://127.0.0.1:" + hostPort + "/api/projects/" + encodeURIComponent(projectName) + "/company/blackboard",
-    "http://host.docker.internal:" + hostPort + "/api/projects/" + encodeURIComponent(projectName) + "/company/blackboard",
-    "http://api:8000/api/blackboard",
-    "http://localhost/api/blackboard"
-  ];
-
-  const apiBases = [
-    "http://api:8000/api",
-    "http://localhost/api"
-  ];
-
-  async function request(path, method = "GET", body = undefined) {
-    const sep = path.includes("?") ? "&" : "?";
-    const fullPath = path + sep + "project_id=" + encodeURIComponent(projId);
-    let lastErr;
-    for (const base of candidates) {
-      try {
-        const res = await fetch(base + fullPath, {
-          method,
-          headers: {
-            Authorization: authHeader,
-            "Content-Type": "application/json"
-          },
-          body: body !== undefined ? JSON.stringify(body) : undefined,
-          signal: AbortSignal.timeout(5000)
-        });
-        if (res.ok) {
-          return await res.json();
-        }
-        lastErr = new Error("HTTP " + res.status + ": " + (await res.text()));
-      } catch (e) {
-        lastErr = e;
-      }
+  const script = renderCliExecutable(
+    "blackboard.mjs",
+    "80degrees Multi-Agent Blackboard CLI (.tools/bin/blackboard)",
+    {
+      projId,
+      projectName,
+      port,
+      embeddedAuthHeader,
+      embeddedProxyToken,
+      selfRole,
+      selfAgentId,
+      selfAgentName,
+      roleUuidMap,
+      roleAliases: ROLE_ALIASES,
+      localEngUuid: LOCAL_ENGINEERING_UUID,
     }
-    throw lastErr || new Error("Blackboard unreachable");
-  }
-
-  function initialsOf(name) {
-    const words = String(name || "")
-      .replace(/[^a-zA-Z0-9\\s_-]/g, " ")
-      .split(/[\\s_-]+/)
-      .filter(w => w && !["and", "of", "the", "for", "to"].includes(w.toLowerCase()));
-    if (words.length >= 2) return words.slice(0, 3).map(w => w[0].toUpperCase()).join("");
-    return String(name || "").replace(/[^a-zA-Z0-9]/g, "").slice(0, 3).toUpperCase() || "AG";
-  }
-
-  async function fetchLiveWorkflows() {
-    for (const base of apiBases) {
-      try {
-        const res = await fetch(base + "/workflows/query?project_id=" + encodeURIComponent(projId), {
-          method: "POST",
-          headers: {
-            Authorization: authHeader,
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            workflow: { flags: { is_application: true, is_evaluator: false, is_snippet: false } },
-            flags: { is_application: true, is_evaluator: false }
-          }),
-          signal: AbortSignal.timeout(3000)
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data.workflows)) {
-            return data.workflows.filter(w => {
-              if (!w || !w.id) return false;
-              if (w.flags && (w.flags.is_evaluator === true || w.flags.is_snippet === true)) return false;
-              const n = String(w.name || "").toLowerCase().trim();
-              return n !== "exact match" && n !== "contains json" && n !== "quality rating";
-            });
-          }
-        }
-      } catch {}
-    }
-    return null;
-  }
-
-  async function fetchLatestSessionId() {
-    const envSess = process.env.AGENTA_SESSION_ID || process.env.SESSION_ID;
-    if (envSess && typeof envSess === "string" && envSess.trim()) {
-      return envSess.trim();
-    }
-    if (!selfAgentId || !uuidRe.test(selfAgentId)) return undefined;
-    for (const base of apiBases) {
-      try {
-        const res = await fetch(base + "/sessions/query?project_id=" + encodeURIComponent(projId), {
-          method: "POST",
-          headers: {
-            Authorization: authHeader,
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            turn_references: [{ key: "workflow", id: selfAgentId }],
-            include_ended: true,
-            windowing: { limit: 1, order: "descending" }
-          }),
-          signal: AbortSignal.timeout(2500)
-        });
-        if (res.ok) {
-          const data = await res.json();
-          const first = Array.isArray(data.sessions) ? data.sessions[0] : undefined;
-          if (first && first.session_id) return String(first.session_id);
-        }
-      } catch {}
-    }
-    return undefined;
-  }
-
-  async function resolveAssignee(raw) {
-    if (!raw || typeof raw !== "string") return undefined;
-    const clean = raw.trim();
-    if (!clean) return undefined;
-    const lower = clean.toLowerCase();
-    if (roleAliases[lower] === "engineering" || lower === localEngUuid) {
-      return localEngUuid;
-    }
-    const liveWfs = await fetchLiveWorkflows();
-    if (Array.isArray(liveWfs) && liveWfs.length > 0) {
-      if (uuidRe.test(lower)) {
-        const exactWf = liveWfs.find(w => String(w.id || "").toLowerCase() === lower);
-        if (exactWf) return exactWf.id;
-      }
-      const aliasTarget = roleAliases[lower] || lower;
-      for (const wf of liveWfs) {
-        const wfId = String(wf.id || "");
-        const wfName = String(wf.name || "").toLowerCase().trim();
-        const wfSlug = String(wf.slug || "").toLowerCase().trim();
-        const originKey = String((wf.meta && wf.meta._ag && wf.meta._ag.template_origin && wf.meta._ag.template_origin.key) || "").toLowerCase().trim();
-        const init = initialsOf(wf.name || wf.slug).toLowerCase();
-        const targetTpl = roleAliases[aliasTarget] ? aliasTarget : lower;
-        if (
-          wfName === lower ||
-          wfSlug === lower ||
-          wfSlug.startsWith(lower + "-") ||
-          wfSlug.startsWith(targetTpl + "-") ||
-          originKey === lower ||
-          originKey === (
-            targetTpl === "ops" ? "weekly-report" :
-            targetTpl === "changelog" ? "changelog-writer" :
-            targetTpl === "qa" ? "pr-reviewer" :
-            targetTpl === "growth" ? "seo-content-agent" :
-            targetTpl === "copywriter" ? "content-repurposer" :
-            targetTpl === "sales" ? "outbound-prospecting" :
-            targetTpl === "support" ? "support-reply-drafter" : ""
-          ) ||
-          init === lower ||
-          wfName.includes(lower)
-        ) {
-          return wfId;
-        }
-      }
-      return undefined;
-    }
-    if (fallbackRoleMap[lower]) return fallbackRoleMap[lower];
-    const alias = roleAliases[lower];
-    if (alias && fallbackRoleMap[alias]) return fallbackRoleMap[alias];
-    if (uuidRe.test(lower)) return lower;
-    return undefined;
-  }
-
-  function looksLikeDepsCsv(val) {
-    if (!val || typeof val !== "string") return false;
-    const parts = val.split(",").map(s => s.trim()).filter(Boolean);
-    return parts.length > 0 && parts.every(p => uuidRe.test(p));
-  }
-
-  (async () => {
-    let out;
-    if (cmd === "briefing") {
-      out = await request("/briefing");
-    } else if (cmd === "agents" || cmd === "roster") {
-      const liveWfs = await fetchLiveWorkflows();
-      const list = Array.isArray(liveWfs)
-        ? liveWfs.map(w => ({
-            id: w.id,
-            name: w.name || w.slug,
-            slug: w.slug,
-            initials: initialsOf(w.name || w.slug),
-            description: w.description || ""
-          }))
-        : [];
-      list.push({ id: localEngUuid, name: "Engineering Agent", slug: "engineering", initials: "ENG", description: "80degrees Coding Agent" });
-      out = { count: list.length, agents: list };
-    } else if (cmd === "tasks" || cmd === "task-list") {
-      const status = args[0] ? "?status=" + encodeURIComponent(args[0]) : "";
-      out = await request("/tasks" + status);
-    } else if (cmd === "task-create") {
-      const [title, description = "", priority = "medium", arg4 = "", arg5 = ""] = args;
-      if (!title) throw new Error("Usage: blackboard task-create <title> [description] [priority] [deps_csv] [assignee]");
-      let depsCsv = "";
-      let assigneeRaw = "";
-      if (arg5) {
-        depsCsv = arg4;
-        assigneeRaw = arg5;
-      } else if (arg4) {
-        if (looksLikeDepsCsv(arg4)) {
-          depsCsv = arg4;
-        } else {
-          assigneeRaw = arg4;
-        }
-      }
-      const dependencies = depsCsv ? depsCsv.split(",").map(s => s.trim()).filter(p => uuidRe.test(p)) : [];
-      const assigneeUuid = assigneeRaw
-        ? await resolveAssignee(assigneeRaw)
-        : (selfAgentId && uuidRe.test(selfAgentId) ? selfAgentId : undefined);
-      const autoInProgress =
-        dependencies.length === 0 &&
-        Boolean(assigneeUuid && assigneeUuid !== localEngUuid);
-      out = await request("/tasks", "POST", {
-        title,
-        description,
-        priority,
-        dependencies,
-        ...(autoInProgress ? { status: "in_progress" } : {}),
-        ...(assigneeUuid ? { assignee_agent_id: assigneeUuid } : {}),
-        ...(assigneeRaw ? { assignee_role: assigneeRaw } : (selfRole ? { assignee_role: selfRole } : {}))
-      });
-    } else if (cmd === "task-update") {
-      const [taskId, status, commitHash, assigneeArg] = args;
-      if (!taskId || !status) throw new Error("Usage: blackboard task-update <task_id> <status> [commit_hash] [assignee]");
-      const assigneeUuid = assigneeArg ? await resolveAssignee(assigneeArg) : undefined;
-      out = await request("/tasks/" + encodeURIComponent(taskId), "PATCH", {
-        status,
-        ...(commitHash ? { commit_hash: commitHash } : {}),
-        ...(assigneeUuid ? { assignee_agent_id: assigneeUuid } : {})
-      });
-    } else if (cmd === "artifacts" || cmd === "artifact-list") {
-      const type = args[0] ? "?type=" + encodeURIComponent(args[0]) : "";
-      out = await request("/artifacts" + type);
-    } else if (cmd === "artifact-create") {
-      const [type = "generic", title = "Artifact", rawJson = "{}", taskId] = args;
-      let data = {};
-      try { data = JSON.parse(rawJson); } catch { data = { content: rawJson }; }
-      if (data && typeof data === "object" && !Array.isArray(data)) {
-        if (selfRole && !data.agent_role) data.agent_role = selfRole;
-        if (selfAgentName && !data.agent_name) data.agent_name = selfAgentName;
-        if (!data.session_id) {
-          const sid = await fetchLatestSessionId();
-          if (sid) data.session_id = sid;
-        }
-      }
-      out = await request("/artifacts", "POST", {
-        type,
-        title,
-        data,
-        ...(selfAgentId && uuidRe.test(selfAgentId) ? { agent_id: selfAgentId } : {}),
-        ...(taskId && uuidRe.test(taskId) ? { task_id: taskId } : {})
-      });
-    } else if (cmd === "approvals" || cmd === "approval-list") {
-      const status = args[0] ? "?status=" + encodeURIComponent(args[0]) : "";
-      out = await request("/approvals" + status);
-    } else if (cmd === "approval-request") {
-      const [actionType, rawPayload = "{}", taskId] = args;
-      if (!actionType) throw new Error("Usage: blackboard approval-request <action_type> <json_payload> [task_id]");
-      let payload = {};
-      try { payload = JSON.parse(rawPayload); } catch { payload = { summary: rawPayload }; }
-      if (payload && typeof payload === "object" && !Array.isArray(payload)) {
-        if (selfRole && !payload.agent_role) payload.agent_role = selfRole;
-        if (selfAgentName && !payload.agent_name) payload.agent_name = selfAgentName;
-        if (!payload.session_id) {
-          const sid = await fetchLatestSessionId();
-          if (sid) payload.session_id = sid;
-        }
-      }
-      out = await request("/approvals", "POST", {
-        action_type: actionType,
-        payload,
-        ...(selfAgentId && uuidRe.test(selfAgentId) ? { agent_id: selfAgentId } : {}),
-        ...(taskId && uuidRe.test(taskId) ? { task_id: taskId } : {})
-      });
-    } else {
-      throw new Error("Unknown command: " + cmd + ". Valid commands: briefing, agents, tasks, task-create, task-update, artifacts, artifact-create, approvals, approval-request");
-    }
-    process.stdout.write(JSON.stringify(out, null, 2) + "\\n");
-  })().catch((err) => {
-    process.stderr.write("[blackboard] " + (err && err.message ? err.message : String(err)) + "\\n");
-    process.exit(1);
-  });
-' "$@"
-`;
+  );
   return makeMountFile(".tools/bin/blackboard", script);
+}
+
+const GENERATED_SYSTEM_EXACT_MOUNT_PATHS_LOWER: Record<string, true> = {
+  "product_truth.json": true,
+  "company.md": true,
+  "company/product_truth.json": true,
+  "company/company.md": true,
+  "company/codebase_map.md": true,
+  "company/git_history.md": true,
+  "project/company.md": true,
+  "project/codebase_map.md": true,
+  "project/git_history.md": true,
+};
+
+const GENERATED_SYSTEM_MOUNT_PREFIXES_LOWER: readonly string[] = [
+  "00-context/",
+  ".tools/bin/",
+  "company/screenshots/",
+  "project/screenshots/",
+];
+
+/**
+ * True when `mountPath` (relative to `agent-files/`) is a deterministic context or CLI file
+ * generated one-way by `crbn` (`crbn` -> Cloud only; never pulled onto `<projectPath>/`).
+ */
+export function isGeneratedSystemMountPath(mountPath: string): boolean {
+  const clean = mountPath.replace(/\\/g, "/").replace(/^\/+/, "").replace(/^agent-files\/+/i, "").replace(/\/+$/, "");
+  if (!clean) return false;
+  const lower = clean.toLowerCase();
+  if (GENERATED_SYSTEM_EXACT_MOUNT_PATHS_LOWER[lower]) return true;
+  return GENERATED_SYSTEM_MOUNT_PREFIXES_LOWER.some((prefix) => lower.startsWith(prefix));
 }
 
 export async function buildProjectContextBundle(
@@ -684,7 +625,8 @@ export async function buildProjectContextBundle(
   projectName: string,
   companyName?: string,
   taglineInput?: string,
-  activeAgents?: Array<Partial<ResolvedAgentMeta>>
+  activeAgents?: Array<Partial<ResolvedAgentMeta>>,
+  options?: BuildProjectContextOptions
 ): Promise<ProjectContextBundle> {
   const rawInputName = (companyName || projectName).trim();
   let formattedCompanyName =
@@ -770,8 +712,10 @@ export async function buildProjectContextBundle(
     }
   } catch {}
 
-  // 4. Parse .80degrees_checkpoints.json for founder prompts & milestones
-  let initialPrompt: string | undefined;
+  // 4. Resolve Minute-0 initial prompt from .80degrees_meta.json -> .80degrees_chat.json -> .80degrees_checkpoints.json
+  const metaAndChat = await readInitialPromptFromMetaOrChat(projectPath);
+  let initialPrompt: string | undefined = metaAndChat.initialPrompt;
+  let hasUserCheckpoints = false;
   const recentPrompts: Array<{ step: number; prompt: string; commit: string; timestamp: string }> = [];
   try {
     const cpPath = path.join(projectPath, ".80degrees_checkpoints.json");
@@ -791,7 +735,8 @@ export async function buildProjectContextBundle(
           s.prompt !== "Initial Project State" &&
           s.prompt.toLowerCase() !== "continue"
       );
-      if (userSteps[0]?.prompt) {
+      hasUserCheckpoints = userSteps.length > 0;
+      if (!initialPrompt && userSteps[0]?.prompt) {
         initialPrompt = userSteps[0].prompt.trim();
       }
       for (const s of steps.slice(-15)) {
@@ -836,49 +781,92 @@ export async function buildProjectContextBundle(
     taglineInput && !taglineInput.startsWith("Autonomous business ")
       ? taglineInput
       : htmlTitle || resolvedDescription.slice(0, 120);
-  // 5. Walk project source files & build CODEBASE_MAP.md
+  // 5. Walk project source files & read high-signal files for deterministic PRODUCT_TRUTH.json extraction
   const walkedFiles = await walkProjectFiles(projectPath);
   const treeLines = walkedFiles.map(
     (f) => `- \`${f.relPath}\` (${f.size >= 1024 ? `${(f.size / 1024).toFixed(1)} KB` : `${f.size} B`})`
   );
   const treeSummary = treeLines.length > 0 ? treeLines.join("\n") : "- (No source files detected yet)";
 
-  // Select top priority source files to sync directly into agent-files/project/<relPath>
-  const topSourceFiles = [...walkedFiles]
-    .filter((f) => f.size > 0 && f.size <= 36_000)
-    .sort((a, b) => b.priority - a.priority || a.relPath.localeCompare(b.relPath))
-    .slice(0, 18);
+  const priorityFilesForTruth = [...walkedFiles]
+    .sort((a, b) => b.priority - a.priority)
+    .slice(0, 60);
+  const readableSourcesForTruth: Array<{ relPath: string; content: string }> = [];
 
-  const syncedSourceFiles: SyncableMountFile[] = [];
-  const keyFilePreviews: string[] = [];
-
-  for (const fileEntry of topSourceFiles) {
+  for (const fileEntry of priorityFilesForTruth) {
     try {
       const abs = path.join(projectPath, fileEntry.relPath);
-      const raw = await fs.readFile(abs, "utf-8");
-      syncedSourceFiles.push(makeMountFile(`project/${fileEntry.relPath}`, raw));
-
-      if (
-        fileEntry.relPath === "package.json" ||
-        fileEntry.relPath === "index.html" ||
-        fileEntry.relPath === "src/App.tsx" ||
-        fileEntry.relPath === "src/App.jsx" ||
-        fileEntry.relPath === "server/index.js" ||
-        fileEntry.relPath === "server/index.ts"
-      ) {
-        const snippet = raw.split("\n").slice(0, 45).join("\n");
-        keyFilePreviews.push(`### \`${fileEntry.relPath}\` (Preview)\n\`\`\`\n${snippet}\n\`\`\``);
-      }
+      const rawBuf = await fs.readFile(abs);
+      if (rawBuf.includes(0)) continue;
+      readableSourcesForTruth.push({
+        relPath: fileEntry.relPath,
+        content: rawBuf.toString("utf-8"),
+      });
     } catch {}
   }
 
-  // 6. Gather Git log, working tree status, and latest commit diff
-  const [gitStatus, gitLog, gitLatestDiff, gitWorkingDiff] = await Promise.all([
-    runGitCommand(projectPath, ["status", "--short"]),
-    runGitCommand(projectPath, ["log", "-n", "25", "--stat", "--date=short", "--pretty=format:%h | %ad | %s"]),
-    runGitCommand(projectPath, ["show", "--stat", "-p", "-n", "1", "HEAD"]),
-    runGitCommand(projectPath, ["diff", "HEAD"]),
+  const cachedScreenshots = await readCachedProjectScreenshots(projectPath);
+  const syncedScreenshotFiles: SyncableMountFile[] = cachedScreenshots.map((sc) =>
+    makeMountFile(
+      sc.relPath.replace(/^project\/screenshots\//, "company/screenshots/"),
+      sc.bytes
+    )
+  );
+
+  // 6. Lightweight commit list + release state sidecar for PRODUCT_TRUTH.json (agents run native git directly for full diffs/logs)
+  const [gitCommitsRaw, gitPorcelainRaw, companyStateSidecar] = await Promise.all([
+    runGitCommand(projectPath, [
+      "log",
+      "-n",
+      "30",
+      "--abbrev=8",
+      "--date=short",
+      "--pretty=format:%h%x1f%ad%x1f%s%x1e",
+    ]),
+    runGitCommand(projectPath, ["status", "--porcelain"]),
+    readCompanyStateSidecar(projectPath).catch(() => null),
   ]);
+  const isWorkingTreeDirty = gitPorcelainRaw
+    .split("\n")
+    .map((line) => line.trim())
+    .some((line) => {
+      if (!line) return false;
+      const rel = line.replace(/^[MADRCU?!]{1,2}\s+/, "").replace(/^"|"$/g, "");
+      if (
+        rel.startsWith(".80degrees") ||
+        rel === "company" ||
+        rel.startsWith("company/")
+      ) {
+        return false;
+      }
+      return true;
+    });
+  const recentCommits: ProductTruthCommit[] = gitCommitsRaw
+    .split("\x1e")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const [hash = "", date = "", message = ""] = entry.split("\x1f");
+      return { hash: hash.trim(), date: date.trim(), message: message.trim() };
+    })
+    .filter((c) => Boolean(c.hash && c.message));
+
+  const productTruth = await extractProductTruth({
+    projectPath,
+    productName: formattedCompanyName,
+    tagline,
+    founderInitialPrompt: initialPrompt,
+    hasUserCheckpoints,
+    sourceFiles: readableSourcesForTruth,
+    gitCommits: recentCommits,
+    screenshotMountPaths: cachedScreenshots.map((s) => s.relPath),
+    manualLiveUrl: metaAndChat.manualLiveUrl,
+    blackboardLiveUrl: options?.blackboardLiveUrl,
+    githubLiveUrl: options?.githubLiveUrl,
+    releaseState: companyStateSidecar?.releaseState || null,
+    probeDeployment: options?.probeDeployment,
+    fetchImpl: options?.fetchImpl,
+  });
 
   const techStack = Array.from(techStackSet);
   const milestoneLines =
@@ -886,97 +874,78 @@ export async function buildProjectContextBundle(
       ? recentPrompts
           .map((m) => `- **Step ${m.step}** (\`${m.commit || "work"}\`): ${m.prompt}`)
           .join("\n")
+      : productTruth.recent_commits.length > 0
+      ? productTruth.recent_commits
+          .slice(0, 10)
+          .map((c) => `- \`${c.hash}\` (${c.date}): ${c.message}`)
+          .join("\n")
       : "- Initial project scaffolding";
   const roster = getCompanyRoster(activeAgents);
   const departmentLines = roster
     .map((ag) => `- **${ag.name} (\`${ag.id}\` / \`${ag.initials}\`)**: ${ag.role}`)
     .join("\n");
 
-  const companyMd = `# ${formattedCompanyName}
-
-> ${tagline}
-
-## Product Overview
-${resolvedDescription}
-${htmlTitle && htmlTitle !== tagline ? `\n- **Application Title**: ${htmlTitle}` : ""}
-${htmlDescription && htmlDescription !== resolvedDescription ? `\n- **Meta Description**: ${htmlDescription}` : ""}
-${initialPrompt ? `\n- **Founder's Initial Build Prompt**: "${initialPrompt}"` : ""}
-- **Local Project Name**: \`${projectName}\`
-- **Tech Stack**: ${techStack.length > 0 ? techStack.join(", ") : "TypeScript / JavaScript, Vite, React, Bun"}
-
-## Recent Engineering Milestones & Prompts (in 80degrees)
-${milestoneLines}
-
-## Project File Structure (${walkedFiles.length} source files)
-All key project files are synced into your durable workspace under \`agent-files/project/\`:
-${treeLines.slice(0, 40).join("\n")}${treeLines.length > 40 ? `\n- ... (${treeLines.length - 40} more files in \`agent-files/project/CODEBASE_MAP.md\`)` : ""}
-
-## Company Roster (Workspace Reference Directory)
-Note: This directory lists specialist roles in the company workspace for organizational context and Blackboard task routing. You only have direct subagent tool access to specialists explicitly attached in your **Subagents** configuration.
-${departmentLines}
-`;
-
-  const codebaseMapMd = `# Codebase Map — ${formattedCompanyName} (\`${projectName}\`)
-
-## Overview
-- **Product**: ${resolvedDescription}
-- **Tech Stack**: ${techStack.length > 0 ? techStack.join(", ") : "Vite / React / Node"}
-- **NPM Scripts**: ${Object.keys(scripts).length > 0 ? Object.entries(scripts).map(([k, v]) => `\`${k}\` (\`${v}\`)`).join(", ") : "standard"}
-
-## Synced Source Files in \`agent-files/project/\`
-The following files from the user's \`crbn\` workspace are available directly inside \`agent-files/project/\`:
-${syncedSourceFiles.map((f) => `- \`agent-files/${f.path}\``).join("\n")}
-
-## Complete Project File Tree
-${treeSummary}
-
-## Entrypoint Previews
-${keyFilePreviews.join("\n\n")}
-`;
-
-  const boundedLatestDiff = gitLatestDiff ? gitLatestDiff.slice(0, 20_000) : "(No commit diff available)";
-  const boundedWorkingDiff = gitWorkingDiff ? gitWorkingDiff.slice(0, 12_000) : "";
-
-  const gitHistoryMd = `# Git & Engineering History — ${formattedCompanyName} (\`${projectName}\`)
-
-## Founder Prompt & Checkpoint Timeline
-${milestoneLines}
-
-## Working Tree Status (\`git status --short\`)
-\`\`\`text
-${
-  gitStatus
-    .split("\n")
-    .filter((line) => line.trim() && !line.includes(".80degrees"))
-    .join("\n") || "Clean working tree"
-}
-\`\`\`
-${boundedWorkingDiff ? `\n## Uncommitted Working Tree Changes (\`git diff HEAD\`)\n\`\`\`diff\n${boundedWorkingDiff}\n\`\`\`\n` : ""}
-## Recent Git Commits (\`git log -n 25 --stat\`)
-\`\`\`text
-${gitLog || "No git commits recorded yet."}
-\`\`\`
-
-## Latest Commit Diff (\`git show HEAD\`)
-\`\`\`diff
-${boundedLatestDiff}
-\`\`\`
-`;
+  const optionalMetaLines: string[] = [];
+  if (productTruth.deployment.url) {
+    optionalMetaLines.push(
+      `- **Live Deployment**: ${productTruth.deployment.url} (\`${productTruth.deployment.status}\`, source: \`${productTruth.deployment.source}\`)`
+    );
+  }
+  if (htmlTitle && htmlTitle !== tagline) {
+    optionalMetaLines.push(`- **Application Title**: ${htmlTitle}`);
+  }
+  if (htmlDescription && htmlDescription !== resolvedDescription) {
+    optionalMetaLines.push(`- **Meta Description**: ${htmlDescription}`);
+  }
+  if (initialPrompt) {
+    optionalMetaLines.push(`- **Founder's Initial Build Prompt**: "${initialPrompt}"`);
+  }
+  const fileTreePreview = `${treeLines.slice(0, 40).join("\n")}${
+    treeLines.length > 40
+      ? `\n- ... (${treeLines.length - 40} more files — use \`find\` or \`ls\` to explore)`
+      : ""
+  }`;
+  const companyMd = `${renderPromptTemplate("runtime/company-overview.md", {
+    companyName: formattedCompanyName,
+    tagline,
+    description: resolvedDescription,
+    stage: productTruth.stage,
+    optionalMetaBlock: optionalMetaLines.join("\n"),
+    projectName,
+    techStackLine:
+      techStack.length > 0
+        ? techStack.join(", ")
+        : "TypeScript / JavaScript, Vite, React, Bun",
+    milestoneLines,
+    fileCount: walkedFiles.length,
+    fileTreePreview,
+    departmentLines,
+  })}\n`;
 
   const activePort = Number(process.env.BACKEND_PORT || process.env.PORT || 8000);
-  const cliBridgeContent = buildCliBridgeScript(projectName, activePort);
-  const engBridgeContent = buildEngineeringCliScript(projectName, activePort);
+  const cliOpts = { embedSecrets: options?.embedCliSecrets !== false };
+  const releaseBridgeContent = buildReleaseCliScript(projectName, activePort, cliOpts);
+  const engBridgeContent = buildEngineeringCliScript(projectName, activePort, cliOpts);
+  const demoBridgeContent = buildDemoCliScript(projectName, activePort, cliOpts);
+  const mediaBridgeContent = buildMediaCliScript(projectName, activePort, cliOpts);
+  const researchBridgeContent = buildResearchCliScript(projectName, activePort, cliOpts);
+  const leadsBridgeContent = buildLeadsCliScript(projectName, activePort, cliOpts);
+  const syncedLeadsSnapshot: SyncableMountFile[] =
+    companyStateSidecar && companyStateSidecar.leads.length > 0
+      ? [makeMountFile("company/artifacts/sales/leads.json", JSON.stringify(companyStateSidecar.leads, null, 2))]
+      : [];
 
   const mountFiles: SyncableMountFile[] = [
-    makeMountFile("COMPANY.md", companyMd),
-    makeMountFile("00-context/README.md", companyMd),
-    makeMountFile("agent-files/00-context/README.md", companyMd),
-    makeMountFile("project/COMPANY.md", companyMd),
-    makeMountFile("project/CODEBASE_MAP.md", codebaseMapMd),
-    makeMountFile("project/GIT_HISTORY.md", gitHistoryMd),
-    makeMountFile(".tools/bin/crbn-project", cliBridgeContent),
+    makeMountFile("company/PRODUCT_TRUTH.json", JSON.stringify(productTruth, null, 2)),
+    makeMountFile("company/COMPANY.md", companyMd),
+    makeMountFile(".tools/bin/crbn-release", releaseBridgeContent),
     makeMountFile(".tools/bin/crbn-engineering", engBridgeContent),
-    ...syncedSourceFiles,
+    makeMountFile(".tools/bin/crbn-demo", demoBridgeContent),
+    makeMountFile(".tools/bin/crbn-media", mediaBridgeContent),
+    makeMountFile(".tools/bin/crbn-research", researchBridgeContent),
+    makeMountFile(".tools/bin/crbn-leads", leadsBridgeContent),
+    ...syncedLeadsSnapshot,
+    ...syncedScreenshotFiles,
   ];
 
   return {
@@ -988,14 +957,14 @@ ${boundedLatestDiff}
     htmlDescription,
     initialPrompt,
     recentPrompts,
+    recentCommits: productTruth.recent_commits,
     techStack,
     scripts,
     treeSummary,
-    gitHistorySummary: gitLog.slice(0, 2000),
     companyMd,
     contextReadmeMd: companyMd,
-    codebaseMapMd,
-    gitHistoryMd,
+    productTruth,
+    isWorkingTreeDirty,
     mountFiles,
     roster,
   };
@@ -1014,9 +983,67 @@ export interface AttachedSubagentSummary {
   isCustom?: boolean;
 }
 
+const ROLE_ALLOWED_APPROVAL_ACTIONS: Record<string, string> = {
+  ops: "deploy_prod|publish_release|publish_post|launch_ad_campaign|send_campaign|refund",
+  changelog: "publish_release",
+  growth: "launch_ad_campaign|ad_spend_change|publish_post",
+  copywriter: "publish_post|send_campaign",
+  sales: "send_campaign|send_proposal",
+  finance: "refund",
+};
+
+function buildBlackboardSectionForRole(
+  canonicalAgentId: string,
+  primaryInstructions: string
+): string {
+  const isCoordinator = canonicalAgentId === "ops" || canonicalAgentId === "growth";
+  const approvalActions = ROLE_ALLOWED_APPROVAL_ACTIONS[canonicalAgentId];
+  const lines: string[] = [];
+  if (isCoordinator) {
+    if (!primaryInstructions.includes("blackboard briefing")) {
+      lines.push("- `.tools/bin/blackboard briefing` — Situational summary & active counts");
+    }
+    lines.push(
+      "- `.tools/bin/blackboard agents` — Active company agents & IDs",
+      "- `.tools/bin/blackboard tasks [status]` — List Kanban tasks"
+    );
+  }
+  if (!primaryInstructions.includes("blackboard task-create")) {
+    lines.push(
+      '- `.tools/bin/blackboard task-create "<title>" "<desc>" [low|medium|high|urgent] [dep_uuid_csv] [assignee]`'
+    );
+  }
+  if (!primaryInstructions.includes("blackboard task-update")) {
+    lines.push(
+      "- `.tools/bin/blackboard task-update <task_id> <backlog|in_progress|review|done|blocked> [commit_hash]`"
+    );
+  }
+  if (!primaryInstructions.includes("blackboard artifact-create")) {
+    lines.push(
+      '- `.tools/bin/blackboard artifact-create <bug_reproduction|live_url|launch_kit|research|git_milestone|generic> "<title>" \'<json>\' [task_id]` (or call the structured `blackboard` tool directly; list with `artifacts [type]`)'
+    );
+  } else if (!primaryInstructions.includes("blackboard artifacts")) {
+    lines.push("- `.tools/bin/blackboard artifacts [type]` — List existing Blackboard artifacts");
+  }
+  if (approvalActions && !primaryInstructions.includes("blackboard approval-request")) {
+    lines.push(
+      `- \`.tools/bin/blackboard approval-request <${approvalActions}> '<json>' [task_id]\``
+    );
+  }
+  return lines.length > 0
+    ? `## Blackboard CLI (\`.tools/bin/blackboard\`)\n${lines.join("\n")}`
+    : "";
+}
+
+function truncateContextLine(text: string, maxChars = 360): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  return clean.length > maxChars ? `${clean.slice(0, maxChars - 1)}…` : clean;
+}
+
 export function mergeCompanyContextIntoAgentsMd(
   agent: {
     id: string;
+    workflowId?: string;
     name: string;
     role?: string;
     description?: string;
@@ -1026,10 +1053,17 @@ export function mergeCompanyContextIntoAgentsMd(
   existingAgentsMd?: string,
   attachedSubagents?: AttachedSubagentSummary[]
 ): string {
+  const canonicalAgentId =
+    ROLE_ALIASES[agent.id.trim().toLowerCase()] || agent.id.trim().toLowerCase();
+  const baselineTpl =
+    typeof agent.instructionsPrompt !== "function"
+      ? BASELINE_COMPANY_AGENTS.find((b) => b.id.toLowerCase() === canonicalAgentId)
+      : undefined;
+  const instructionsFn = agent.instructionsPrompt || baselineTpl?.instructionsPrompt;
   const defaultRolePrompt =
-    typeof agent.instructionsPrompt === "function"
-      ? agent.instructionsPrompt(bundle.companyName, bundle.description).trim()
-      : `# ${agent.name}\n\nYou are **${agent.name}** (${agent.role || agent.description || "Specialist Agent"}) for **${bundle.companyName}** (${bundle.description}).`;
+    typeof instructionsFn === "function"
+      ? instructionsFn(bundle.companyName, bundle.description).trim()
+      : `# ${agent.name}\n\nYou are **${agent.name}** (${agent.role || agent.description || "Specialist Agent"}) for **${bundle.companyName}**.`;
 
   let strippedExisting = (existingAgentsMd || "").trim();
   if (
@@ -1050,27 +1084,56 @@ export function mergeCompanyContextIntoAgentsMd(
     "- **Direct Subagent Delegation (When Attached)**: Only invoke or claim specialist Subagents that are explicitly present in your current tool list; if none are attached, execute directly with your own tools or coordinate via `.tools/bin/blackboard`."
   );
 
+  const meaningfulPrompts = bundle.recentPrompts.filter(
+    (m) =>
+      m.prompt &&
+      m.prompt !== "Initial Project State" &&
+      !/^con(?:ti|it)nue$/i.test(m.prompt.trim())
+  );
   const recentMilestonesPreview =
-    bundle.recentPrompts.length > 0
-      ? bundle.recentPrompts
-          .slice(-6)
-          .map((m) => `  - Step ${m.step} (\`${m.commit || "latest"}\`): ${m.prompt}`)
+    meaningfulPrompts.length > 0
+      ? meaningfulPrompts
+          .slice(-5)
+          .map((m) => `  - Step ${m.step} (\`${m.commit || "latest"}\`): ${truncateContextLine(m.prompt, 120)}`)
           .join("\n")
-      : "  - Initial application scaffold";
+      : "";
 
+  const rosterPool = bundle.roster || getCompanyRoster();
+  const defaultChildIds = getDefaultSubagentIdsForParent(agent.id, rosterPool);
   const effectiveSubagents: AttachedSubagentSummary[] = Array.isArray(attachedSubagents)
     ? attachedSubagents
-    : agent.id === "ops"
-    ? (bundle.roster || getCompanyRoster())
-        .filter((r) => r.id !== "ops" && !r.isEngineering)
-        .map((r) => ({
-          slug: r.slug || r.id,
-          name: r.name,
-          initials: r.initials,
-          role: r.role,
-          description: r.role,
-          isCustom: r.isCustom,
-        }))
+    : defaultChildIds
+    ? defaultChildIds.flatMap((childId) => {
+        const found = rosterPool.find(
+          (r) => !r.isEngineering && r.id.toLowerCase() === childId.toLowerCase()
+        );
+        if (!found) return [];
+        const grandchildIds = getDefaultSubagentIdsForParent(found.id, rosterPool) || [];
+        const grandchildLabels = grandchildIds
+          .map((gid) => {
+            const gc = rosterPool.find(
+              (r) => !r.isEngineering && r.id.toLowerCase() === gid.toLowerCase()
+            );
+            if (!gc) return "";
+            return `${gc.name} (\`${gc.slug || gc.templateKey || gc.id}\`)`;
+          })
+          .filter(Boolean);
+        const baseRoleDesc = found.role || "Attached specialist subagent";
+        const fullDesc =
+          grandchildLabels.length > 0
+            ? `${baseRoleDesc}; orchestrates ${grandchildLabels.join(", ")}`
+            : baseRoleDesc;
+        return [
+          {
+            slug: found.slug || found.templateKey || found.id,
+            name: found.name,
+            initials: found.initials,
+            role: found.role,
+            description: fullDesc,
+            isCustom: found.isCustom,
+          },
+        ];
+      })
     : [];
   const subagentRosterLines = effectiveSubagents
     .map(
@@ -1082,41 +1145,114 @@ export function mergeCompanyContextIntoAgentsMd(
     .join("\n");
 
   const subagentSection = subagentRosterLines
-    ? `\n## Attached Subagents (1-Hop Direct Delegation)\nOnly the following specialist subagents are currently attached in your configuration and callable as tools during your turn:\n${subagentRosterLines}\n- If a Subagent returns a clarifying question, answer it from \`agent-files/COMPANY.md\` / \`agent-files/project/\` and invoke the Subagent again; only ask the founder if human business input is required.\n`
+    ? `## Attached Subagents (Direct Tool Delegation)\nOnly the following specialist subagents are attached and callable as tools:\n${subagentRosterLines}\n- Call independent subagents in parallel when a request spans multiple domains.\n- Answer subagent clarifying questions from workspace files yourself; ask the founder only when human business input is required.`
     : "";
-  const ownedDept = primaryDashboardForAgentId(agent.id);
-  const dashboardGuidance = ownedDept
-    ? `\n## Live Department Dashboard (\`agent-files/${dashboardMountPathFor(ownedDept)}\`)\n- Your department's live UI dashboard in 80degrees reads directly from \`agent-files/${dashboardMountPathFor(ownedDept)}\`.\n- Whenever you complete work, update KPIs, or produce deliverables, update \`agent-files/${dashboardMountPathFor(ownedDept)}\` (JSON keys: \`title\`, \`summary\`, \`updatedAt\`, \`kpis[]\`, \`sections[]\`) and save full Markdown/HTML artifacts under \`agent-files/artifacts/${ownedDept}/\`.\n`
+  const ownedDept = canonicalAgentId === "creative" ? null : primaryDashboardForAgentId(agent.id);
+  const dashboardSection = ownedDept
+    ? `## Live Department Dashboard (\`${dashboardMountPathFor(ownedDept)}\`)\n- Keep \`${dashboardMountPathFor(ownedDept)}\` (\`title\`, \`summary\`, \`updatedAt\`, \`kpis[]\`, \`sections[]\`) updated and save deliverables under \`company/artifacts/${ownedDept}/\`.\n- Write concise, founder-facing dashboard copy: 1-sentence summary, short KPI values (<=16 chars), human deliverable titles, and no raw UUIDs, commit hashes, or JSON sidecar manifests.`
     : "";
-  const workspaceGuidanceBlock = `${COMPANY_CONTEXT_START_MARKER}${subagentSection}
-## Live Company & Codebase Context (${bundle.companyName})
-- **Product**: ${bundle.description}
-${bundle.htmlTitle ? `- **App Title**: ${bundle.htmlTitle}\n` : ""}${bundle.initialPrompt ? `- **Founder's Build Prompt**: "${bundle.initialPrompt}"\n` : ""}- **Tech Stack**: ${bundle.techStack.length > 0 ? bundle.techStack.join(", ") : "React, Vite, TypeScript/JavaScript"}
-- **Recent Engineering Commits**:
-${recentMilestonesPreview}
 
-## Workspace Files & Live Host Bridge
-Your workspace is pre-populated with the live project from 80degrees (\`crbn\`):
-- \`agent-files/COMPANY.md\` & \`agent-files/00-context/README.md\`: Product overview, milestones, and company reference directory.
-- \`agent-files/project/CODEBASE_MAP.md\`: Full file tree, scripts, and entrypoint previews.
-- \`agent-files/project/GIT_HISTORY.md\`: Commit log (\`git log --stat\`) and latest diff.
-- \`agent-files/project/...\`: Synced source files (\`package.json\`, \`index.html\`, \`src/...\`, \`server/...\`).
-- \`.tools/bin/crbn-project <summary|tree|log|diff|read> [path]\`: Live query bridge to the host IDE.${
-    agent.id === "ops"
-      ? `\n- \`.tools/bin/crbn-engineering "<coding task>" [task_uuid]\`: Dispatch live coding work to the local 80degrees Engineering Agent (\`pi-harness\`) in parallel. The Engineering Agent will edit local source files, update the live preview, and call \`notify_chief_of_staff\` when finished.`
-      : ""
-  }${dashboardGuidance}
-## Shared Blackboard CLI (\`.tools/bin/blackboard\`)
-Coordinate across departments and the Founder UI using \`.tools/bin/blackboard\`:
-- \`.tools/bin/blackboard briefing\` — Situational summary & counts
-- \`.tools/bin/blackboard agents\` — List active Blackboard agents and their IDs
-- \`.tools/bin/blackboard tasks [status]\` — List Kanban tasks
-- \`.tools/bin/blackboard task-create "<title>" "<desc>" [low|medium|high|urgent] [dep_uuid_csv] [assignee_slug_or_initials]\` — Create a Blackboard task
-- \`.tools/bin/blackboard task-update <task_id> <backlog|in_progress|review|done|blocked> [commit_hash] [assignee]\`
-- \`.tools/bin/blackboard artifacts [type]\` / \`artifact-create <type> "<title>" '<json>' [task_id]\`
-- \`.tools/bin/blackboard approval-request <deploy_prod|publish_post|send_campaign|refund> '<json>' [task_id]\`
-**CRITICAL**: Never ask the founder to fill out setup templates or describe ${bundle.companyName} from scratch—read \`agent-files/COMPANY.md\` and \`agent-files/project/\` directly.
-${COMPANY_CONTEXT_END_MARKER}`;
+  const truth = bundle.productTruth;
+  const stageGuardRule =
+    truth.stage === "idea_only"
+      ? `- **STAGE RULE (\`idea_only\`)**: No user-facing code has shipped yet (Turn 1 building). Never claim shipped features, fabricate release notes, or stage public launch/ad campaigns; ground all work in \`founder_initial_prompt\`.`
+      : `- **STAGE RULE (\`${truth.stage}\`)**: Claim **only** features, routes, and pricing verified in \`company/PRODUCT_TRUTH.json\` or workspace source files. Never invent capabilities or use AI filler buzzwords.`;
 
+  const projectMetaLines: string[] = [];
+  if (truth.deployment.url) {
+    projectMetaLines.push(
+      `- **Live Deployment**: ${truth.deployment.url} (\`${truth.deployment.status}\`, source: \`${truth.deployment.source}\`)`
+    );
+  }
+  const descAlreadyContainsPrompt =
+    Boolean(bundle.initialPrompt) &&
+    bundle.description.toLowerCase().includes(bundle.initialPrompt!.slice(0, 40).toLowerCase());
+  if (bundle.initialPrompt && !descAlreadyContainsPrompt) {
+    projectMetaLines.push(`- **Founder Prompt**: "${truncateContextLine(bundle.initialPrompt)}"`);
+  }
+
+  const identityPayload = JSON.stringify({
+    project: bundle.projectName,
+    role: agent.id,
+    workflowId: agent.workflowId || "",
+    name: agent.name,
+  });
+
+  const authorizedTools: string[] = [
+    `- \`company/PRODUCT_TRUTH.json\`: Ground truth (stage,${
+      canonicalAgentId === "creative" ? "" : " `release_state`,"
+    } routes, features, pricing, brand tokens, screenshots).`,
+  ];
+  if (canonicalAgentId !== "creative") {
+    authorizedTools.push(
+      `- **Native Read-Only Git (\`bash\`)**: \`git status --short\`, \`git log --stat -n 20\`, \`git show <sha>\`, \`git diff <from>..<to>\`, \`git tag -l\`.`
+    );
+  }
+  if (
+    isCliToolAllowedForRole("crbn-release", canonicalAgentId) &&
+    canonicalAgentId === "changelog" &&
+    !primaryInstructions.includes(".tools/bin/crbn-release")
+  ) {
+    authorizedTools.push(
+      `- \`.tools/bin/crbn-release context\`: Release watermark, tags, unreleased commits, and GitHub releases/PRs.`
+    );
+  }
+  if (canonicalAgentId === "ops" && !primaryInstructions.includes(".tools/bin/crbn-engineering")) {
+    authorizedTools.push(
+      `- \`.tools/bin/crbn-engineering "<coding task>" [task_uuid]\`: Dispatch coding work to the local Engineering Agent (\`omp\`).`
+    );
+  }
+  if (
+    isCliToolAllowedForRole("crbn-demo", canonicalAgentId) &&
+    !primaryInstructions.includes(".tools/bin/crbn-demo")
+  ) {
+    authorizedTools.push(
+      `- \`.tools/bin/crbn-demo <inspect|record|screenshot|check-preview> --route <path> --aspect <16:9|9:16> --out <company/artifacts/growth/...>\`: Inspect live DOM, capture screenshots, or record demo \`.mp4\` videos.`
+    );
+  }
+  if (
+    isCliToolAllowedForRole("crbn-media", canonicalAgentId) &&
+    !primaryInstructions.includes(".tools/bin/crbn-media")
+  ) {
+    authorizedTools.push(
+      `- \`.tools/bin/crbn-media <card|carousel|tts|bg-image> --spec '<json>' --out <company/artifacts/growth/...>\`: Render branded social cards, 4:5 PNG/PDF carousels, thumbnails, and \`og:image\` graphics.`
+    );
+  }
+  if (
+    isCliToolAllowedForRole("crbn-research", canonicalAgentId) &&
+    canonicalAgentId !== "ops" &&
+    !primaryInstructions.includes(".tools/bin/crbn-research")
+  ) {
+    authorizedTools.push(
+      `- \`.tools/bin/crbn-research <reddit|hn|youtube|producthunt|ad-library|serp|seo-audit> "<query>" [--limit N] [--min-days 30]\`: Cited buyer-pain, ad-library, and SEO/GEO research.`
+    );
+  }
+  if (
+    isCliToolAllowedForRole("crbn-leads", canonicalAgentId) &&
+    canonicalAgentId === "sales" &&
+    !primaryInstructions.includes(".tools/bin/crbn-leads")
+  ) {
+    authorizedTools.push(
+      `- \`.tools/bin/crbn-leads <discover|enrich|list|upsert|sync-crm> ...\`: Discover, enrich, and manage deduplicated ICP leads.`
+    );
+  }
+
+  const workspaceGuidanceBlock = renderPromptTemplate("runtime/workspace-context.md", {
+    identityPayload,
+    subagentSection,
+    companyName: bundle.companyName,
+    productSummary: truncateContextLine(bundle.description),
+    stage: truth.stage,
+    stackSummary:
+      bundle.techStack.length > 0 ? bundle.techStack.join(", ") : "React, Vite, TypeScript",
+    projectMetaLines: projectMetaLines.join("\n"),
+    stageGuardRule,
+    recentMilestonesBlock: recentMilestonesPreview
+      ? `- **Recent Milestones**:\n${recentMilestonesPreview}`
+      : "",
+    authorizedToolsLines: authorizedTools.join("\n"),
+    dashboardSection,
+    blackboardSection: buildBlackboardSectionForRole(canonicalAgentId, primaryInstructions),
+  });
   return `${primaryInstructions}\n\n${workspaceGuidanceBlock}`;
 }

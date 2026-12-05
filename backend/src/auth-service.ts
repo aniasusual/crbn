@@ -57,6 +57,7 @@ export class AuthHttpError extends Error {
 }
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const SESSION_SLIDING_RENEW_AFTER_MS = 60 * 60 * 1000; // Extend TTL once >1h elapsed
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const OAUTH_EXCHANGE_TTL_MS = 60 * 1000; // 60 seconds single-use
 const WS_TICKET_TTL_MS = 30 * 1000; // 30 seconds single-use
@@ -221,9 +222,9 @@ export function validateOAuthRedirectOrigin(rawOrigin: string | null | undefined
 export function buildCorsHeadersForRequest(req: Request): Record<string, string> {
   const origin = req.headers.get("origin");
   const baseHeaders: Record<string, string> = {
-    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers":
-      "Content-Type, Authorization, X-CSRF-Token, X-Requested-With, X-Agenta-Auth-State, X-Agenta-Uid, X-Agenta-Session-Handle, X-Agenta-Access-Token",
+      "Content-Type, Authorization, X-CSRF-Token, X-Requested-With, Idempotency-Key, x-ag-messages-format, x-ag-session-response, X-Agenta-Auth-State, X-Agenta-Uid, X-Agenta-Session-Handle, X-Agenta-Access-Token, X-Agenta-Agent-Id, X-Crbn-Project, X-Crbn-Agent, X-Crbn-Override-Budget, Last-Event-ID, Range",
     "Access-Control-Allow-Private-Network": "true",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "SAMEORIGIN",
@@ -1996,13 +1997,43 @@ export class AuthService {
 
     if (!row) return null;
 
+    let nextExpiresAt = row.expires_at;
+    const renewedTarget = now + SESSION_TTL_MS;
+    const shouldSlideExpiry = renewedTarget - row.expires_at >= SESSION_SLIDING_RENEW_AFTER_MS;
     try {
-      this.db
-        .query("UPDATE auth_sessions SET last_seen_at = ? WHERE id = ?")
-        .run(now, row.session_id);
+      if (shouldSlideExpiry) {
+        this.db
+          .query("UPDATE auth_sessions SET last_seen_at = ?, expires_at = ? WHERE id = ?")
+          .run(now, renewedTarget, row.session_id);
+        nextExpiresAt = renewedTarget;
+      } else {
+        this.db
+          .query("UPDATE auth_sessions SET last_seen_at = ? WHERE id = ?")
+          .run(now, row.session_id);
+      }
     } catch {}
 
-    return this.hydrateSessionJoinRow(row);
+    return this.hydrateSessionJoinRow({
+      ...row,
+      expires_at: nextExpiresAt,
+    });
+  }
+
+  refreshSessionToken(rawToken: string | null | undefined): VerifiedSession | null {
+    const verified = this.verifySessionToken(rawToken);
+    if (!verified) return null;
+    const renewedExpiresAt = Date.now() + SESSION_TTL_MS;
+    try {
+      this.db
+        .query("UPDATE auth_sessions SET last_seen_at = ?, expires_at = ? WHERE id = ?")
+        .run(Date.now(), renewedExpiresAt, verified.sessionId);
+      return {
+        ...verified,
+        expiresAt: renewedExpiresAt,
+      };
+    } catch {
+      return verified;
+    }
   }
 
   extractRawTokenFromRequest(req: Request): {
@@ -2029,19 +2060,31 @@ export class AuthService {
   authenticateHttpRequest(req: Request): VerifiedSession {
     enforceOriginSafety(req, false);
 
-    const { token, via } = this.extractRawTokenFromRequest(req);
-    if (!token) {
+    const primary = this.extractRawTokenFromRequest(req);
+    if (!primary.token) {
       throw new AuthHttpError(401, "Authentication required.", "unauthenticated");
-    }
-
-    const session = this.verifySessionToken(token);
-    if (!session) {
-      throw new AuthHttpError(401, "Session expired or invalid. Please sign in again.", "invalid_session");
     }
 
     const method = req.method.toUpperCase();
     const isStateChanging =
       method === "POST" || method === "PUT" || method === "DELETE" || method === "PATCH";
+
+    let via = primary.via;
+    let session = this.verifySessionToken(primary.token);
+    if (!session && primary.via === "bearer" && !isStateChanging) {
+      const fallbackCookie = parseCookies(req.headers.get("cookie"))[SESSION_COOKIE_NAME];
+      if (fallbackCookie && fallbackCookie !== primary.token) {
+        const cookieSession = this.verifySessionToken(fallbackCookie);
+        if (cookieSession) {
+          session = cookieSession;
+          via = "cookie";
+        }
+      }
+    }
+
+    if (!session) {
+      throw new AuthHttpError(401, "Session expired or invalid. Please sign in again.", "invalid_session");
+    }
 
     if (via === "cookie" && isStateChanging) {
       const csrfHeader = req.headers.get("x-csrf-token");

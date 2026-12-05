@@ -565,7 +565,22 @@ export class TenantGatewayManager {
     }
 
     if (input.customProviders && typeof input.customProviders === "object") {
-      const sanitizedProviders: Record<string, Record<string, unknown>> = {};
+      const modelsPath = path.join(tenantDir, "models.yml");
+      let existingProviders: Record<string, Record<string, unknown>> = {};
+      try {
+        const parsed = yaml.parse(await fs.readFile(modelsPath, "utf-8")) as {
+          providers?: Record<string, Record<string, unknown>>;
+        } | null;
+        if (parsed?.providers && typeof parsed.providers === "object") {
+          existingProviders = { ...parsed.providers };
+        }
+      } catch {}
+      for (const removed of input.replaceProviders || []) {
+        delete existingProviders[removed];
+      }
+      const sanitizedProviders: Record<string, Record<string, unknown>> = {
+        ...existingProviders,
+      };
       for (const [provId, cfg] of Object.entries(input.customProviders)) {
         if (!cfg || typeof cfg !== "object") continue;
         const clone = { ...cfg };
@@ -579,7 +594,6 @@ export class TenantGatewayManager {
         }
         sanitizedProviders[provId] = clone;
       }
-      const modelsPath = path.join(tenantDir, "models.yml");
       await fs.writeFile(
         modelsPath,
         yaml.stringify({ providers: sanitizedProviders }),
@@ -660,6 +674,30 @@ export class TenantGatewayManager {
         availableModelCount: avail.length,
       };
     });
+  }
+
+  async deleteTenant(rawTenantId: string): Promise<boolean> {
+    const tenantId = sanitizeTenantId(rawTenantId);
+    const inflight = this.tenants.get(tenantId);
+    if (inflight) {
+      const rt = await inflight.catch(() => null);
+      try {
+        rt?.close();
+      } catch {}
+    } else {
+      const existing = this.resolvedTenants.get(tenantId);
+      try {
+        existing?.close();
+      } catch {}
+    }
+    this.resolvedTenants.delete(tenantId);
+    this.tenants.delete(tenantId);
+    const tenantDir = path.join(this.dataDir, "tenants", tenantId);
+    if (fsSync.existsSync(tenantDir)) {
+      await fs.rm(tenantDir, { recursive: true, force: true }).catch(() => {});
+      return true;
+    }
+    return Boolean(inflight);
   }
 
   closeAll(): void {

@@ -1431,4 +1431,259 @@ export class GithubService {
       output: pullRes.stdout || "Already up to date.",
     };
   }
+
+  private deploymentUrlCache = new Map<string, { expiresAt: number; url: string | null }>();
+
+  /**
+   * Discovers a live public deployment URL for a connected GitHub repo from either
+   * the repo `homepage` field or the latest GitHub Deployment `environment_url`.
+   */
+  async getProjectDeploymentUrl(projectName: string): Promise<string | null> {
+    const cached = this.deploymentUrlCache.get(projectName);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.url;
+    }
+    try {
+      const token = await this.getToken();
+      if (!token) return null;
+      const project = await this.projectManager.getProject(projectName);
+      const remoteRes = await this.runGit(project.path, ["remote", "get-url", "origin"]);
+      const githubRepo = this.extractGithubRepo(remoteRes.stdout);
+      if (!githubRepo) return null;
+
+      const headers = {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/vnd.github+json",
+        "User-Agent": "80degrees-Studio",
+      };
+      let discovered: string | null = null;
+
+      const depRes = await fetch(
+        `https://api.github.com/repos/${githubRepo}/deployments?per_page=3`,
+        { headers, signal: AbortSignal.timeout(3000) }
+      );
+      if (depRes.ok) {
+        const deps = (await depRes.json()) as Array<{ id?: number }>;
+        if (deps?.[0]?.id) {
+          const stRes = await fetch(
+            `https://api.github.com/repos/${githubRepo}/deployments/${deps[0].id}/statuses?per_page=3`,
+            { headers, signal: AbortSignal.timeout(3000) }
+          );
+          if (stRes.ok) {
+            const statuses = (await stRes.json()) as Array<{
+              state?: string;
+              environment_url?: string;
+            }>;
+            const active = statuses.find((s) => s.state === "success" && s.environment_url);
+            if (active?.environment_url) {
+              discovered = active.environment_url.trim();
+            }
+          }
+        }
+      }
+
+      if (!discovered) {
+        const repoRes = await fetch(`https://api.github.com/repos/${githubRepo}`, {
+          headers,
+          signal: AbortSignal.timeout(3000),
+        });
+        if (repoRes.ok) {
+          const repoData = (await repoRes.json()) as { homepage?: string | null };
+          if (typeof repoData.homepage === "string" && repoData.homepage.trim()) {
+            discovered = repoData.homepage.trim();
+          }
+        }
+      }
+
+      this.deploymentUrlCache.set(projectName, {
+        expiresAt: Date.now() + 5 * 60 * 1000,
+        url: discovered,
+      });
+      return discovered;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Returns GitHub repository release history and recently merged PRs for Release Manager context.
+   * Never exposes OAuth tokens and gracefully degrades when offline or disconnected.
+   */
+  async getProjectReleaseContext(
+    projectName: string,
+    fetchImpl: typeof fetch = globalThis.fetch
+  ): Promise<{
+    connected: boolean;
+    github_repo: string | null;
+    github_url: string | null;
+    latest_releases: Array<{
+      tag_name: string;
+      name: string;
+      published_at: string | null;
+      html_url: string;
+      draft: boolean;
+      prerelease: boolean;
+    }>;
+    recent_merged_prs: Array<{
+      number: number;
+      title: string;
+      merged_at: string;
+      html_url: string;
+      author: string | null;
+    }>;
+  }> {
+    try {
+      const project = await this.projectManager.getProject(projectName);
+      const remoteRes = await this.runGit(project.path, ["remote", "get-url", "origin"]);
+      const githubRepo = this.extractGithubRepo(remoteRes.stdout);
+      if (!githubRepo) {
+        return {
+          connected: false,
+          github_repo: null,
+          github_url: null,
+          latest_releases: [],
+          recent_merged_prs: [],
+        };
+      }
+      const token = await this.getToken();
+      const headers: Record<string, string> = {
+        Accept: "application/vnd.github+json",
+        "User-Agent": "80degrees-Studio",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      };
+
+      const [relRes, prRes] = await Promise.all([
+        fetchImpl(`https://api.github.com/repos/${githubRepo}/releases?per_page=8`, {
+          headers,
+          signal: AbortSignal.timeout(4000),
+        }).catch(() => null),
+        fetchImpl(
+          `https://api.github.com/repos/${githubRepo}/pulls?state=closed&sort=updated&direction=desc&per_page=15`,
+          {
+            headers,
+            signal: AbortSignal.timeout(4000),
+          }
+        ).catch(() => null),
+      ]);
+
+      const rawReleases = relRes && relRes.ok ? ((await relRes.json().catch(() => [])) as Array<Record<string, unknown>>) : [];
+      const rawPrs = prRes && prRes.ok ? ((await prRes.json().catch(() => [])) as Array<Record<string, unknown>>) : [];
+
+      const latest_releases = Array.isArray(rawReleases)
+        ? rawReleases.slice(0, 8).map((r) => ({
+            tag_name: String(r.tag_name || ""),
+            name: String(r.name || r.tag_name || ""),
+            published_at: typeof r.published_at === "string" ? r.published_at : null,
+            html_url: String(r.html_url || `https://github.com/${githubRepo}/releases`),
+            draft: Boolean(r.draft),
+            prerelease: Boolean(r.prerelease),
+          }))
+        : [];
+
+      const recent_merged_prs = Array.isArray(rawPrs)
+        ? rawPrs
+            .filter((p) => typeof p.merged_at === "string" && Boolean(p.merged_at))
+            .slice(0, 10)
+            .map((p) => ({
+              number: Number(p.number || 0),
+              title: String(p.title || ""),
+              merged_at: String(p.merged_at || ""),
+              html_url: String(p.html_url || `https://github.com/${githubRepo}/pulls`),
+              author:
+                p.user && typeof p.user === "object" && "login" in p.user
+                  ? String((p.user as Record<string, unknown>).login || "")
+                  : null,
+            }))
+        : [];
+
+      return {
+        connected: Boolean(token && (relRes?.ok || prRes?.ok)),
+        github_repo: githubRepo,
+        github_url: `https://github.com/${githubRepo}`,
+        latest_releases,
+        recent_merged_prs,
+      };
+    } catch {
+      return {
+        connected: false,
+        github_repo: null,
+        github_url: null,
+        latest_releases: [],
+        recent_merged_prs: [],
+      };
+    }
+  }
+
+  /**
+   * Creates a GitHub Release on the connected repository after Founder Red-Gate approval.
+   */
+  async createProjectRelease(
+    projectName: string,
+    input: {
+      tagName: string;
+      name?: string;
+      body: string;
+      targetCommitish?: string;
+      draft?: boolean;
+      prerelease?: boolean;
+    },
+    fetchImpl: typeof fetch = globalThis.fetch
+  ): Promise<{
+    success: boolean;
+    github_repo: string;
+    release_id: number;
+    tag_name: string;
+    name: string;
+    html_url: string;
+    draft: boolean;
+    prerelease: boolean;
+  }> {
+    const tagName = String(input.tagName || "").trim();
+    if (!tagName || tagName.startsWith("-") || !/^[A-Za-z0-9._/-]{1,128}$/.test(tagName)) {
+      throw new Error(`Invalid release tag name "${tagName}".`);
+    }
+    const token = await this.getToken();
+    if (!token) {
+      throw new Error("GitHub is not connected. Connect GitHub before publishing a release.");
+    }
+    const project = await this.projectManager.getProject(projectName);
+    const remoteRes = await this.runGit(project.path, ["remote", "get-url", "origin"]);
+    const githubRepo = this.extractGithubRepo(remoteRes.stdout);
+    if (!githubRepo) {
+      throw new Error(`Project "${projectName}" does not have a GitHub origin remote configured.`);
+    }
+
+    const res = await fetchImpl(`https://api.github.com/repos/${githubRepo}/releases`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "User-Agent": "80degrees-Studio",
+      },
+      body: JSON.stringify({
+        tag_name: tagName,
+        name: (input.name || tagName).trim(),
+        body: String(input.body || ""),
+        ...(input.targetCommitish?.trim() ? { target_commitish: input.targetCommitish.trim() } : {}),
+        draft: Boolean(input.draft),
+        prerelease: Boolean(input.prerelease),
+      }),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new Error(`GitHub Release creation failed (${res.status}): ${errText}`);
+    }
+    const created = (await res.json()) as Record<string, unknown>;
+    return {
+      success: true,
+      github_repo: githubRepo,
+      release_id: Number(created.id || 0),
+      tag_name: String(created.tag_name || tagName),
+      name: String(created.name || input.name || tagName),
+      html_url: String(created.html_url || `https://github.com/${githubRepo}/releases/tag/${tagName}`),
+      draft: Boolean(created.draft),
+      prerelease: Boolean(created.prerelease),
+    };
+  }
 }

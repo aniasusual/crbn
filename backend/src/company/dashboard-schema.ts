@@ -1,5 +1,5 @@
 import type { ResolvedAgentMeta } from "./templates";
-import { getCompanyRoster, isValidUuid } from "./templates";
+import { BASELINE_COMPANY_AGENTS, getCompanyRoster, isValidUuid } from "./templates";
 
 export const DASHBOARD_DEPARTMENTS = [
   "hq",
@@ -131,42 +131,38 @@ export const DEPARTMENT_DESCRIPTORS: Record<DashboardDepartment, DepartmentDescr
     title: "Product & Design",
     subtitle: "PRDs, Roadmap Priorities, UI/UX Specs & User Research",
     candidateAgentIds: [
+      "product",
       "lead-product",
       "lead.product",
-      "product",
       "prod-spec-writer",
       "ops",
     ],
-    specialistLabels: [
-      "Spec Writer",
-      "UI/UX Designer",
-      "Market Researcher",
-      "Product Analyst",
-    ],
+    specialistLabels: ["Market Research", "PRD & Specs", "ICP & Brand"],
   },
   growth: {
     department: "growth",
     title: "Growth & Launch",
     subtitle: "Acquisition Loops, Launch Kits, SEO & Lifecycle Campaigns",
     candidateAgentIds: [
+      "growth",
       "lead-growth",
       "lead.growth",
-      "growth",
       "copywriter",
+      "creative",
       "ops",
     ],
     specialistLabels: [
-      "SEO Strategist",
-      "Social Manager",
-      "Lifecycle Email",
-      "Paid CRO",
+      "SEO & Social Intel",
+      "Social & Email Copy",
+      "Demo Video & Ad Studio",
+      "Release Notes",
     ],
   },
   sales: {
     department: "sales",
     title: "Sales & Pipeline",
     subtitle: "ICP Prospecting, Outbound Sequences & Deal Proposals",
-    candidateAgentIds: ["lead-sales", "lead.sales", "sales", "ops"],
+    candidateAgentIds: ["sales", "lead-sales", "lead.sales", "ops"],
     specialistLabels: ["Lead Prospector", "Outbound SDR", "Deal & Proposal"],
   },
   support: {
@@ -174,9 +170,9 @@ export const DEPARTMENT_DESCRIPTORS: Record<DashboardDepartment, DepartmentDescr
     title: "Customer & Support",
     subtitle: "Support Triage, Bug Escalations, CSAT & Retention",
     candidateAgentIds: [
+      "support",
       "lead-customer",
       "lead.customer",
-      "support",
       "customer",
       "ops",
     ],
@@ -187,18 +183,13 @@ export const DEPARTMENT_DESCRIPTORS: Record<DashboardDepartment, DepartmentDescr
     title: "Finance & Ops",
     subtitle: "Unit Economics, Spend Controls, RevOps & Compliance",
     candidateAgentIds: [
+      "finance",
       "lead-finance-ops",
       "lead.finance_ops",
-      "finance",
       "billing",
       "ops",
     ],
-    specialistLabels: [
-      "Billing & RevOps",
-      "Bookkeeper",
-      "Legal & Privacy",
-      "Vendor Ops",
-    ],
+    specialistLabels: ["Billing & MRR", "Unit Economics", "Legal & Privacy"],
   },
 };
 
@@ -210,6 +201,7 @@ const DEPARTMENT_ALIASES: Record<string, DashboardDepartment> = {
   "chief-of-staff": "hq",
   product: "product",
   prod: "product",
+  prd: "product",
   "lead-product": "product",
   "lead.product": "product",
   design: "product",
@@ -219,6 +211,9 @@ const DEPARTMENT_ALIASES: Record<string, DashboardDepartment> = {
   "lead.growth": "growth",
   copywriter: "growth",
   seo: "growth",
+  creative: "growth",
+  cr: "growth",
+  video: "growth",
   sales: "sales",
   "lead-sales": "sales",
   "lead.sales": "sales",
@@ -230,6 +225,8 @@ const DEPARTMENT_ALIASES: Record<string, DashboardDepartment> = {
   cs: "support",
   finance: "finance",
   "finance-ops": "finance",
+  fin: "finance",
+  billing: "finance",
   "finance_ops": "finance",
   "lead-finance-ops": "finance",
   "lead.finance_ops": "finance",
@@ -255,12 +252,10 @@ export function isValidDashboardDepartment(
 }
 
 /**
- * Canonical path inside the owning Agenta agent's durable mount (`agent-files/`).
- * Uses `dashboards/<dept>.json` so multiple departments never collide even when
- * sharing `ops` as a Stage-1 fallback mount before dedicated Lead workflows unlock.
+ * Canonical workspace-relative path for a department dashboard (`company/dashboards/<dept>.json`).
  */
 export function dashboardMountPathFor(dept: DashboardDepartment): string {
-  return `dashboards/${dept}.json`;
+  return `company/dashboards/${dept}.json`;
 }
 
 /**
@@ -273,10 +268,23 @@ export function primaryDashboardForAgentId(
   const raw = agentIdOrSlug.trim().toLowerCase();
   const candidates = [raw, raw.replace(/-[a-z0-9]{6,12}$/, "")];
   for (const lower of candidates) {
+    const matchedTpl = BASELINE_COMPANY_AGENTS.find(
+      (tpl) =>
+        tpl.id.toLowerCase() === lower ||
+        Boolean(tpl.templateKey && tpl.templateKey.toLowerCase() === lower)
+    );
+    if (matchedTpl && matchedTpl.department !== "engineering") {
+      return matchedTpl.department;
+    }
     if (lower === "ops" || lower === "cos" || lower === "weekly-report") {
       return "hq";
     }
-    if (lower === "lead-product" || lower === "lead.product" || lower === "product") {
+    if (
+      lower === "product" ||
+      lower === "prd" ||
+      lower === "lead-product" ||
+      lower === "lead.product"
+    ) {
       return "product";
     }
     if (
@@ -284,7 +292,8 @@ export function primaryDashboardForAgentId(
       lower === "lead.growth" ||
       lower === "growth" ||
       lower === "seo-content-agent" ||
-      lower === "copywriter"
+      lower === "copywriter" ||
+      lower === "creative"
     ) {
       return "growth";
     }
@@ -305,9 +314,10 @@ export function primaryDashboardForAgentId(
       return "support";
     }
     if (
+      lower === "finance" ||
+      lower === "fin" ||
       lower === "lead-finance-ops" ||
-      lower === "lead.finance_ops" ||
-      lower === "finance"
+      lower === "lead.finance_ops"
     ) {
       return "finance";
     }
@@ -329,6 +339,15 @@ export function resolveDepartmentOwnerAgent(
     (ag) => !ag.isEngineering && ag.id !== "engineering"
   );
   if (roster.length === 0) return undefined;
+
+  // 0. Dynamic department match from live roster / BASELINE_COMPANY_AGENTS
+  const directDeptOwner = roster.find(
+    (ag) =>
+      isValidUuid(ag.workflowId) &&
+      ag.department?.toLowerCase() === dept &&
+      (!ag.parentId || ag.parentId === "ops" || ag.parentId === "founder")
+  );
+  if (directDeptOwner) return directDeptOwner;
 
   // 1. Prefer candidates that actually have a provisioned Agenta workflow UUID
   for (const candidateId of descriptor.candidateAgentIds) {
@@ -609,7 +628,7 @@ export function buildSeedDashboard(
   ownerAgentId?: string
 ): DepartmentDashboard {
   const cleanCompany = (companyName || "Workspace").trim();
-  const cleanDesc = (projectDescription || `Software application for ${cleanCompany}`).trim();
+  const _cleanDesc = (projectDescription || `Software application for ${cleanCompany}`).trim();
   const nowIso = new Date().toISOString();
   const descriptor = DEPARTMENT_DESCRIPTORS[dept];
   const resolvedOwner = ownerAgentId || descriptor.candidateAgentIds[0] || "ops";
@@ -621,7 +640,7 @@ export function buildSeedDashboard(
         title: `${cleanCompany} · Executive HQ`,
         subtitle: descriptor.subtitle,
         updatedAt: nowIso,
-        summary: `Executive command center for ${cleanCompany}. Chat with Chief of Staff on the left to coordinate departments in parallel.`,
+        summary: `Cross-department priorities, approvals, and release health for ${cleanCompany}.`,
         mountFilePath: dashboardMountPathFor("hq"),
         ownerAgentId: resolvedOwner,
         kpis: [
@@ -670,12 +689,6 @@ export function buildSeedDashboard(
               },
             ],
           },
-          {
-            id: "hq-brief",
-            type: "markdown",
-            title: "Executive Briefing",
-            content: `**${cleanCompany}** — ${cleanDesc}\n\nSend a goal in the chat panel to have **Chief of Staff** coordinate Engineering, Product, Growth, Sales, Support, and Finance together.`,
-          },
         ],
       };
 
@@ -685,7 +698,7 @@ export function buildSeedDashboard(
         title: "Product & Design",
         subtitle: descriptor.subtitle,
         updatedAt: nowIso,
-        summary: `Product specs, user research, and UI/UX review board for ${cleanCompany}.`,
+        summary: `Roadmap priorities, product specs, and UX reviews for ${cleanCompany}.`,
         mountFilePath: dashboardMountPathFor("product"),
         ownerAgentId: resolvedOwner,
         kpis: [
@@ -720,12 +733,6 @@ export function buildSeedDashboard(
               },
             ],
           },
-          {
-            id: "prod-spec-preview",
-            type: "markdown",
-            title: "Latest Product Spec",
-            content: `Mention \`@Product\` in chat to draft a PRD, user flow, or UI critique for **${cleanCompany}**.`,
-          },
         ],
       };
 
@@ -735,7 +742,7 @@ export function buildSeedDashboard(
         title: "Growth & Launch",
         subtitle: descriptor.subtitle,
         updatedAt: nowIso,
-        summary: `Launch campaigns, SEO strategy, social posts, and lifecycle emails for ${cleanCompany}.`,
+        summary: `Launch assets, acquisition channels, and SEO readiness for ${cleanCompany}.`,
         mountFilePath: dashboardMountPathFor("growth"),
         ownerAgentId: resolvedOwner,
         kpis: [
@@ -791,7 +798,7 @@ export function buildSeedDashboard(
         title: "Sales & Pipeline",
         subtitle: descriptor.subtitle,
         updatedAt: nowIso,
-        summary: `Ideal customer profile, prospect lists, and outbound sequences for ${cleanCompany}.`,
+        summary: `Target account pipeline and outbound sequences for ${cleanCompany}.`,
         mountFilePath: dashboardMountPathFor("sales"),
         ownerAgentId: resolvedOwner,
         kpis: [
@@ -800,15 +807,6 @@ export function buildSeedDashboard(
           { id: "proposals", label: "Deal Templates", value: "Ready", status: "on_track" },
         ],
         sections: [
-          {
-            id: "sales-pipeline",
-            type: "table",
-            title: "Target Account Pipeline",
-            columns: ["Segment / Account", "Buyer Persona", "Stage"],
-            rows: [
-              ["Early Adopter Teams", "Founder / Dept Head", "Define ICP with @Sales"],
-            ],
-          },
           {
             id: "sales-actions",
             type: "checklist",
@@ -838,7 +836,7 @@ export function buildSeedDashboard(
         title: "Customer & Support",
         subtitle: descriptor.subtitle,
         updatedAt: nowIso,
-        summary: `Customer FAQ coverage, bug triage escalations, and onboarding health for ${cleanCompany}.`,
+        summary: `Support escalations, bug triage, and help documentation for ${cleanCompany}.`,
         mountFilePath: dashboardMountPathFor("support"),
         ownerAgentId: resolvedOwner,
         kpis: [
@@ -876,7 +874,7 @@ export function buildSeedDashboard(
         title: "Finance & Ops",
         subtitle: descriptor.subtitle,
         updatedAt: nowIso,
-        summary: `Unit economics, AI/cloud spend guardrails, billing health, and launch compliance for ${cleanCompany}.`,
+        summary: `Daily spend guardrails, pricing tiers, and legal compliance for ${cleanCompany}.`,
         mountFilePath: dashboardMountPathFor("finance"),
         ownerAgentId: resolvedOwner,
         kpis: [

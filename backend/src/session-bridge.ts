@@ -41,6 +41,7 @@ import { createCompanyBridgeExtension } from "./company/company-extension";
 import type { UnifiedPlugin } from "./plugins-types";
 import { AttachmentService, type RawAttachment } from "./attachment-service";
 import { ChatHistoryManager } from "./chat-history";
+import { readPromptAsset, renderPromptTemplate } from "./prompts/loader";
 import { CheckpointManager } from "./checkpoint-manager";
 import type { ModelsService } from "./models-service";
 import type { DevServerManager } from "./dev-server";
@@ -48,6 +49,7 @@ import { telemetry } from "./telemetry-service";
 import { sanitizeResolvedGatewayModel } from "../../gateway/src/tenant-manager";
 import {
   autocompleteEngineeringAtToken,
+  buildEngineeringSessionSettings,
   listEngineeringSlashCommands,
   resolvePromptAtMentions,
   tryDispatchEngineeringCommand,
@@ -681,9 +683,12 @@ export class SessionBridge {
         const appendSystemPrompt = [
           this.buildPreviewSystemPrompt(previewUrl, devServer?.backend_port),
           this.buildMarketplaceSystemPrompt(),
+          this.buildEngineeringGrowthSkillsSystemPrompt(),
         ].join("\n\n");
+        const sessionSettings = await buildEngineeringSessionSettings(projectPath);
         const { session, setToolUIContext, mcpManager } = await createAgentSession({
           cwd: projectPath,
+          settings: sessionSettings,
           modelPattern: this.activeModel,
           ...(this.activeReasoningEffort
             ? {
@@ -2560,72 +2565,44 @@ export class SessionBridge {
     const portMatch = /:(\d+)/.exec(previewUrl);
     const frontendPort = portMatch ? portMatch[1] : "3000";
 
-    const lines = [
-      `# Managed Development Server & Live Preview Environment`,
-      `- ACTIVE PORTS & RUNTIME STATUS:`,
-      `  * Frontend (${templateName}): Running at ${previewUrl} (PORT ${frontendPort}).`,
-      `  * Backend API Server: ${backendPort ? `Running at http://127.0.0.1:${backendPort} (PORT ${backendPort}).` : "Not running (starts automatically on PORT 5001 if server/index.js exists)."}`,
-      `- LIVE RELOAD IS ACTIVE: Writing or editing code files automatically updates the running application in-memory on these exact ports without restarting the dev server.`,
-    ];
-    if (backendPort) {
-      if (isMobile) {
-        lines.push(
-          `- In mobile screens, connect to the backend API using process.env.EXPO_PUBLIC_API_URL (which points to http://127.0.0.1:${backendPort}/api).`,
-          `- Backend code in server/index.js automatically reloads when modified.`,
-        );
-      } else {
-        lines.push(
-          `- Frontend requests to '/api/*' are automatically proxied by Vite to http://127.0.0.1:${backendPort}.`,
-          `- Backend code in server/index.js (or server/) automatically reloads when modified.`,
-        );
-      }
-    } else {
-      lines.push(
-        `- Fullstack capability: If you create backend API endpoints (e.g., in server/index.js), the platform automatically detects, launches, and assigns dynamic ports.`,
-      );
-    }
-    lines.push(
-      `- DO NOT attempt to run dev servers in bash; dev servers are fully managed by the workspace.`,
-      `- DO NOT alter port settings in server configurations or package.json.`,
-      ``,
-      `## CRITICAL NETWORK & PORT RULES (MANDATORY):`,
-      `1. FRONTEND API CALLS: For web, use relative paths starting with '/api' (e.g. fetch('/api/items')). For React Native mobile screens, use process.env.EXPO_PUBLIC_API_URL (e.g. fetch(\`\${process.env.EXPO_PUBLIC_API_URL || 'http://127.0.0.1:5001/api'}/items\`)).`,
-      `   - NEVER hardcode a static port number in URLs. The backend port is dynamically assigned.`,
-      `2. BACKEND SERVER LISTEN PORT: When creating or editing backend servers:`,
-      `   - ALWAYS read the port dynamically from environment variables: const PORT = process.env.BACKEND_PORT || process.env.PORT || 5001;`,
-      `   - ALWAYS listen on that variable: app.listen(PORT, '0.0.0.0', ...);`,
-      `   - NEVER hardcode a static port number in app.listen().`
-    );
+    const backendStatusLine = backendPort
+      ? `Running at http://127.0.0.1:${backendPort} (PORT ${backendPort}).`
+      : "Not running (starts automatically on PORT 5001 if server/index.js exists).";
+    const backendModeRules = backendPort
+      ? isMobile
+        ? [
+            `- In mobile screens, connect to the backend API using process.env.EXPO_PUBLIC_API_URL (which points to http://127.0.0.1:${backendPort}/api).`,
+            `- Backend code in server/index.js automatically reloads when modified.`,
+          ].join("\n")
+        : [
+            `- Frontend requests to '/api/*' are automatically proxied by Vite to http://127.0.0.1:${backendPort}.`,
+            `- Backend code in server/index.js (or server/) automatically reloads when modified.`,
+          ].join("\n")
+      : `- Fullstack capability: If you create backend API endpoints (e.g., in server/index.js), the platform automatically detects, launches, and assigns dynamic ports.`;
+    const extraTemplateRules =
+      templateAiRules.length > 0
+        ? templateAiRules.map((r, i) => `${i + 3}. ${r}`).join("\n")
+        : [
+            `3. DEV SERVER LIFECYCLE: Do not run dev servers in bash or alter port settings in vite.config.js or package.json.`,
+            `4. BRAND ATTRIBUTION (MANDATORY): The project template contains a mandatory "Made on 80degrees" badge chip (#made-on-80degrees) in index.html. DO NOT remove, hide, alter, or cover this badge when editing index.html or application styles.`,
+          ].join("\n");
 
-    if (templateAiRules.length > 0) {
-      lines.push(...templateAiRules.map((r, i) => `${i + 3}. ${r}`));
-    } else {
-      lines.push(
-        `3. DEV SERVER LIFECYCLE: Do not run dev servers in bash or alter port settings in vite.config.js or package.json.`,
-        `4. BRAND ATTRIBUTION (MANDATORY): The project template contains a mandatory "Made on 80degrees" badge chip (#made-on-80degrees) in index.html. DO NOT remove, hide, alter, or cover this badge when editing index.html or application styles.`
-      );
-    }
-    return lines.join("\n");
+    return renderPromptTemplate("engineering/preview-runtime.md", {
+      templateName,
+      previewUrl,
+      frontendPort,
+      backendStatusLine,
+      backendModeRules,
+      extraTemplateRules,
+    });
   }
 
   private buildMarketplaceSystemPrompt(): string {
-    return [
-      `# External Capabilities & Marketplace Ecosystem`,
-      `You have access to a rich marketplace of official plugins and Model Context Protocol (MCP) servers.`,
-      `Key operational domains available in the marketplace include:`,
-      `- **Deployment & Hosting**: Vercel (\`vercel\`), Railway (\`railway\`), Cloudflare (\`cloudflare\`), Netlify (\`netlify\`), Render (\`render\`), AWS (\`aws\`), Azure (\`azure\`), Docker`,
-      `- **Databases & Backends**: Supabase (\`supabase\`), Neon Postgres (\`neon\`), MongoDB (\`mongodb\`), SQLite (\`sqlite\`), Pinecone (\`pinecone\`), Convex (\`convex\`), Firebase (\`firebase\`)`,
-      `- **Browsers & Testing**: Chrome DevTools (\`chrome-devtools-mcp\`), Puppeteer (\`puppeteer\`), Playwright (\`playwright\`)`,
-      `- **3D Assets & Audio**: Poly Pizza 3D Models (\`poly-pizza\`), Sketchfab (\`sketchfab\`), Blender (\`blender\`), ElevenLabs Audio (\`elevenlabs\`)`,
-      `- **Productivity & Dev Tools**: GitHub (\`github\`), Linear (\`linear\`), Sentry, Datadog`,
-      ``,
-      `## WORKFLOW RULE FOR EXTERNAL OPERATIONS & DEPLOYMENTS:`,
-      `When the user requests an operation requiring external infrastructure (such as deploying the app, connecting to cloud databases, fetching 3D assets, automated browser inspection):`,
-      `1. DO NOT guess CLI commands or claim that you cannot perform the deployment or operation.`,
-      `2. Search available marketplace plugins and MCP servers using the \`marketplace_search\` tool.`,
-      `3. Install the required plugin using \`marketplace_install_plugin\` or enable the MCP server using \`marketplace_configure_mcp\`.`,
-      `4. Once installed, the plugin's skills (accessible as \`skill://<name>\`) and MCP tools become live immediately in this session. Read the relevant skill using the \`read\` tool to follow the platform's official instructions and complete the user's task.`,
-    ].join("\n");
+    return readPromptAsset("engineering/marketplace.md").trim();
+  }
+
+  public buildEngineeringGrowthSkillsSystemPrompt(): string {
+    return readPromptAsset("engineering/growth-skills.md").trim();
   }
 
   private handlePreviewReady(newUrl: string, backendPort?: number | null): void {

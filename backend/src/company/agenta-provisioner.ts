@@ -1,9 +1,15 @@
 import * as crypto from "node:crypto";
+import * as fs from "node:fs/promises";
+import * as fsSync from "node:fs";
+import * as path from "node:path";
 import {
+  BASELINE_COMPANY_AGENTS,
   buildLiveAgentLookupMap,
   deriveAgentInitials,
   deriveCustomAgentColor,
   deriveCustomAgentRoleKey,
+  getDefaultSubagentIdsForParent,
+  inferDepartmentFromCategory,
   isValidUuid,
   LOCAL_ENGINEERING_UUID,
   matchBaselineAgentTemplate,
@@ -15,20 +21,30 @@ import { logCompany } from "./logger";
 import { getCoreDb, getTokensDb, isPostgresConfigured } from "./db";
 
 import {
-  buildBlackboardCliScript,
   mergeCompanyContextIntoAgentsMd,
   type ProjectContextBundle,
-  type SyncableMountFile,
 } from "./project-context";
+import {
+  agentaUpstreamCircuitBreaker,
+  isUpstreamGatewayFailureStatus,
+} from "./agenta-circuit-breaker";
+import {
+  cloneInlineAgentSkills,
+  mergeDefaultAgentSkills,
+  stripConflictingStockTemplateSkills,
+  type InlineAgentSkill,
+} from "./company-skills";
 import {
   buildSeedDashboard,
   DASHBOARD_DEPARTMENTS,
   dashboardMountPathFor,
+  normalizeDashboard,
+  primaryDashboardForAgentId,
   resolveDepartmentOwnerAgent,
 } from "./dashboard-schema";
-const DEFAULT_AGENTA_API_URL = process.env.AGENTA_API_URL || "http://localhost/api";
+export const DEFAULT_AGENTA_API_URL = process.env.AGENTA_API_URL || "http://localhost/api";
 const DEFAULT_AGENTA_WEB_URL = process.env.AGENTA_WEB_URL || "http://localhost";
-const DEFAULT_AGENTA_AUTH_KEY =
+export const DEFAULT_AGENTA_AUTH_KEY =
   process.env.AGENTA_AUTH_KEY ||
   "6755f8222e0a982a6a1d1d129529abcdab5ac5c45c1dc11fe32e6be52c71fb33";
 const DEFAULT_POSTGRES_CORE =
@@ -109,6 +125,11 @@ interface ExistingWorkflowArtifactRow {
         key?: string;
       };
     };
+    crbn?: {
+      department?: string;
+      parentId?: string;
+      category?: string;
+    };
   } | null;
 }
 
@@ -166,10 +187,17 @@ export function workflowRowToAgentMeta(
 
   if (baseTpl && isBaselineInstance) {
     const rawName = (row.name || "").trim();
+    const tplKeyLower = baseTpl.templateKey.trim().toLowerCase();
+    const idLower = baseTpl.id.toLowerCase();
+    const rawLower = rawName.toLowerCase();
     const isGenericSlugName =
       !rawName ||
-      rawName.toLowerCase() === baseTpl.templateKey.toLowerCase() ||
-      rawName.toLowerCase().startsWith(`${baseTpl.templateKey.toLowerCase()}-`);
+      rawLower === idLower ||
+      rawLower.startsWith(`${idLower}-`) ||
+      Boolean(
+        tplKeyLower &&
+          (rawLower === tplKeyLower || rawLower.startsWith(`${tplKeyLower}-`))
+      );
     const effectiveName = isGenericSlugName ? baseTpl.name : rawName;
     const wasRenamed = effectiveName.toLowerCase() !== baseTpl.name.toLowerCase();
     return {
@@ -177,12 +205,14 @@ export function workflowRowToAgentMeta(
       name: effectiveName,
       role: (row.description || "").trim() || baseTpl.role,
       category: baseTpl.category,
+      department: baseTpl.department,
+      parentId: baseTpl.parentId,
       initials: wasRenamed ? deriveAgentInitials(effectiveName) : baseTpl.initials,
       color: baseTpl.color,
       model: baseTpl.model,
       starterPrompts: baseTpl.starterPrompts,
       workflowId: row.id,
-      slug: row.slug || baseTpl.templateKey,
+      slug: row.slug || baseTpl.templateKey || baseTpl.id,
       templateKey: baseTpl.templateKey,
       isCustom: false,
       isEngineering: false,
@@ -191,11 +221,31 @@ export function workflowRowToAgentMeta(
 
   const customId = deriveCustomAgentRoleKey(row.name, row.slug, row.id);
   const customName = (row.name || row.slug || customId).trim();
+  const crbnMeta =
+    row.meta && typeof row.meta === "object" && row.meta.crbn && typeof row.meta.crbn === "object"
+      ? row.meta.crbn
+      : undefined;
+  const metaCategory =
+    typeof crbnMeta?.category === "string" && crbnMeta.category.trim()
+      ? crbnMeta.category.trim()
+      : undefined;
+  const metaDepartment =
+    typeof crbnMeta?.department === "string" && crbnMeta.department.trim()
+      ? inferDepartmentFromCategory(metaCategory, crbnMeta.department)
+      : metaCategory
+      ? inferDepartmentFromCategory(metaCategory)
+      : undefined;
+  const metaParentId =
+    typeof crbnMeta?.parentId === "string" && crbnMeta.parentId.trim()
+      ? crbnMeta.parentId.trim()
+      : undefined;
   return {
     id: customId,
     name: customName,
     role: (row.description || "").trim() || "Custom Specialist Agent",
-    category: "Custom",
+    category: metaCategory || "Custom",
+    ...(metaDepartment ? { department: metaDepartment } : {}),
+    ...(metaParentId ? { parentId: metaParentId } : {}),
     initials: deriveAgentInitials(customName, row.slug),
     color: deriveCustomAgentColor(row.id || customId),
     model: undefined,
@@ -240,26 +290,50 @@ export function buildSubagentReferenceTools(
       },
     });
   }
-
-  // 1-Hop Star Topology: Only Chief of Staff ("ops") attaches specialists as Subagents
-  if (parentAgentId !== "ops") {
+  const allowedChildIds = getDefaultSubagentIdsForParent(parentAgentId, liveAgents);
+  if (!allowedChildIds || allowedChildIds.length === 0) {
     return nonReferenceTools;
+  }
+
+  const orderedTargets: ResolvedAgentMeta[] = [];
+  for (const childId of allowedChildIds) {
+    const found = liveAgents.find(
+      (ag) =>
+        ag &&
+        !ag.isEngineering &&
+        ag.id !== "engineering" &&
+        ag.id.toLowerCase() === childId.toLowerCase()
+    );
+    if (found) {
+      orderedTargets.push(found);
+    }
   }
 
   const seenSlugs = new Set<string>();
   const subagentRefs: Array<Record<string, unknown>> = [];
-  for (const ag of liveAgents) {
-    if (!ag || ag.id === "ops" || ag.isEngineering || ag.id === "engineering") continue;
+  for (const ag of orderedTargets) {
     const slug = (ag.slug || ag.templateKey || ag.id || "").trim();
     if (!slug || seenSlugs.has(slug)) continue;
     seenSlugs.add(slug);
 
-    const defaultDesc = `Delegate to ${ag.name} (${ag.role}). Pass a clear task or question in messages.`;
+    const legacyDefaultDesc = `Delegate to ${ag.name} (${ag.role}). Pass a clear task or question in messages.`;
+    const childIds = getDefaultSubagentIdsForParent(ag.id, liveAgents) || [];
+    const childNames = childIds
+      .map((cid) =>
+        liveAgents.find(
+          (c) => c && !c.isEngineering && c.id.toLowerCase() === cid.toLowerCase()
+        )?.name
+      )
+      .filter((n): n is string => Boolean(n));
+    const teamClause =
+      childNames.length > 0 ? `; orchestrates ${childNames.join(", ")}` : "";
+    const defaultDesc = `Delegate to ${ag.name} (${ag.role}${teamClause}). Pass a clear task or question in messages.`;
+    const prevDesc = existingRefDescriptions.get(slug);
     subagentRefs.push({
       type: "reference",
       ref_by: "variant",
       slug,
-      description: existingRefDescriptions.get(slug) || defaultDesc,
+      description: prevDesc && prevDesc !== legacyDefaultDesc ? prevDesc : defaultDesc,
       input_schema: {
         type: "object",
         properties: {
@@ -286,6 +360,34 @@ function randSlug(length = 8): string {
   return result;
 }
 
+export function extractAdminMintedApiKey(keyData: unknown): string | undefined {
+  if (!keyData || typeof keyData !== "object" || !("accounts" in keyData)) {
+    return undefined;
+  }
+  const accountsRaw = keyData.accounts;
+  if (!accountsRaw || typeof accountsRaw !== "object") return undefined;
+
+  const entries: unknown[] = Array.isArray(accountsRaw)
+    ? accountsRaw
+    : Object.values(accountsRaw);
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object" || !("api_keys" in entry)) continue;
+    const apiKeys = entry.api_keys;
+    if (!apiKeys || typeof apiKeys !== "object" || !("key" in apiKeys)) continue;
+    const rawKey = apiKeys.key;
+    if (typeof rawKey === "string" && rawKey.trim()) {
+      return rawKey.trim();
+    }
+    if (rawKey && typeof rawKey === "object" && "value" in rawKey) {
+      const val = rawKey.value;
+      if (typeof val === "string" && val.trim()) {
+        return val.trim();
+      }
+    }
+  }
+  return undefined;
+}
+
 export class AgentaProvisioner {
   private webUrl: string;
   private authKey: string;
@@ -295,8 +397,6 @@ export class AgentaProvisioner {
   }
 
   private activeProvisions = new Map<string, Promise<AgentaProvisionResult>>();
-  private syncedMountHashes = new Map<string, string>();
-  private agentMountIds = new Map<string, string>();
   private projectCredentials = new Map<
     string,
     { apiKey?: string; userId?: string; accessToken?: string }
@@ -305,6 +405,25 @@ export class AgentaProvisioner {
     string,
     { expiresAt: number; agents: ResolvedAgentMeta[] }
   >();
+  private onAvailableListeners = new Set<() => void>();
+
+  onAgentaAvailable(listener: () => void): void {
+    this.onAvailableListeners.add(listener);
+  }
+
+  private notifyAgentaAvailable(): void {
+    for (const listener of this.onAvailableListeners) {
+      try {
+        listener();
+      } catch {}
+    }
+  }
+
+  evictProjectCaches(agentaProjectId?: string): void {
+    if (!agentaProjectId) return;
+    this.projectCredentials.delete(agentaProjectId);
+    this.liveRosterCache.delete(agentaProjectId);
+  }
 
   constructor() {
     this.webUrl = DEFAULT_AGENTA_WEB_URL.replace(/\/$/, "");
@@ -318,13 +437,17 @@ export class AgentaProvisioner {
     try {
       const res = await fetch(`${this.apiUrl}/health`, { signal: AbortSignal.timeout(1500) });
       logCompany("Provisioner", `Checked Agenta API health at ${this.apiUrl}/health -> HTTP ${res.status}`);
-      return res.status < 500;
+      const ok = res.status < 500;
+      if (ok) this.notifyAgentaAvailable();
+      return ok;
     } catch (err) {
       logCompany("Provisioner", `Agenta API /health failed: ${err instanceof Error ? err.message : String(err)}, testing web URL...`);
       try {
         const res2 = await fetch(`${this.webUrl}/m`, { signal: AbortSignal.timeout(1500) });
         logCompany("Provisioner", `Checked Agenta Web URL at ${this.webUrl}/m -> HTTP ${res2.status}`);
-        return res2.status < 500;
+        const ok = res2.status < 500;
+        if (ok) this.notifyAgentaAvailable();
+        return ok;
       } catch (err2) {
         logCompany("Provisioner", `Agenta Web URL also unreachable: ${err2 instanceof Error ? err2.message : String(err2)}`);
         return false;
@@ -549,266 +672,38 @@ export class AgentaProvisioner {
   }
 
   /**
-   * Uploads project context files (COMPANY.md, CODEBASE_MAP.md, GIT_HISTORY.md, source files,
-   * and the live bridge CLI) into the agent's durable mount (`agent-files/`).
+   * Seeds all 6 department dashboards directly into `<projectPath>/company/dashboards/<dept>.json`
+   * using create-only (`wx`) semantics so existing agent or founder edits are never overwritten.
    */
-  async resolveAgentMountId(
-    projId: string,
-    workflowId: string,
-    authHeader: string,
-    forceRefresh = false
-  ): Promise<string | null> {
-    if (!projId || !workflowId || !authHeader) return null;
-    const cacheKey = `${this.apiUrl}::${projId}::${workflowId}`;
-    if (!forceRefresh) {
-      const cached = this.agentMountIds.get(cacheKey);
-      if (cached) return cached;
-    }
-    try {
-      const signRes = await fetch(
-        `${this.apiUrl}/mounts/agents/sign?artifact_id=${encodeURIComponent(workflowId)}&name=default&project_id=${encodeURIComponent(projId)}`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: authHeader,
-            "Content-Type": "application/json",
-          },
-        }
-      );
-      if (!signRes.ok) return null;
-      const signData = (await signRes.json()) as { mount?: { id?: string } };
-      const mountId = signData.mount?.id || null;
-      if (mountId) {
-        this.agentMountIds.set(cacheKey, mountId);
-      }
-      return mountId;
-    } catch {
-      return null;
-    }
-  }
-
-  async readAgentMountFile(
-    projId: string,
-    workflowId: string,
-    filePath: string,
-    authContext?: {
-      userId?: string;
-      apiKey?: string;
-      accessToken?: string;
-      authHeader?: string;
-    }
-  ): Promise<{
-    found: boolean;
-    path: string;
-    content?: string;
-    etag?: string;
-  }> {
-    const cleanPath = filePath.replace(/^\/+/, "").replace(/^agent-files\/+/, "");
-    const authHeader =
-      authContext?.authHeader ||
-      (await this.resolveProjectAuthHeader(projId, authContext));
-    if (!authHeader || !cleanPath) {
-      return { found: false, path: cleanPath };
-    }
-
-    let mountId = await this.resolveAgentMountId(projId, workflowId, authHeader);
-    if (!mountId) {
-      return { found: false, path: cleanPath };
-    }
-
-    try {
-      let res = await fetch(
-        `${this.apiUrl}/mounts/${encodeURIComponent(mountId)}/files?read=${encodeURIComponent(cleanPath)}&project_id=${encodeURIComponent(projId)}`,
-        {
-          method: "GET",
-          headers: { Authorization: authHeader },
-        }
-      );
-      if (res.status === 404) {
-        const bodyText = await res.text().catch(() => "");
-        if (bodyText.toLowerCase().includes("mount not found")) {
-          mountId = await this.resolveAgentMountId(projId, workflowId, authHeader, true);
-          if (!mountId) return { found: false, path: cleanPath };
-          res = await fetch(
-            `${this.apiUrl}/mounts/${encodeURIComponent(mountId)}/files?read=${encodeURIComponent(cleanPath)}&project_id=${encodeURIComponent(projId)}`,
-            {
-              method: "GET",
-              headers: { Authorization: authHeader },
-            }
-          );
-        } else {
-          return { found: false, path: cleanPath };
-        }
-      }
-      if (!res.ok) {
-        return { found: false, path: cleanPath };
-      }
-      const data = (await res.json()) as {
-        path?: string;
-        content?: string;
-        etag?: string;
-      };
-      if (typeof data.content !== "string") {
-        return { found: false, path: cleanPath };
-      }
-      return {
-        found: true,
-        path: data.path || cleanPath,
-        content: data.content,
-        etag: data.etag,
-      };
-    } catch {
-      return { found: false, path: cleanPath };
-    }
-  }
-
-  async writeAgentMountFile(
-    projId: string,
-    workflowId: string,
-    filePath: string,
-    content: string | Uint8Array,
-    authContext?: {
-      userId?: string;
-      apiKey?: string;
-      accessToken?: string;
-      authHeader?: string;
-    },
-    options?: { createOnly?: boolean }
-  ): Promise<{
-    written: boolean;
-    alreadyExists?: boolean;
-    path: string;
-    etag?: string;
-  }> {
-    const cleanPath = filePath.replace(/^\/+/, "").replace(/^agent-files\/+/, "");
-    const authHeader =
-      authContext?.authHeader ||
-      (await this.resolveProjectAuthHeader(projId, authContext));
-    if (!authHeader || !cleanPath) {
-      return { written: false, path: cleanPath };
-    }
-
-    let mountId = await this.resolveAgentMountId(projId, workflowId, authHeader);
-    if (!mountId) {
-      return { written: false, path: cleanPath };
-    }
-
-    const headers: Record<string, string> = {
-      Authorization: authHeader,
-      "Content-Type": "application/octet-stream",
-    };
-    if (options?.createOnly) {
-      headers["If-None-Match"] = "*";
-    }
-
-    try {
-      let res = await fetch(
-        `${this.apiUrl}/mounts/${encodeURIComponent(mountId)}/files?path=${encodeURIComponent(cleanPath)}&project_id=${encodeURIComponent(projId)}`,
-        {
-          method: "PUT",
-          headers,
-          body: content,
-        }
-      );
-      if (res.status === 404) {
-        mountId = await this.resolveAgentMountId(projId, workflowId, authHeader, true);
-        if (!mountId) return { written: false, path: cleanPath };
-        res = await fetch(
-          `${this.apiUrl}/mounts/${encodeURIComponent(mountId)}/files?path=${encodeURIComponent(cleanPath)}&project_id=${encodeURIComponent(projId)}`,
-          {
-            method: "PUT",
-            headers,
-            body: content,
-          }
-        );
-      }
-      if (res.status === 412 && options?.createOnly) {
-        return { written: false, alreadyExists: true, path: cleanPath };
-      }
-      if (!res.ok) {
-        return { written: false, path: cleanPath };
-      }
-      const data = (await res.json().catch(() => ({}))) as { etag?: string };
-      return {
-        written: true,
-        path: cleanPath,
-        etag: data.etag,
-      };
-    } catch {
-      return { written: false, path: cleanPath };
-    }
-  }
-
-  async seedDepartmentDashboardsInMounts(
-    projId: string,
+  async seedDepartmentDashboardsInWorkspace(
+    projectPath: string,
     liveAgents: Array<Partial<ResolvedAgentMeta>>,
     companyName: string,
-    projectDesc: string | undefined,
-    authHeader: string
-  ): Promise<void> {
-    if (!projId || !authHeader || !Array.isArray(liveAgents) || liveAgents.length === 0) {
-      return;
-    }
+    projectDesc?: string
+  ): Promise<number> {
+    if (!projectPath || !fsSync.existsSync(projectPath)) return 0;
+    const dashboardsDir = path.join(projectPath, "company", "dashboards");
+    await fs.mkdir(dashboardsDir, { recursive: true });
+    let created = 0;
     await Promise.allSettled(
       DASHBOARD_DEPARTMENTS.map(async (dept) => {
         const owner = resolveDepartmentOwnerAgent(dept, liveAgents);
-        if (!owner?.workflowId || !isValidUuid(owner.workflowId)) return;
-        const seed = buildSeedDashboard(dept, companyName, projectDesc, owner.id);
-        await this.writeAgentMountFile(
-          projId,
-          owner.workflowId,
-          dashboardMountPathFor(dept),
-          JSON.stringify(seed, null, 2),
-          { authHeader },
-          { createOnly: true }
-        );
+        const seedPayload = buildSeedDashboard(dept, companyName, projectDesc, owner?.id);
+        const targetFile = path.join(dashboardsDir, `${dept}.json`);
+        try {
+          await fs.writeFile(targetFile, JSON.stringify(seedPayload, null, 2), {
+            encoding: "utf-8",
+            flag: "wx",
+          });
+          created++;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") {
+            logCompany("Provisioner", `Failed seeding dashboard ${dept}.json:`, err);
+          }
+        }
       })
     );
-  }
-
-  async syncAgentMountFiles(
-    projId: string,
-    workflowId: string,
-    mountFiles: SyncableMountFile[],
-    userHeaders: Record<string, string>
-  ): Promise<void> {
-    if (!mountFiles || mountFiles.length === 0) return;
-    try {
-      const mountId = await this.resolveAgentMountId(
-        projId,
-        workflowId,
-        userHeaders.Authorization
-      );
-      if (!mountId) return;
-
-      let uploadedCount = 0;
-      for (const file of mountFiles) {
-        const cacheKey = `${projId}:${mountId}:${file.path}`;
-        if (this.syncedMountHashes.get(cacheKey) === file.sha256) {
-          continue;
-        }
-        const putRes = await fetch(
-          `${this.apiUrl}/mounts/${mountId}/files?path=${encodeURIComponent(file.path)}&project_id=${projId}`,
-          {
-            method: "PUT",
-            headers: {
-              Authorization: userHeaders.Authorization,
-              "Content-Type": "application/octet-stream",
-            },
-            body: file.content,
-          }
-        );
-        if (putRes.ok) {
-          this.syncedMountHashes.set(cacheKey, file.sha256);
-          uploadedCount++;
-        }
-      }
-      if (uploadedCount > 0) {
-        logCompany("Provisioner", `Synced ${uploadedCount} project file(s) to agent mount ${mountId} (workflow ${workflowId})`);
-      }
-    } catch (err) {
-      console.warn(`[AgentaProvisioner] Failed to sync mount files for workflow ${workflowId}:`, err);
-    }
+    return created;
   }
 
   /**
@@ -825,6 +720,7 @@ export class AgentaProvisioner {
       description: string;
       model?: string;
       templateKey?: string;
+      defaultSkills?: readonly InlineAgentSkill[];
       instructionsPrompt?: (projectName: string, projectDesc?: string) => string;
     },
     prompt: string,
@@ -834,10 +730,26 @@ export class AgentaProvisioner {
       preserveUserMetadata?: boolean;
       roleUuidMap?: Record<string, string>;
       subagentTargets?: ResolvedAgentMeta[];
+      skipMountSync?: boolean;
+      existingMeta?: Record<string, unknown>;
     }
   ): Promise<void> {
     try {
+      const crbnMetaPayload = {
+        id: agent.id,
+        ...(agent.templateKey ? { templateKey: agent.templateKey } : {}),
+      };
       if (!options?.preserveUserMetadata) {
+        const mergedMeta = {
+          ...(options?.existingMeta || {}),
+          mount_scope: "project",
+          crbn: {
+            ...(options?.existingMeta?.crbn && typeof options.existingMeta.crbn === "object"
+              ? (options.existingMeta.crbn as Record<string, unknown>)
+              : {}),
+            ...crbnMetaPayload,
+          },
+        };
         try {
           await fetch(`${this.apiUrl}/workflows/${workflowId}?project_id=${projId}`, {
             method: "PUT",
@@ -847,6 +759,7 @@ export class AgentaProvisioner {
                 id: workflowId,
                 name: agent.name,
                 description: agent.description,
+                meta: mergedMeta,
               },
             }),
           });
@@ -855,34 +768,16 @@ export class AgentaProvisioner {
         if (isPostgresConfigured()) {
           try {
             const dbCore = getCoreDb();
+            const metaPatch = JSON.stringify({ mount_scope: "project", crbn: crbnMetaPayload });
             await dbCore`
               UPDATE workflow_artifacts
-              SET name = ${agent.name}, description = ${agent.description}
+              SET name = ${agent.name},
+                  description = ${agent.description},
+                  meta = COALESCE(meta, '{}'::jsonb) || ${metaPatch}::jsonb
               WHERE id = ${workflowId}
             `;
           } catch {}
         }
-      }
-      if (contextBundle?.mountFiles) {
-        const activePort = Number(process.env.BACKEND_PORT || process.env.PORT || 8000);
-        const bbTool = buildBlackboardCliScript(
-          contextBundle.projectName,
-          activePort,
-          projId,
-          userHeaders.Authorization,
-          {
-            selfRole: agent.id,
-            selfAgentId: workflowId,
-            selfAgentName: agent.name,
-            roleUuidMap: options?.roleUuidMap,
-          }
-        );
-        await this.syncAgentMountFiles(
-          projId,
-          workflowId,
-          [...contextBundle.mountFiles, bbTool],
-          userHeaders
-        );
       }
       const queryRes = await fetch(`${this.apiUrl}/workflows/revisions/query?project_id=${projId}`, {
         method: "POST",
@@ -961,8 +856,23 @@ export class AgentaProvisioner {
       const desiredLlm: Record<string, unknown> = isLegacyDefaultSeededModel ? {} : existingLlm;
       const currentAgentsMd =
         typeof existingInstructions.agents_md === "string" ? existingInstructions.agents_md : "";
-      let baseTemplateMd = currentAgentsMd;
-      if (contextBundle && isPostgresConfigured()) {
+      const isSystemManagedRevision =
+        !options?.preserveUserMetadata ||
+        !revMessage ||
+        revMessage === "Initial commit" ||
+        revMessage === "Configure company instructions" ||
+        revMessage === "Configure company instructions and model connection" ||
+        revMessage === "Baseline company agent setup" ||
+        revMessage === "Company baseline configuration" ||
+        revMessage === "Baseline configuration" ||
+        revMessage.startsWith("Sync active CRBN model") ||
+        revMessage.startsWith("Load template") ||
+        revMessage.startsWith("Loaded from template");
+      let baseTemplateMd: string | undefined =
+        typeof agent.instructionsPrompt === "function" && isSystemManagedRevision
+          ? undefined
+          : currentAgentsMd;
+      if (baseTemplateMd === "" && contextBundle && isPostgresConfigured() && typeof agent.instructionsPrompt !== "function") {
         try {
           const dbCore = getCoreDb();
           const v1Rows = (await dbCore`
@@ -981,18 +891,28 @@ export class AgentaProvisioner {
           ? { ...contextBundle, roster: options.subagentTargets }
           : contextBundle;
       const desiredAgentsMd = effectiveBundle
-        ? mergeCompanyContextIntoAgentsMd(agent, effectiveBundle, baseTemplateMd)
+        ? mergeCompanyContextIntoAgentsMd({ ...agent, workflowId }, effectiveBundle, baseTemplateMd)
         : prompt;
       const existingTools = Array.isArray(existingAgent.tools) ? existingAgent.tools : [];
       const desiredTools = options?.subagentTargets
         ? buildSubagentReferenceTools(agent.id, options.subagentTargets, existingTools)
         : existingTools;
+      const baselineDefaultSkills =
+        agent.defaultSkills ??
+        BASELINE_COMPANY_AGENTS.find((b) => b.id.toLowerCase() === agent.id.toLowerCase())
+          ?.defaultSkills;
+      const existingSkills = Array.isArray(existingAgent.skills) ? existingAgent.skills : [];
+      const strippedSkills = stripConflictingStockTemplateSkills(existingSkills, baselineDefaultSkills);
+      const desiredSkills = mergeDefaultAgentSkills(strippedSkills, baselineDefaultSkills, {
+        syncSystemManagedDefaults: isSystemManagedRevision,
+      });
       const promptMatches = currentAgentsMd === desiredAgentsMd;
       const llmMatches = JSON.stringify(existingLlm) === JSON.stringify(desiredLlm);
       const toolsMatches =
         !options?.subagentTargets ||
         JSON.stringify(existingTools) === JSON.stringify(desiredTools);
-      if (promptMatches && llmMatches && toolsMatches) {
+      const skillsMatches = JSON.stringify(existingSkills) === JSON.stringify(desiredSkills);
+      if (promptMatches && llmMatches && toolsMatches && skillsMatches) {
         return;
       }
 
@@ -1005,6 +925,7 @@ export class AgentaProvisioner {
             agents_md: desiredAgentsMd,
           },
           llm: desiredLlm,
+          skills: desiredSkills,
           ...(options?.subagentTargets ? { tools: desiredTools } : {}),
         },
       };
@@ -1040,7 +961,7 @@ export class AgentaProvisioner {
     projectDesc?: string,
     sessionHint?: AgentaSessionHint,
     contextBundle?: ProjectContextBundle,
-    options?: { alreadySeeded?: boolean }
+    options?: { alreadySeeded?: boolean; previouslySeededIds?: string[]; projectPath?: string }
   ): Promise<AgentaProvisionResult> {
     const fallbackUrl = `${this.webUrl}/m?project=${encodeURIComponent(projectName)}`;
 
@@ -1050,12 +971,14 @@ export class AgentaProvisioner {
         name: ag.name,
         role: ag.role,
         category: ag.color ? ag.category : "Operations",
+        department: ag.department,
+        parentId: ag.parentId,
         initials: ag.initials,
         color: ag.color,
         model: ag.model,
         starterPrompts: ag.starterPrompts,
         workflowId: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, "0")}`,
-        slug: `${ag.templateKey}-${String(idx + 1).padStart(4, "0")}`,
+        slug: `${ag.templateKey || ag.id}-${String(idx + 1).padStart(4, "0")}`,
         templateKey: ag.templateKey,
         isCustom: false,
         isEngineering: false,
@@ -1106,7 +1029,7 @@ export class AgentaProvisioner {
     fallbackUrl: string,
     sessionHint?: AgentaSessionHint,
     contextBundle?: ProjectContextBundle,
-    options?: { alreadySeeded?: boolean }
+    options?: { alreadySeeded?: boolean; previouslySeededIds?: string[]; projectPath?: string }
   ): Promise<AgentaProvisionResult> {
     try {
       const available = await this.isAgentaAvailable();
@@ -1269,10 +1192,8 @@ export class AgentaProvisioner {
                 }),
               });
               if (keyRes.ok) {
-                const keyData = (await keyRes.json()) as {
-                  accounts?: Array<{ api_keys?: { key?: { value?: string } } }>;
-                };
-                const defaultKey = keyData.accounts?.[0]?.api_keys?.key?.value;
+                const keyData = await keyRes.json();
+                const defaultKey = extractAdminMintedApiKey(keyData);
                 if (defaultKey) {
                   const prjRes = await fetch(`${this.apiUrl}/projects/`, {
                     method: "POST",
@@ -1334,7 +1255,9 @@ export class AgentaProvisioner {
             try {
               const dbCore = getCoreDb();
               const existingEnvs = await dbCore`SELECT slug FROM environment_artifacts WHERE project_id = ${projId}`;
-              const envSlugs = new Set((existingEnvs || []).map((e) => String(e.slug)));
+              const envSlugs = new Set(
+                ((existingEnvs || []) as Array<{ slug?: unknown }>).map((e) => String(e.slug))
+              );
               for (const envName of ["development", "staging", "production"]) {
                 if (!envSlugs.has(envName)) {
                   await dbCore`INSERT INTO environment_artifacts (id, project_id, slug, name) 
@@ -1367,10 +1290,8 @@ export class AgentaProvisioner {
               }),
             });
             if (keyRes.ok) {
-              const keyData = (await keyRes.json()) as {
-                accounts?: Array<{ api_keys?: { key?: { value?: string } } }>;
-              };
-              const rawKey = keyData.accounts?.[0]?.api_keys?.key?.value;
+              const keyData = await keyRes.json();
+              const rawKey = extractAdminMintedApiKey(keyData);
               if (rawKey) {
                 apiKey = rawKey;
               }
@@ -1456,26 +1377,15 @@ export class AgentaProvisioner {
         "Content-Type": "application/json",
       };
 
-      const activePort = Number(process.env.BACKEND_PORT || process.env.PORT || 8000);
-      const allMountFiles: SyncableMountFile[] = contextBundle?.mountFiles
-        ? [
-            ...contextBundle.mountFiles,
-            buildBlackboardCliScript(
-              contextBundle.projectName,
-              activePort,
-              projId,
-              userHeaders.Authorization
-            ),
-          ]
-        : [];
       const workspaceFilesMap: Record<string, string> = {};
-      for (const mf of allMountFiles) {
-        workspaceFilesMap[mf.path] = mf.content;
-      }
 
       // Only seed missing baseline templates on initial provisioning (or if project has 0 workflows).
       // Once seeded, if the user deletes an agent in Agenta, we respect their deletion!
-      const shouldSeedMissingBaseline = !options?.alreadySeeded || existingWorkflows.length === 0;
+      const previouslySeededSet = new Set(
+        (options?.previouslySeededIds || [])
+          .map((id) => id.toLowerCase().trim())
+          .filter(Boolean)
+      );
       const handledWorkflowIds = new Set<string>();
       const initialClaimed = new Set<string>();
       const initialRoleUuidMap = buildLiveAgentLookupMap(
@@ -1539,8 +1449,8 @@ export class AgentaProvisioner {
           const existingAgentWf = templateMatch || fallbackMatches[0];
           if (existingAgentWf) {
             handledWorkflowIds.add(existingAgentWf.id);
-            if (agent.id === "ops") {
-              // Chief of Staff is customized in Step 8 once all live subagent slugs are resolved
+            if (getDefaultSubagentIdsForParent(agent.id) !== null) {
+              // Parent orchestrators ("ops" and "growth") are customized in Step 8 once child slugs are resolved
               return;
             }
             await this.customizeAgentWorkflow(
@@ -1551,20 +1461,29 @@ export class AgentaProvisioner {
               prompt,
               userHeaders,
               contextBundle,
-              { preserveUserMetadata: true, roleUuidMap: initialRoleUuidMap }
+              {
+                preserveUserMetadata: true,
+                roleUuidMap: initialRoleUuidMap,
+                skipMountSync: true,
+              }
             );
             return;
           }
 
-          if (!shouldSeedMissingBaseline) {
+          const wasPreviouslySeeded =
+            Boolean(options?.alreadySeeded) &&
+            (previouslySeededSet.size === 0 || previouslySeededSet.has(idLower));
+          const shouldSeedThisAgent =
+            existingWorkflows.length === 0 || !wasPreviouslySeeded;
+          if (!shouldSeedThisAgent) {
             return;
           }
           let loadedViaTemplate = false;
           let workflowId: string | undefined;
           let variantId: string | undefined;
 
-          // Try loading Agenta's native built-in template package
-          if (agent.templateKey) {
+          // Only call Agenta's `/agent-templates/load` if explicitly opted in (`loadStockAgentaTemplate`)
+          if (agent.loadStockAgentaTemplate && agent.templateKey) {
             try {
               const baseRevisionPayload = {
                 uri: "agenta:builtin:agent:v0",
@@ -1586,7 +1505,7 @@ export class AgentaProvisioner {
                         },
                       },
                     ],
-                    skills: [],
+                    skills: cloneInlineAgentSkills(agent.defaultSkills),
                     mcps: [],
                   },
                 },
@@ -1717,7 +1636,7 @@ export class AgentaProvisioner {
                   prompt,
                   userHeaders,
                   contextBundle,
-                  { preserveUserMetadata: false }
+                  { preserveUserMetadata: false, skipMountSync: true }
                 );
               }
             } catch (tplErr) {
@@ -1740,6 +1659,13 @@ export class AgentaProvisioner {
                     name: agent.name,
                     description: agent.description,
                     flags: { is_application: true, is_evaluator: false, is_snippet: false },
+                    meta: {
+                      mount_scope: "project",
+                      crbn: {
+                        id: agent.id,
+                        ...(agent.templateKey ? { templateKey: agent.templateKey } : {}),
+                      },
+                    },
                   },
                 }),
               });
@@ -1794,7 +1720,12 @@ export class AgentaProvisioner {
                       parameters: {
                         agent: {
                           instructions: {
-                            agents_md: prompt,
+                            agents_md: contextBundle
+                              ? mergeCompanyContextIntoAgentsMd(
+                                  { ...agent, workflowId: createdWfId },
+                                  contextBundle
+                                )
+                              : prompt,
                           },
                           llm: {},
                           tools: [
@@ -1807,7 +1738,7 @@ export class AgentaProvisioner {
                             },
                           ],
                           mcps: [],
-                          skills: [],
+                          skills: cloneInlineAgentSkills(agent.defaultSkills),
                           harness: { kind: "pi_core" },
                           runner: { kind: "sidecar", permissions: { default: "allow" } },
                           sandbox: { kind: "local" },
@@ -1838,26 +1769,7 @@ export class AgentaProvisioner {
                 }),
               });
 
-              if (contextBundle?.mountFiles) {
-                const activePort = Number(process.env.BACKEND_PORT || process.env.PORT || 8000);
-                const bbTool = buildBlackboardCliScript(
-                  contextBundle.projectName,
-                  activePort,
-                  projId,
-                  userHeaders.Authorization,
-                  {
-                    selfRole: agent.id,
-                    selfAgentId: createdWfId,
-                    selfAgentName: agent.name,
-                  }
-                );
-                await this.syncAgentMountFiles(
-                  projId,
-                  createdWfId,
-                  [...contextBundle.mountFiles, bbTool],
-                  userHeaders
-                );
-              }
+              // Shared project mount files are synced once in Step 8 after all workflow IDs are collected.
             } catch (err) {
               console.warn(`[AgentaProvisioner] Error provisioning fallback agent ${agent.name}:`, err);
             }
@@ -1904,49 +1816,108 @@ export class AgentaProvisioner {
       }
 
       const claimedBaselineIds = new Set<string>();
-      const liveAgents: ResolvedAgentMeta[] = finalWorkflows.map((row) =>
-        workflowRowToAgentMeta(row, claimedBaselineIds)
-      );
+      const priorRoster = contextBundle?.roster || [];
+      const liveAgents: ResolvedAgentMeta[] = finalWorkflows.map((row) => {
+        const meta = workflowRowToAgentMeta(row, claimedBaselineIds);
+        if (meta.isCustom && (!meta.department || !meta.parentId || meta.category === "Custom")) {
+          const localMatch = priorRoster.find(
+            (p) =>
+              (p.workflowId && meta.workflowId && p.workflowId.toLowerCase() === meta.workflowId.toLowerCase()) ||
+              p.id.toLowerCase() === meta.id.toLowerCase() ||
+              (p.slug && meta.slug && p.slug.toLowerCase() === meta.slug.toLowerCase())
+          );
+          if (localMatch) {
+            if (!meta.department && localMatch.department) meta.department = localMatch.department;
+            if (!meta.parentId && localMatch.parentId) meta.parentId = localMatch.parentId;
+            if (meta.category === "Custom" && localMatch.category && localMatch.category !== "Custom") {
+              meta.category = localMatch.category;
+            }
+          }
+        }
+        return meta;
+      });
       const roleUuidMap = buildLiveAgentLookupMap(liveAgents);
 
-      // 8. Wire Chief of Staff ("ops") with all live specialist/custom Subagents, auto-onboard custom agents,
-      // and refresh .tools/bin/blackboard with full roleUuidMap for all live agents.
-      const opsTemplate = agents.find((a) => a.id === "ops");
+      // 8. Wire parent orchestrators ("growth" first, then "ops") with their child subagents,
+      // auto-onboard custom agents, and refresh .tools/bin/blackboard with full roleUuidMap.
+      const wireParentAgent = async (liveAg: ResolvedAgentMeta) => {
+        if (!liveAg.workflowId) return;
+        const tpl = agents.find((a) => a.id === liveAg.id);
+        const parentDef = tpl || {
+          id: liveAg.id,
+          name: liveAg.name,
+          description: liveAg.role,
+          model: liveAg.model,
+        };
+        const parentWithWf = { ...parentDef, workflowId: liveAg.workflowId };
+        const parentPrompt = contextBundle
+          ? mergeCompanyContextIntoAgentsMd(parentWithWf, {
+              ...contextBundle,
+              roster: liveAgents,
+            })
+          : `# ${liveAg.name}\n\nYou are ${liveAg.name} for ${companyName}.`;
+        await this.customizeAgentWorkflow(
+          projId,
+          liveAg.workflowId,
+          undefined,
+          parentDef,
+          parentPrompt,
+          userHeaders,
+          contextBundle,
+          {
+            preserveUserMetadata: true,
+            roleUuidMap,
+            subagentTargets: liveAgents,
+            skipMountSync: true,
+          }
+        );
+      };
+
+      const parentAgents = liveAgents.filter(
+        (ag) =>
+          Boolean(ag.workflowId) &&
+          (getDefaultSubagentIdsForParent(ag.id, liveAgents) || []).length > 0
+      );
+      const parentIdSet = new Set(parentAgents.map((a) => a.id.toLowerCase()));
+      const computeParentDepth = (idLower: string, visiting = new Set<string>()): number => {
+        if (visiting.has(idLower)) return 0;
+        visiting.add(idLower);
+        const children = getDefaultSubagentIdsForParent(idLower, liveAgents) || [];
+        let maxChildParentDepth = -1;
+        for (const cid of children) {
+          const cLower = cid.toLowerCase();
+          if (parentIdSet.has(cLower)) {
+            maxChildParentDepth = Math.max(
+              maxChildParentDepth,
+              computeParentDepth(cLower, new Set(visiting))
+            );
+          }
+        }
+        return maxChildParentDepth + 1;
+      };
+
+      // Wire leaf-most parents first (depth 0 -> depth 1 -> ...) so child variants are ready before ancestors
+      const parentsByDepth = new Map<number, ResolvedAgentMeta[]>();
+      for (const p of parentAgents) {
+        const d = computeParentDepth(p.id.toLowerCase());
+        const bucket = parentsByDepth.get(d) || [];
+        bucket.push(p);
+        parentsByDepth.set(d, bucket);
+      }
+      const sortedDepths = Array.from(parentsByDepth.keys()).sort((a, b) => a - b);
+      for (const d of sortedDepths) {
+        await Promise.allSettled((parentsByDepth.get(d) || []).map((p) => wireParentAgent(p)));
+      }
+
       await Promise.allSettled(
         liveAgents.map(async (liveAg) => {
-          if (!liveAg.workflowId) return;
-          if (liveAg.id === "ops") {
-            const opsAgentDef = opsTemplate || {
-              id: "ops",
-              name: liveAg.name,
-              description: liveAg.role,
-              model: liveAg.model,
-            };
-            const opsPrompt = contextBundle
-              ? mergeCompanyContextIntoAgentsMd(opsAgentDef, {
-                  ...contextBundle,
-                  roster: liveAgents,
-                })
-              : `# ${liveAg.name}\n\nYou are ${liveAg.name} for ${companyName}.`;
-            await this.customizeAgentWorkflow(
-              projId,
-              liveAg.workflowId,
-              undefined,
-              opsAgentDef,
-              opsPrompt,
-              userHeaders,
-              contextBundle,
-              {
-                preserveUserMetadata: true,
-                roleUuidMap,
-                subagentTargets: liveAgents,
-              }
-            );
-          } else if (liveAg.isCustom && !handledWorkflowIds.has(liveAg.workflowId)) {
+          if (!liveAg.workflowId || parentIdSet.has(liveAg.id.toLowerCase())) return;
+          if (liveAg.isCustom && !handledWorkflowIds.has(liveAg.workflowId)) {
             const customPrompt = contextBundle
               ? mergeCompanyContextIntoAgentsMd(
                   {
                     id: liveAg.id,
+                    workflowId: liveAg.workflowId,
                     name: liveAg.name,
                     role: liveAg.role,
                     description: liveAg.role,
@@ -1970,40 +1941,21 @@ export class AgentaProvisioner {
               {
                 preserveUserMetadata: true,
                 roleUuidMap,
+                skipMountSync: true,
               }
-            );
-          } else if (contextBundle?.mountFiles) {
-            const activePort = Number(process.env.BACKEND_PORT || process.env.PORT || 8000);
-            const bbTool = buildBlackboardCliScript(
-              contextBundle.projectName,
-              activePort,
-              projId,
-              userHeaders.Authorization,
-              {
-                selfRole: liveAg.id,
-                selfAgentId: liveAg.workflowId,
-                selfAgentName: liveAg.name,
-                roleUuidMap,
-              }
-            );
-            await this.syncAgentMountFiles(
-              projId,
-              liveAg.workflowId,
-              [bbTool],
-              userHeaders
             );
           }
         })
       );
 
-
-      await this.seedDepartmentDashboardsInMounts(
-        projId,
-        liveAgents,
-        companyName,
-        projectDesc,
-        userHeaders.Authorization
-      );
+      if (options?.projectPath) {
+        await this.seedDepartmentDashboardsInWorkspace(
+          options.projectPath,
+          liveAgents,
+          companyName,
+          projectDesc
+        );
+      }
       this.liveRosterCache.set(projId, {
         expiresAt: Date.now() + 4000,
         agents: liveAgents,
@@ -2090,10 +2042,8 @@ export class AgentaProvisioner {
             }),
           });
           if (keyRes.ok) {
-            const keyData = (await keyRes.json()) as {
-              accounts?: Array<{ api_keys?: { key?: { value?: string } } }>;
-            };
-            apiKey = keyData.accounts?.[0]?.api_keys?.key?.value;
+            const keyData = await keyRes.json();
+            apiKey = extractAdminMintedApiKey(keyData);
             if (apiKey) {
               this.projectCredentials.set(agentaProjectId, { apiKey, userId, accessToken });
             }
@@ -2134,7 +2084,7 @@ export class AgentaProvisioner {
     const authHeader = await this.resolveProjectAuthHeader(agentaProjectId, authContext);
     let rows: ExistingWorkflowArtifactRow[] | null = null;
 
-    if (authHeader) {
+    if (authHeader && agentaUpstreamCircuitBreaker.canAttempt(this.apiUrl)) {
       try {
         const res = await fetch(
           `${this.apiUrl}/workflows/query?project_id=${encodeURIComponent(agentaProjectId)}`,
@@ -2151,13 +2101,16 @@ export class AgentaProvisioner {
             signal: AbortSignal.timeout(2500),
           }
         );
+        agentaUpstreamCircuitBreaker.recordStatus(this.apiUrl, res.status);
         if (res.ok) {
           const data = (await res.json()) as { workflows?: ExistingWorkflowArtifactRow[] };
           if (Array.isArray(data.workflows)) {
             rows = data.workflows.filter(isAgentWorkflowRow);
           }
         }
-      } catch {}
+      } catch {
+        agentaUpstreamCircuitBreaker.recordNetworkFailure(this.apiUrl);
+      }
     }
 
     if (!rows && isPostgresConfigured()) {
@@ -2203,18 +2156,61 @@ export class AgentaProvisioner {
     if (!authHeader) {
       return { status: 401, data: { detail: "No Agenta API key or session token available for Blackboard" } };
     }
+    if (!agentaUpstreamCircuitBreaker.canAttempt(this.apiUrl)) {
+      return {
+        status: 503,
+        data: {
+          offline: true,
+          detail: {
+            code: "agenta_offline",
+            message: "Agenta runtime is currently offline.",
+          },
+        },
+      };
+    }
+
     const normalizedSub = subPath.startsWith("/") ? subPath : `/${subPath}`;
     const sep = normalizedSub.includes("?") ? "&" : "?";
     const targetUrl = `${this.apiUrl}/blackboard${normalizedSub}${sep}project_id=${encodeURIComponent(agentaProjectId)}`;
 
-    const bbRes = await fetch(targetUrl, {
-      method,
-      headers: {
-        Authorization: authHeader,
-        "Content-Type": "application/json",
-      },
-      body: body !== undefined && method !== "GET" ? JSON.stringify(body) : undefined,
-    });
+    let bbRes: Response;
+    try {
+      bbRes = await fetch(targetUrl, {
+        method,
+        headers: {
+          Authorization: authHeader,
+          "Content-Type": "application/json",
+        },
+        body: body !== undefined && method !== "GET" ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(8_000),
+      });
+    } catch {
+      agentaUpstreamCircuitBreaker.recordNetworkFailure(this.apiUrl);
+      return {
+        status: 503,
+        data: {
+          offline: true,
+          detail: {
+            code: "agenta_offline",
+            message: "Agenta runtime is currently offline.",
+          },
+        },
+      };
+    }
+
+    agentaUpstreamCircuitBreaker.recordStatus(this.apiUrl, bbRes.status);
+    if (isUpstreamGatewayFailureStatus(bbRes.status)) {
+      return {
+        status: 503,
+        data: {
+          offline: true,
+          detail: {
+            code: "agenta_offline",
+            message: `Agenta gateway unavailable (HTTP ${bbRes.status}).`,
+          },
+        },
+      };
+    }
 
     const data = await bbRes.json().catch(async () => ({ detail: await bbRes.text().catch(() => "") }));
     return { status: bbRes.status, data };

@@ -5,6 +5,7 @@ import { getAugmentedEnv } from "./runtime-env";
 import { detectGit, installGit } from "./git-provisioner";
 import { ChatHistoryManager } from "./chat-history";
 import { companyService } from "./company/company-service";
+import { backgroundPushCheckpointToRemote } from "./company/git-sync-service";
 export const CHECKPOINTS_FILENAME = ".80degrees_checkpoints.json";
 export const BRANCHES_FILENAME = ".80degrees_branches.json";
 
@@ -16,6 +17,8 @@ export interface CheckpointStep {
   timestamp: string;
   entry_id?: string | null;
   has_context_reset?: boolean;
+  source?: "local" | "cloud";
+  agent_id?: string;
 }
 
 export interface ProjectBranch {
@@ -95,10 +98,14 @@ export class CheckpointManager {
           ".DS_Store",
           "dist",
           "*.log",
+          ".80degrees/",
           ".80degrees_chat.json", // Don't track chat history in git commits to avoid self-conflicts
           ".80degrees_checkpoints.json",
           ".80degrees_branches.json",
           ".80degrees_meta.json",
+          ".80degrees_company.json",
+          ".80degrees_company_state.json",
+          "company/",
         ].join("\n") + "\n";
         await fs.writeFile(gitignorePath, defaultIgnore, "utf-8");
       }
@@ -187,6 +194,12 @@ export class CheckpointManager {
     projectPath: string,
     promptText: string,
     entryId?: string | null,
+    options?: {
+      source?: "local" | "cloud";
+      agentId?: string;
+      skipMilestoneBroadcast?: boolean;
+      skipContextSync?: boolean;
+    }
   ): Promise<CheckpointStep | null> {
     await this.ensureGitRepo(projectPath);
 
@@ -238,22 +251,74 @@ export class CheckpointManager {
       timestamp: now,
       entry_id: entryId ?? null,
       has_context_reset: hasContextReset,
+      ...(options?.source ? { source: options.source } : {}),
+      ...(options?.agentId ? { agent_id: options.agentId } : {}),
     };
 
     currentSteps.push(newStep);
     await this.saveCheckpoints(projectPath, currentSteps);
     console.log(`[CheckpointManager] Created checkpoint ${stepId} (commit ${commitHash.slice(0, 8)}) for ${path.basename(projectPath)}`);
-    companyService.scheduleContextSync(projectPath, path.basename(projectPath), undefined, 1000);
-    companyService
-      .recordGitMilestoneOnBlackboard(
-        projectPath,
-        path.basename(projectPath),
-        newStep,
-        blackboardTaskId,
-        cleanedPrompt
-      )
-      .catch(() => {});
+    if (!options?.skipContextSync) {
+      companyService.notifyLocalCheckpointCommitted(projectPath, path.basename(projectPath));
+      companyService.scheduleContextSync(projectPath, path.basename(projectPath), undefined, 1000);
+    }
+    if (!options?.skipMilestoneBroadcast) {
+      companyService
+        .recordGitMilestoneOnBlackboard(
+          projectPath,
+          path.basename(projectPath),
+          newStep,
+          blackboardTaskId,
+          cleanedPrompt
+        )
+        .catch(() => {});
+    }
+    void backgroundPushCheckpointToRemote(projectPath).catch(() => {});
     return newStep;
+  }
+
+  /**
+   * Imports cloud commits into `.80degrees_checkpoints.json` badged `[Cloud ENG]`
+   * so 1-click checkpoint rewind works identically on cloud-authored steps.
+   */
+  static async importCloudCommitsAsCheckpoints(
+    projectPath: string,
+    commits: Array<{ hash: string; subject: string; timestamp?: string; agentId?: string }>
+  ): Promise<number> {
+    if (!Array.isArray(commits) || commits.length === 0) return 0;
+    const existing = await this.getCheckpoints(projectPath);
+    const existingHashes = new Set(existing.map((s) => s.commit_hash.toLowerCase()));
+    let nextNum =
+      existing.length > 0 ? Math.max(...existing.map((s) => s.step_number)) + 1 : 1;
+    let added = 0;
+
+    for (const c of commits) {
+      const hash = (c.hash || "").trim();
+      if (!hash || existingHashes.has(hash.toLowerCase())) continue;
+      existingHashes.add(hash.toLowerCase());
+      const rawPrompt = (c.subject || "Cloud update").trim();
+      const prompt = rawPrompt.startsWith("[Cloud ENG]")
+        ? rawPrompt
+        : `[Cloud ENG] ${rawPrompt}`;
+      existing.push({
+        step_id: `step_${nextNum}`,
+        step_number: nextNum,
+        commit_hash: hash,
+        prompt,
+        timestamp: c.timestamp || new Date().toISOString(),
+        entry_id: null,
+        source: "cloud",
+        agent_id: c.agentId || "engineering",
+      });
+      nextNum++;
+      added++;
+    }
+
+    if (added > 0) {
+      await this.saveCheckpoints(projectPath, existing);
+      companyService.scheduleContextSync(projectPath, path.basename(projectPath), undefined, 500);
+    }
+    return added;
   }
 
   /**
@@ -298,7 +363,7 @@ export class CheckpointManager {
     await this.saveCheckpoints(projectPath, remainingSteps);
 
     console.log(`[CheckpointManager] Successfully rolled back to ${targetStepId}`);
-    companyService.scheduleContextSync(projectPath, path.basename(projectPath), undefined, 1000);
+    companyService.notifyLocalCheckpointCommitted(projectPath, path.basename(projectPath));
     return {
       success: true,
       targetStep,
@@ -519,7 +584,7 @@ export class CheckpointManager {
     await this.saveBranches(projectPath, state);
 
     console.log(`[CheckpointManager] Switched active branch to "${target.name}" (${target.git_branch})`);
-    companyService.scheduleContextSync(projectPath, path.basename(projectPath), undefined, 1000);
+    companyService.notifyLocalCheckpointCommitted(projectPath, path.basename(projectPath));
     return target;
   }
 

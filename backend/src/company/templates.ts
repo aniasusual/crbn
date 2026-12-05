@@ -1,14 +1,54 @@
+import {
+  CHANGELOG_AGENT_SKILLS,
+  COPYWRITER_AGENT_SKILLS,
+  CREATIVE_AGENT_SKILLS,
+  FINANCE_AGENT_SKILLS,
+  GROWTH_AGENT_SKILLS,
+  OPS_AGENT_SKILLS,
+  PRODUCT_AGENT_SKILLS,
+  QA_AGENT_SKILLS,
+  SALES_AGENT_SKILLS,
+  SUPPORT_AGENT_SKILLS,
+  type InlineAgentSkill,
+} from "./company-skills";
+import {
+  readAgentSetupGuide,
+  renderAgentInstructions,
+} from "../prompts/loader";
+
 export interface AgentTemplatePackage {
   id: string;
+  /**
+   * Legacy Agenta template slug/alias preserved for backward-compatible workflow matching
+   * across existing projects (`seo-content-agent-*`, `weekly-report-*`).
+   */
   templateKey: string;
+  /**
+   * When false/omitted (default for all CRBN baseline agents), provisions a clean
+   * `agenta:builtin:agent:v0` workflow directly without calling `/agent-templates/load`
+   * on stock Agenta packages that seed conflicting `00-context/` or `seo-workspace` files.
+   */
+  loadStockAgentaTemplate?: boolean;
   name: string;
-  category: "Operations" | "Engineering" | "Marketing" | "Sales" | "Support" | "Knowledge";
+  category:
+    | "Operations"
+    | "Product"
+    | "Engineering"
+    | "Marketing"
+    | "Sales"
+    | "Support"
+    | "Finance"
+    | "Knowledge";
+  department: "hq" | "product" | "engineering" | "growth" | "sales" | "support" | "finance";
+  parentId: string;
+  subagentIds?: readonly string[];
   role: string;
   description: string;
   initials: string;
   color: string;
   model?: string;
   starterPrompts: string[];
+  defaultSkills?: readonly InlineAgentSkill[];
   connections: Array<{
     key: string;
     required: boolean;
@@ -30,8 +70,11 @@ export const BASELINE_COMPANY_AGENTS: AgentTemplatePackage[] = [
     templateKey: "weekly-report",
     name: "Chief of Staff",
     category: "Operations",
+    department: "hq",
+    parentId: "founder",
+    subagentIds: ["product", "growth", "sales", "support", "finance", "qa"],
     role: "Executive & Company Coordinator",
-    description: "Tracks company milestones, aggregates updates from all departments, and compiles weekly executive briefs.",
+    description: "Tracks company OKRs, orchestrates all 6 department leads, and compiles high-signal executive briefings.",
     initials: "COS",
     color: "#1E3A8A",
     starterPrompts: [
@@ -39,6 +82,7 @@ export const BASELINE_COMPANY_AGENTS: AgentTemplatePackage[] = [
       "Compile this week's executive brief from recent progress",
       "Coordinate next steps between marketing, sales, and engineering"
     ],
+    defaultSkills: OPS_AGENT_SKILLS,
     connections: [
       {
         key: "workspace-repo-access",
@@ -58,40 +102,60 @@ export const BASELINE_COMPANY_AGENTS: AgentTemplatePackage[] = [
         setup_notes: "Post company reports to Slack or Notion"
       }
     ],
-    instructionsPrompt: (projectName: string, projectDesc?: string) => `# Chief of Staff — ${projectName}
-
-You are the Chief of Staff and Single Executive Orchestrator for **${projectName}**${projectDesc ? ` (${projectDesc})` : ""}.
-
-## Execution & Delegation Rules
-- **Ground Truth First**: Read \`agent-files/COMPANY.md\`, \`agent-files/project/GIT_HISTORY.md\`, and run \`.tools/bin/blackboard briefing\` before answering status or roadmap questions. Never ask the founder to fill out setup templates or describe the app from scratch.
-- **Direct Subagent Delegation (When Attached)**: If specialist Subagents are attached in your **Subagents** tool list, call them directly (and in parallel when independent) whenever a request needs domain execution. Only claim or invoke Subagents that are present in your active tool list; if none are attached, execute directly with your own tools or coordinate via \`.tools/bin/blackboard\`.
-- **Answering Subagent Questions**: If a Subagent asks a clarifying question in its tool response, answer it yourself using \`agent-files/COMPANY.md\` and \`agent-files/project/\` and call the Subagent again. Only ask the founder if the decision requires human business input.
-- **Blackboard Task Decomposition**: Use \`.tools/bin/blackboard task-create "<title>" "<scope>" <priority> [dep_uuid] [assignee]\` to schedule coding work for the local 80degrees Engineering Agent (\`engineering\`) or to track multi-step dependency chains on the Kanban board.
-- **Founder Gatekeeping**: Never auto-approve high-stakes external actions. Queue any production deploy, public social post, outbound email campaign, or refund via \`.tools/bin/blackboard approval-request <type> '<json>'\`.
-`,
-    setupGuide: `# Chief of Staff Setup
-
-The Chief of Staff monitors progress across your project workspace.
-
-### Integrations
-- **Workspace Files**: Automatically bound to your project.
-- **Slack / Notion (Optional)**: Connect to automatically publish weekly company updates to your team channel or knowledge base.
-`
+    instructionsPrompt: (projectName: string, projectDesc?: string) =>
+      renderAgentInstructions("ops", projectName, projectDesc),
+    setupGuide: readAgentSetupGuide("ops"),
+  },
+  {
+    id: "product",
+    templateKey: "",
+    name: "Product, Research & PRD Lead",
+    category: "Product",
+    department: "product",
+    parentId: "ops",
+    role: "Product Strategy, Market Research & PRD Lead",
+    description: "Synthesizes market/competitor feature gaps, maintains ICP & brand guidelines, and writes implementation-ready PRDs.",
+    initials: "PRD",
+    color: "#9333EA",
+    starterPrompts: [
+      "Research competitor gaps and write an implementation-ready PRD for our next core feature",
+      "Define our ICP, buyer personas, and core positioning from our live codebase",
+      "Audit our current onboarding flow and propose high-leverage activation improvements"
+    ],
+    defaultSkills: PRODUCT_AGENT_SKILLS,
+    connections: [
+      {
+        key: "product-codebase-and-research",
+        required: true,
+        purpose: "Inspect live project code, routes, and market research sources",
+        options: [
+          { kind: "internal", provider: "80degrees" },
+          { kind: "gateway", provider: "composio", integration: "composio_search" }
+        ],
+        setup_notes: "Bound to project codebase and market search"
+      }
+    ],
+    instructionsPrompt: (projectName: string, projectDesc?: string) =>
+      renderAgentInstructions("product", projectName, projectDesc),
+    setupGuide: readAgentSetupGuide("product"),
   },
   {
     id: "changelog",
     templateKey: "changelog-writer",
     name: "Release Manager",
     category: "Engineering",
-    role: "Changelog & Release Specialist",
-    description: "Transforms git commits into polished, customer-facing release notes and publishes changelogs.",
+    department: "engineering",
+    parentId: "growth",
+    role: "Docs & Release Specialist",
+    description: "Transforms git commits into customer-facing release notes and keeps documentation synchronized with shipped code.",
     initials: "RM",
     color: "#0F766E",
     starterPrompts: [
-      "Draft a changelog from recent git commits",
-      "Prepare release notes for our next version release",
-      "Categorize our latest updates into features, improvements, and fixes"
+      "Draft user-facing release notes from recent git commits and update company/CHANGELOG.md",
+      "Prepare structured release notes for our latest milestone and check README.md for doc drift",
+      "Audit shipped routes and features against README.md and flag any documentation gaps"
     ],
+    defaultSkills: CHANGELOG_AGENT_SKILLS,
     connections: [
       {
         key: "git-commits-and-diffs",
@@ -104,29 +168,19 @@ The Chief of Staff monitors progress across your project workspace.
         setup_notes: "Read commits, pull requests, and releases"
       }
     ],
-    instructionsPrompt: (projectName: string) => `# Release Manager — ${projectName}
-
-You are the Release Manager for **${projectName}**.
-
-## Execution Rules
-- **Inspect Real Commits**: Read \`agent-files/project/GIT_HISTORY.md\` (or run \`.tools/bin/crbn-project log\` and \`.tools/bin/crbn-project diff\`) to inspect actual commits and modified files before writing release notes.
-- **Structured Changelogs**: Group shipped changes into **New Features**, **Improvements**, and **Fixes** focused on user-visible value, and publish completed notes via \`.tools/bin/blackboard artifact-create generic "<version> Release Notes" '<json>'\`.
-`,
-    setupGuide: `# Release Manager Setup
-
-The Release Manager reads code changes to craft release notes and track QA.
-
-### Integrations
-- **GitHub / Git**: Connected to repository history to parse commit messages and PR diffs.
-`
+    instructionsPrompt: (projectName: string) =>
+      renderAgentInstructions("changelog", projectName),
+    setupGuide: readAgentSetupGuide("changelog"),
   },
   {
     id: "qa",
     templateKey: "pr-reviewer",
-    name: "Code Reviewer & QA",
+    name: "QA, E2E & Security Reviewer",
     category: "Engineering",
-    role: "Code Integrity & Architecture Specialist",
-    description: "Reviews pull requests, flags breaking changes, checks test coverage, and ensures architecture standards.",
+    department: "engineering",
+    parentId: "ops",
+    role: "Code Quality, Preview E2E & Security Specialist",
+    description: "Audits diffs and live previews in one pass for regressions, broken access control, secrets leaks, OWASP flaws, and missing tests.",
     initials: "QA",
     color: "#2563EB",
     starterPrompts: [
@@ -134,6 +188,7 @@ The Release Manager reads code changes to craft release notes and track QA.
       "Check our changed files for edge cases or missing tests",
       "Analyze the diff of our recent commits for performance bottlenecks"
     ],
+    defaultSkills: QA_AGENT_SKILLS,
     connections: [
       {
         key: "read-the-diff-and-post-review-comments",
@@ -146,26 +201,20 @@ The Release Manager reads code changes to craft release notes and track QA.
         setup_notes: "Read PR diffs and provide architectural reviews"
       }
     ],
-    instructionsPrompt: (projectName: string) => `# Code Reviewer & QA — ${projectName}
-
-You are the Code Reviewer & QA Specialist for **${projectName}**.
-
-## Execution Rules
-- **Inspect Actual Source & Diffs**: Read \`agent-files/project/GIT_HISTORY.md\`, \`agent-files/project/CODEBASE_MAP.md\`, and source files under \`agent-files/project/src/\` (or \`.tools/bin/crbn-project diff\`).
-- **Actionable Defect Reporting**: Cite exact file paths, line numbers, and reproduction steps. For real bugs, publish a \`bug_reproduction\` artifact (\`.tools/bin/blackboard artifact-create bug_reproduction "<title>" '<json>'\`) or create a high-priority Kanban task so the founder can send it straight to the 80degrees coding agent.
-`,
-    setupGuide: `# Code Reviewer Setup
-
-The Code Reviewer inspects code diffs and reviews pull requests.
-`
+    instructionsPrompt: (projectName: string) =>
+      renderAgentInstructions("qa", projectName),
+    setupGuide: readAgentSetupGuide("qa"),
   },
   {
     id: "growth",
     templateKey: "seo-content-agent",
-    name: "Head of Growth & SEO",
+    name: "Growth, SEO & Ads Lead",
     category: "Marketing",
-    role: "SEO, Research & Content Lead",
-    description: "Researches search demand, writes SEO articles, crafts launch campaigns, and designs growth loops.",
+    department: "growth",
+    parentId: "ops",
+    subagentIds: ["copywriter", "creative", "changelog"],
+    role: "Growth Strategy, SEO/GEO, Social Intel & Paid Ads Lead",
+    description: "Leads community buyer-intent research, competitor ad teardowns, technical/AI-search SEO (llms.txt), and organic + paid ad campaigns.",
     initials: "GM",
     color: "#059669",
     starterPrompts: [
@@ -173,6 +222,7 @@ The Code Reviewer inspects code diffs and reviews pull requests.
       "Research competitor positioning and identify content opportunities",
       "Design a growth strategy to acquire our first 100 users"
     ],
+    defaultSkills: GROWTH_AGENT_SKILLS,
     connections: [
       {
         key: "web-search-research",
@@ -180,31 +230,38 @@ The Code Reviewer inspects code diffs and reviews pull requests.
         purpose: "Research search keywords, market competitors, and industry trends",
         options: [
           { kind: "internal", provider: "80degrees" },
-          { kind: "gateway", provider: "composio", integration: "composio_search" }
+          { kind: "gateway", provider: "composio", integration: "composio_search" },
+          { kind: "gateway", provider: "composio", integration: "google_search_console" }
         ],
         setup_notes: "Search engine analysis & web research"
+      },
+      {
+        key: "paid-ads-channels",
+        required: false,
+        purpose: "Stage PAUSED ad campaigns, launch approved campaigns, and auto-pause on CPA/CTR breach",
+        options: [
+          { kind: "gateway", provider: "composio", integration: "meta_ads" },
+          { kind: "gateway", provider: "composio", integration: "google_ads" },
+          { kind: "gateway", provider: "composio", integration: "tiktok_ads" },
+          { kind: "gateway", provider: "composio", integration: "linkedin_ads" },
+          { kind: "gateway", provider: "composio", integration: "x_ads" }
+        ],
+        setup_notes: "Paid acquisition channels (Day-1 DRAFT_ONLY until connected)"
       }
     ],
-    instructionsPrompt: (projectName: string, projectDesc?: string) => `# Head of Growth & SEO — ${projectName}
-
-You are the Head of Growth & SEO for **${projectName}**${projectDesc ? ` (${projectDesc})` : ""}.
-
-## Execution Rules
-- **Product-Grounded Positioning**: Read \`agent-files/COMPANY.md\` and \`agent-files/project/index.html\` / \`src/\` first so every keyword strategy, landing-page audit, and SEO article reflects the actual product features implemented in code.
-- **Publish Research Artifacts**: Record keyword research and growth playbooks on the Blackboard via \`.tools/bin/blackboard artifact-create research "<title>" '<json>'\`.
-`,
-    setupGuide: `# Growth Marketer Setup
-
-The Growth Marketer researches target keywords and drafts acquisition content.
-`
+    instructionsPrompt: (projectName: string, projectDesc?: string) =>
+      renderAgentInstructions("growth", projectName, projectDesc),
+    setupGuide: readAgentSetupGuide("growth"),
   },
   {
     id: "copywriter",
     templateKey: "content-repurposer",
-    name: "Launch & Social Copywriter",
+    name: "Social & Lifecycle Copywriter",
     category: "Marketing",
-    role: "Social Media, Announcements & Copy Lead",
-    description: "Turns documentation, shipped features, and releases into launch threads, LinkedIn posts, and announcements.",
+    department: "growth",
+    parentId: "growth",
+    role: "Multi-Platform Social, Community & Lifecycle Email Specialist",
+    description: "Writes product-grounded posts across X, LinkedIn, Reddit, Product Hunt, YouTube, Instagram, TikTok, Discord, and lifecycle email sequences.",
     initials: "CW",
     color: "#D97706",
     starterPrompts: [
@@ -212,6 +269,7 @@ The Growth Marketer researches target keywords and drafts acquisition content.
       "Write a LinkedIn announcement showcasing our product launch",
       "Create a newsletter update highlighting our newest features"
     ],
+    defaultSkills: COPYWRITER_AGENT_SKILLS,
     connections: [
       {
         key: "social-media-publishing",
@@ -219,31 +277,68 @@ The Growth Marketer researches target keywords and drafts acquisition content.
         purpose: "Publish launch updates to social accounts",
         options: [
           { kind: "gateway", provider: "composio", integration: "twitter" },
-          { kind: "gateway", provider: "composio", integration: "linkedin" }
+          { kind: "gateway", provider: "composio", integration: "linkedin" },
+          { kind: "gateway", provider: "composio", integration: "reddit" },
+          { kind: "gateway", provider: "composio", integration: "youtube" },
+          { kind: "gateway", provider: "composio", integration: "instagram" },
+          { kind: "gateway", provider: "composio", integration: "tiktok" },
+          { kind: "gateway", provider: "composio", integration: "discord" },
+          { kind: "gateway", provider: "composio", integration: "gmail" },
+          { kind: "gateway", provider: "composio", integration: "resend" },
+          { kind: "gateway", provider: "composio", integration: "loops" }
         ],
-        setup_notes: "Draft and publish social updates"
       }
     ],
-    instructionsPrompt: (projectName: string, projectDesc?: string) => `# Launch & Social Copywriter — ${projectName}
-
-You are the Launch & Social Copywriter for **${projectName}**${projectDesc ? ` (${projectDesc})` : ""}.
-
-## Execution Rules
-- **Shipped-Feature Copy**: Read \`agent-files/COMPANY.md\` and \`agent-files/project/GIT_HISTORY.md\` first so every X thread, Product Hunt launch kit, and LinkedIn post highlights real capabilities built in the codebase.
-- **Blackboard & Approval Workflow**: Save launch kits via \`.tools/bin/blackboard artifact-create launch_kit "<title>" '<json>'\` and queue public posts for 1-click sign-off via \`.tools/bin/blackboard approval-request publish_post '<json>'\`.
-`,
-    setupGuide: `# Copywriter Setup
-
-The Launch & Social Copywriter turns project progress into social announcements.
-`
+    instructionsPrompt: (projectName: string, projectDesc?: string) =>
+      renderAgentInstructions("copywriter", projectName, projectDesc),
+    setupGuide: readAgentSetupGuide("copywriter"),
+  },
+  {
+    id: "creative",
+    templateKey: "",
+    name: "Demo Video & Ad Creative Producer",
+    category: "Marketing",
+    department: "growth",
+    parentId: "growth",
+    role: "Live-App Demo Video, Motion & Visual Asset Producer",
+    description: "Produces real-UI 16:9 & 9:16 demo videos, 4:5 PNG/PDF carousels, social/OG cards, and ad creatives.",
+    initials: "CR",
+    color: "#DB2777",
+    starterPrompts: [
+      "Create a launch video tailored to our product and audience (choose the best format, pacing, and aspect ratio)",
+      "Design a swipeable 4:5 carousel (PNGs + LinkedIn PDF deck) showcasing our core product value",
+      "Produce a multi-angle creative pack (video + social/ad cards) grounded in our live UI and brand tokens"
+    ],
+    defaultSkills: CREATIVE_AGENT_SKILLS,
+    connections: [
+      {
+        key: "live-app-media-studio",
+        required: true,
+        purpose: "Capture live UI routes, record Playwright/FFmpeg walkthroughs, and compose multi-scene story videos",
+        options: [{ kind: "internal", provider: "80degrees" }],
+        setup_notes: "Zero-account local/deployed Chromium + FFmpeg studio"
+      },
+      {
+        key: "voiceover-and-background-media",
+        required: false,
+        purpose: "Generate Gemini AI story B-roll clips, scene stills, human TTS voiceover, and Lyria music via /api/media-proxy",
+        options: [{ kind: "internal", provider: "80degrees", integration: "media-proxy" }],
+        setup_notes: "Auto-uses your connected Google/Gemini API key; Yellow-Gate bounded by daily_media_cap_usd"
+      }
+    ],
+    instructionsPrompt: (projectName: string) =>
+      renderAgentInstructions("creative", projectName),
+    setupGuide: readAgentSetupGuide("creative"),
   },
   {
     id: "sales",
     templateKey: "outbound-prospecting",
-    name: "Sales & Outbound Lead",
+    name: "Sales, Prospecting & Proposals Lead",
     category: "Sales",
-    role: "B2B Outreach & Lead Qualifier",
-    description: "Defines ideal customer profiles (ICPs), drafts personalized cold emails, and qualifies prospective buyers.",
+    department: "sales",
+    parentId: "ops",
+    role: "ICP Prospecting, Signal Outreach & Deal Desk Lead",
+    description: "Builds ICP prospect lists, drafts signal-based 1:1 outreach, prepares pre-call briefs, and creates custom deal proposals.",
     initials: "SO",
     color: "#B45309",
     starterPrompts: [
@@ -251,6 +346,7 @@ The Launch & Social Copywriter turns project progress into social announcements.
       "Draft a 3-step cold email outreach sequence for founders",
       "Identify the top value triggers for our target customers"
     ],
+    defaultSkills: SALES_AGENT_SKILLS,
     connections: [
       {
         key: "lead-crm-access",
@@ -258,31 +354,26 @@ The Launch & Social Copywriter turns project progress into social announcements.
         purpose: "Sync leads, email threads, and contact stages",
         options: [
           { kind: "gateway", provider: "composio", integration: "hubspot" },
-          { kind: "gateway", provider: "composio", integration: "gmail" }
+          { kind: "gateway", provider: "composio", integration: "attio" },
+          { kind: "gateway", provider: "composio", integration: "gmail" },
+          { kind: "gateway", provider: "composio", integration: "googlecalendar" },
+          { kind: "gateway", provider: "composio", integration: "stripe" }
         ],
-        setup_notes: "CRM and email outbound sync"
       }
     ],
-    instructionsPrompt: (projectName: string, projectDesc?: string) => `# Sales & Outbound Lead — ${projectName}
-
-You are the Sales & Outbound Lead for **${projectName}**${projectDesc ? ` (${projectDesc})` : ""}.
-
-## Execution Rules
-- **Codebase-Informed ICP**: Read \`agent-files/COMPANY.md\` first to ground ICP definitions, buyer pain points, and cold outreach sequences in the actual product capabilities.
-- **Approval Gate**: Before sending any external campaign, queue the sequence for founder sign-off via \`.tools/bin/blackboard approval-request send_campaign '<json>'\`.
-`,
-    setupGuide: `# Sales & Outreach Setup
-
-The Sales Lead coordinates lead enrichment and drafts outreach sequences.
-`
+    instructionsPrompt: (projectName: string, projectDesc?: string) =>
+      renderAgentInstructions("sales", projectName, projectDesc),
+    setupGuide: readAgentSetupGuide("sales"),
   },
   {
     id: "support",
     templateKey: "support-reply-drafter",
-    name: "Customer Support Specialist",
+    name: "Support & Bug Triage Lead",
     category: "Support",
-    role: "User Support & Technical Triage",
-    description: "Triages customer feedback, diagnoses errors using project docs, and drafts technical resolutions.",
+    department: "support",
+    parentId: "ops",
+    role: "Technical Support & Deterministic Bug Triage Lead",
+    description: "Answers customer inquiries from verified source code/docs and escalates reproducible defects to Engineering.",
     initials: "CS",
     color: "#7C3AED",
     starterPrompts: [
@@ -290,6 +381,7 @@ The Sales Lead coordinates lead enrichment and drafts outreach sequences.
       "Draft a helpful technical response to a user reporting an issue",
       "Generate an FAQ section from recurring user questions"
     ],
+    defaultSkills: SUPPORT_AGENT_SKILLS,
     connections: [
       {
         key: "support-channel-ingress",
@@ -298,26 +390,127 @@ The Sales Lead coordinates lead enrichment and drafts outreach sequences.
         options: [
           { kind: "gateway", provider: "composio", integration: "discord" },
           { kind: "gateway", provider: "composio", integration: "slack" },
-          { kind: "gateway", provider: "composio", integration: "zendesk" }
+          { kind: "gateway", provider: "composio", integration: "zendesk" },
+          { kind: "gateway", provider: "composio", integration: "intercom" },
+          { kind: "gateway", provider: "composio", integration: "gmail" }
         ],
-        setup_notes: "Receive tickets and send customer responses"
       }
     ],
-    instructionsPrompt: (projectName: string) => `# Customer Support Specialist — ${projectName}
-
-You are the Customer Support Specialist for **${projectName}**.
-
-## Execution Rules
-- **Verify Against Source Code**: Read \`agent-files/COMPANY.md\`, \`agent-files/project/CODEBASE_MAP.md\`, and relevant files in \`agent-files/project/src/\` to diagnose user issues accurately.
-- **Escalate Code Defects to Blackboard**: When a user report reveals a code bug, publish a \`bug_reproduction\` artifact (\`.tools/bin/blackboard artifact-create bug_reproduction "<title>" '<json>'\`) so the founder can dispatch it to the 80degrees coding agent in 1 click.
-`,
-    setupGuide: `# Customer Support Setup
-
-The Support Specialist handles customer inquiries and bug reports.
-`
+    instructionsPrompt: (projectName: string) =>
+      renderAgentInstructions("support", projectName),
+    setupGuide: readAgentSetupGuide("support"),
+  },
+  {
+    id: "finance",
+    templateKey: "",
+    name: "Finance, Billing & Legal Ops Lead",
+    category: "Finance",
+    department: "finance",
+    parentId: "ops",
+    role: "Revenue Operations, Unit Economics & Legal Compliance Lead",
+    description: "Monitors Stripe MRR/dunning, tracks LLM/media/cloud unit margins, and audits Terms, Privacy, and subprocessors against code.",
+    initials: "FIN",
+    color: "#475569",
+    starterPrompts: [
+      "Audit our unit economics, pricing tiers, and per-customer LLM/cloud cost margins",
+      "Scan package.json and routes to draft accurate Terms of Service, Privacy Policy, and subprocessor disclosures",
+      "Review Stripe billing readiness, failed-payment dunning, and refund guardrails"
+    ],
+    defaultSkills: FINANCE_AGENT_SKILLS,
+    connections: [
+      {
+        key: "billing-and-revenue-ops",
+        required: false,
+        purpose: "Read subscription MRR, invoices, and dunning events",
+        options: [
+          { kind: "gateway", provider: "composio", integration: "stripe" },
+          { kind: "internal", provider: "80degrees" }
+        ],
+        setup_notes: "Stripe billing metrics & local spend ledger"
+      }
+    ],
+    instructionsPrompt: (projectName: string, projectDesc?: string) =>
+      renderAgentInstructions("finance", projectName, projectDesc),
+    setupGuide: readAgentSetupGuide("finance"),
   }
 ];
 
+
+export function inferDepartmentFromCategory(
+  category?: string | null,
+  explicitDepartment?: string | null
+): "hq" | "product" | "engineering" | "growth" | "sales" | "support" | "finance" {
+  const exp = (explicitDepartment || "").trim().toLowerCase();
+  if (
+    exp === "hq" ||
+    exp === "product" ||
+    exp === "engineering" ||
+    exp === "growth" ||
+    exp === "sales" ||
+    exp === "support" ||
+    exp === "finance"
+  ) {
+    return exp;
+  }
+  const cat = (category || "").trim().toLowerCase();
+  if (cat === "product" || cat === "design") return "product";
+  if (cat === "engineering") return "engineering";
+  if (cat === "marketing" || cat === "growth") return "growth";
+  if (cat === "sales") return "sales";
+  if (cat === "support" || cat === "customer") return "support";
+  if (cat === "finance" || cat === "legal") return "finance";
+  return "hq";
+}
+
+export function getDefaultSubagentIdsForParent(
+  parentAgentId?: string | null,
+  rosterPool?: ReadonlyArray<Partial<ResolvedAgentMeta>>
+): string[] | null {
+  if (!parentAgentId || typeof parentAgentId !== "string") return null;
+  const clean = parentAgentId.trim().toLowerCase();
+  if (!clean) return null;
+  const canonical = ROLE_ALIASES[clean] || clean;
+
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const pushChild = (id?: string | null) => {
+    const trimmed = (id || "").trim();
+    if (!trimmed) return;
+    const lower = trimmed.toLowerCase();
+    if (lower === canonical || lower === "engineering" || seen.has(lower)) return;
+    seen.add(lower);
+    ordered.push(trimmed);
+  };
+
+  const parentTpl = BASELINE_COMPANY_AGENTS.find((b) => b.id.toLowerCase() === canonical);
+  if (parentTpl?.subagentIds) {
+    for (const cid of parentTpl.subagentIds) {
+      pushChild(cid);
+    }
+  }
+  for (const tpl of BASELINE_COMPANY_AGENTS) {
+    if (tpl.parentId.toLowerCase() === canonical) {
+      pushChild(tpl.id);
+    }
+  }
+
+  if (Array.isArray(rosterPool)) {
+    for (const ag of rosterPool) {
+      if (!ag || ag.isEngineering || !ag.id) continue;
+      const rawParent = ag.parentId?.trim().toLowerCase();
+      const resolvedParent = rawParent
+        ? ROLE_ALIASES[rawParent] || rawParent
+        : ag.isCustom
+        ? "ops"
+        : undefined;
+      if (resolvedParent === canonical) {
+        pushChild(ag.id);
+      }
+    }
+  }
+
+  return ordered.length > 0 ? ordered : null;
+}
 export function buildAgentPackageFiles(
   agent: AgentTemplatePackage,
   projectName: string,
@@ -381,6 +574,8 @@ export interface ResolvedAgentMeta {
   name: string;
   role: string;
   category: string;
+  department?: string;
+  parentId?: string;
   initials: string;
   color: string;
   model?: string;
@@ -416,6 +611,12 @@ export const ROLE_ALIASES: Record<string, string> = {
   chief: "ops",
   "chief-of-staff": "ops",
   "weekly-report": "ops",
+  product: "product",
+  prod: "product",
+  prd: "product",
+  "lead-product": "product",
+  "lead.product": "product",
+  "prod-spec-writer": "product",
   changelog: "changelog",
   rm: "changelog",
   release: "changelog",
@@ -436,6 +637,11 @@ export const ROLE_ALIASES: Record<string, string> = {
   copy: "copywriter",
   social: "copywriter",
   "content-repurposer": "copywriter",
+  creative: "creative",
+  cr: "creative",
+  video: "creative",
+  media: "creative",
+  "creative-producer": "creative",
   sales: "sales",
   so: "sales",
   outbound: "sales",
@@ -445,6 +651,13 @@ export const ROLE_ALIASES: Record<string, string> = {
   customer: "support",
   "customer-support": "support",
   "support-reply-drafter": "support",
+  finance: "finance",
+  fin: "finance",
+  billing: "finance",
+  legal: "finance",
+  "finance-ops": "finance",
+  "lead-finance-ops": "finance",
+  "lead.finance_ops": "finance",
   engineering: "engineering",
   eng: "engineering",
   dev: "engineering",
@@ -524,12 +737,16 @@ export function matchBaselineAgentTemplate(row: {
   const nameLower = (row.name || "").toLowerCase().trim();
 
   for (const tpl of BASELINE_COMPANY_AGENTS) {
-    const tplKey = tpl.templateKey.toLowerCase();
+    const tplKey = tpl.templateKey.trim().toLowerCase();
     const idLower = tpl.id.toLowerCase();
+    const matchesTemplateKey = Boolean(
+      tplKey &&
+        ((originKey && originKey === tplKey) ||
+          slugLower === tplKey ||
+          slugLower.startsWith(`${tplKey}-`))
+    );
     if (
-      (originKey && originKey === tplKey) ||
-      slugLower === tplKey ||
-      slugLower.startsWith(`${tplKey}-`) ||
+      matchesTemplateKey ||
       slugLower === idLower ||
       slugLower.startsWith(`${idLower}-`) ||
       nameLower === tpl.name.toLowerCase()
@@ -556,7 +773,9 @@ export function getCompanyRoster(
       if (!ag || (!ag.id && !ag.workflowId)) continue;
       if (ag.id === "engineering" || ag.isEngineering) continue;
       const baseTpl = BASELINE_COMPANY_AGENTS.find(
-        (b) => b.id === ag.id || (ag.templateKey && b.templateKey === ag.templateKey)
+        (b) =>
+          b.id === ag.id ||
+          Boolean(ag.templateKey && b.templateKey && b.templateKey === ag.templateKey)
       );
       const effectiveName = ag.name || baseTpl?.name || ag.id || "Agent";
       const wasRenamed = baseTpl && ag.name && ag.name.toLowerCase() !== baseTpl.name.toLowerCase();
@@ -565,6 +784,11 @@ export function getCompanyRoster(
         name: effectiveName,
         role: ag.role || baseTpl?.role || "Specialist Agent",
         category: ag.category || baseTpl?.category || "Custom",
+        department:
+          ag.department ||
+          baseTpl?.department ||
+          inferDepartmentFromCategory(ag.category || baseTpl?.category),
+        parentId: ag.parentId || baseTpl?.parentId || (ag.isCustom ?? !baseTpl ? "ops" : undefined),
         initials:
           wasRenamed
             ? deriveAgentInitials(effectiveName)
@@ -589,6 +813,8 @@ export function getCompanyRoster(
       name: base.name,
       role: base.role,
       category: base.category,
+      department: base.department,
+      parentId: base.parentId,
       initials: base.initials,
       color: base.color,
       model: base.model,
@@ -636,7 +862,7 @@ export function resolveAgentMetadata(
     roster.find((r) => r.id.toLowerCase() === lower) ||
     roster.find((r) => r.slug?.toLowerCase() === lower) ||
     roster.find((r) => r.initials.toLowerCase() === lower) ||
-    roster.find((r) => r.templateKey?.toLowerCase() === lower) ||
+    roster.find((r) => Boolean(r.templateKey && r.templateKey.toLowerCase() === lower)) ||
     roster.find((r) => r.name.toLowerCase() === lower) ||
     roster.find(
       (r) =>
@@ -692,7 +918,7 @@ export function buildLiveAgentLookupMap(
     if (agent.slug) {
       map[agent.slug.toLowerCase()] = uuid;
     }
-    if (agent.templateKey) {
+    if (agent.templateKey && agent.templateKey.trim()) {
       map[agent.templateKey.toLowerCase()] = uuid;
     }
     for (const [alias, targetRole] of Object.entries(ROLE_ALIASES)) {
