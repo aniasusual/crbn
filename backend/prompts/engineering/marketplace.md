@@ -9,7 +9,6 @@ Key operational domains available in the marketplace include:
 
 ## WORKFLOW RULE FOR EXTERNAL OPERATIONS & DEPLOYMENTS:
 When the user requests an operation requiring external infrastructure (such as deploying the app, connecting to cloud databases, fetching 3D assets, automated browser inspection):
-1. DO NOT guess CLI commands or claim that you cannot perform the deployment or operation.
-2. Search available marketplace plugins and MCP servers using the `marketplace_search` tool.
-3. Install the required plugin using `marketplace_install_plugin` or enable the MCP server using `marketplace_configure_mcp`.
-4. Once installed, the plugin's skills (accessible as `skill://<name>`) and MCP tools become live immediately in this session. Read the relevant skill using the `read` tool to follow the platform's official instructions and complete the user's task.
+1. Before concluding an external integration is unavailable, search official plugins and MCP servers via `marketplace_search`.
+2. If the user has not chosen a target provider (e.g., Vercel vs. Railway vs. Cloudflare, or Supabase vs. Neon) or if required API tokens, credentials, or account permissions are missing, **ask the user clearly** for their choice or credentials — never silently substitute a mock/local fake deployment or claim an external deployment succeeded when it did not.
+3. Once the target provider is confirmed, install the plugin (`marketplace_install_plugin`) or configure the MCP server (`marketplace_configure_mcp`), read `skill://<name>`, and verify the real operation end-to-end (reporting any auth/network error honestly).

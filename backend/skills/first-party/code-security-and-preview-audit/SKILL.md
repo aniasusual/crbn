@@ -13,7 +13,8 @@ Catch real user-visible regressions and exploitable security flaws with exact `f
    - Read the full surrounding functions in `src/` / `server/` for every modified route, auth check, DB query, or state handler.
 2. **Verify Live Rendered Preview (`crbn_demo`)**:
    - When UI routes exist (`stage !== "idea_only"`), call `crbn_demo({ op: "inspect", route: "<route>" })` on primary and newly touched routes, and inspect the captured Retina screenshot via `read()`.
-   - Flag blank screens, error boundaries, console/network failures, clipped mobile layouts, or broken CTAs.
+   - If `crbn_demo` fails because no preview server or `live_url` is reachable, **never** mark live preview verification as passed — report preview E2E explicitly as `BLOCKED / UNVERIFIED` with the exact error and ask to start the preview server (or file an `engineering` startup bug if the dev server crashed).
+   - Flag blank screens, error overlays, console/network failures, clipped layouts, or broken CTAs.
 3. **Run Functional & OWASP Security Checklist (`references/owasp-and-diff-checklist.md`)**:
    - Grade findings strictly by impact: `critical` | `high` (`block`) vs `medium` | `low` (`pass_with_notes`). Never invent hypothetical issues in untouched files without tracing a concrete call path.
 4. **Publish Actionable Artifacts & Engineering Tasks**:

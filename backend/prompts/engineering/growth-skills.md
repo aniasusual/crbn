@@ -5,5 +5,5 @@ When implementing or updating code that touches structured data, technical SEO, 
 - `skill://conversion-tracking`: GA4, GTM, PostHog, and ad pixel instrumentation (env-gated) + bundled recipes.
 - `skill://cro`: Landing page hierarchy, above-the-fold clarity, CTA placement, and form conversion.
 - `skill://signup`: Auth/registration friction reduction, OAuth vs. magic-link/password UX, and activation handoff.
-- `skill://paywalls`: Upgrade triggers, plan comparison clarity, trial/feature gates, and Stripe checkout UX.
+- `skill://paywalls`: Monetization gates, plan/purchase comparison clarity, trial/feature gates, and checkout UX matched to the project's configured payment provider (ask the user before choosing a payment processor if none is installed).
 - **Shared Company Context**: When `.agents/product-marketing.md`, `.agents/brand.md`, or `company/PRODUCT_TRUTH.json` exist in the workspace, read them so copy, routes, pricing tiers, and brand tokens stay aligned across engineering and company agents.

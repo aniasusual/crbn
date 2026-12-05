@@ -154,15 +154,15 @@ export function buildCompanyVaultSeedFiles(params: {
     stage: productTruth?.stage || "idea_only",
     founderInitialPrompt: productTruth?.founder_initial_prompt || "(Pending founder prompt)",
     targetBuyer:
-      productTruth?.target_buyer || "TBD by @Product from codebase + community research",
+      productTruth?.target_buyer || "UNVERIFIED — confirm target audience/buyer with founder",
     corePain:
-      productTruth?.core_pain || "Ground in cited Reddit/HN threads from .tools/bin/crbn-research",
-    primaryColor: brand?.primary_color || "TBD",
-    backgroundColor: brand?.background_color || "TBD",
-    accentColor: brand?.accent_color || "TBD",
-    fontSans: brand?.font_sans || "TBD",
-    fontMono: brand?.font_mono || "TBD",
-    logoPath: brand?.logo_mount_path || "TBD",
+      productTruth?.core_pain || "UNVERIFIED — confirm core user problem with founder or cited research",
+    primaryColor: brand?.primary_color || "UNVERIFIED",
+    backgroundColor: brand?.background_color || "UNVERIFIED",
+    accentColor: brand?.accent_color || "UNVERIFIED",
+    fontSans: brand?.font_sans || "UNVERIFIED",
+    fontMono: brand?.font_mono || "UNVERIFIED",
+    logoPath: brand?.logo_mount_path || "None detected",
     pricingLines,
     subprocessorLines,
   };

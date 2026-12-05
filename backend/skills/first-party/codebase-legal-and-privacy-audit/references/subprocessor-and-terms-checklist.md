@@ -9,8 +9,8 @@
 | **Analytics & Errors** | `posthog-js`, `@sentry/*`, `ga4`, `gtm` | Pageviews, click events, stack traces (scrub PII/tokens!) |
 | **Email / Messaging** | `resend`, `loops`, `twilio`, `nodemailer` | Recipient email/phone, transactional & lifecycle message bodies |
 
-## 2. Essential SaaS Terms & Privacy Sections
-1. **Data Collection, Purpose & Retention** (exact fields stored + how a user exports/deletes their account).
-2. **AI Output & Input Ownership** (customer owns inputs/outputs; disclose third-party LLM subprocessors).
-3. **Auto-Renewal, Cancellation & Refund Rules** (clear renewal cadence + 1-click self-serve cancel rule required in CA/FTC/EU).
-4. **Acceptable Use, Liability Cap & Warranty Disclaimer**.
+## 2. Conditional Terms & Privacy Sections (Include What Matches the Real Product)
+1. **Data Collection, Purpose & Retention** (exact fields stored in code + how a user exports/deletes their data; require founder-confirmed entity name & contact email).
+2. **AI Input/Output & Subprocessor Disclosure** *(include when LLM/media SDKs exist in code)*.
+3. **Billing, Renewal, Cancellation, or Return Rules** *(match to recurring subscription, one-time/IAP purchase, or physical fulfillment — ask founder if policy is unconfirmed)*.
+4. **Acceptable Use, Governing Jurisdiction (ask founder), Liability Cap & Warranty Disclaimer**.

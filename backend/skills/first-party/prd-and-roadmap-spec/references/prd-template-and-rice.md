@@ -11,16 +11,15 @@ Status: Ready for Engineering · Owner: Product · Target Stage: <MVP | Growth>
 ## 2. Explicit Non-Goals (Cut From Scope)
 - <what we are NOT building in this iteration>
 
-## 3. Data Model & API Route Delta
-- **Schema / state changes:** <tables, columns, JSON fields>
-- **Endpoints:** `METHOD /api/...` request/response contract & auth guard
+## 3. Technical & Interface Delta (Match Project Architecture)
+- **State / schema / config changes:** <DB tables, state store, or file formats>
+- **Routes / commands / APIs:** <HTTP endpoints, mobile screens, CLI flags/exit codes, or runtime events & auth guards>
 
-## 4. UI States (All 4 Required)
-- **Empty state:** <seeded sample or 1-click first action>
-- **Loading state:** <skeleton or instant optimistic feedback>
-- **Error state:** <actionable recovery message>
-- **Populated / Success state:** <exact primary CTA & layout>
-
+## 4. User-Visible States & Error Handling
+- **Initial / empty state:** <first-run experience>
+- **In-progress / loading feedback:** <progress or responsiveness standard>
+- **Failure / error state:** <honest, actionable error message — zero silent fallbacks>
+- **Completed / success state:** <exact primary outcome>
 ## 5. Telemetry & Acceptance Criteria
 - [ ] Deterministic test / browser check 1
 - [ ] Deterministic test / browser check 2

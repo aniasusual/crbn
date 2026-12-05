@@ -1,5 +1,5 @@
 # {{companyName}} — Department Playbooks
 
-- **Launch Pipeline:** Engineering checkpoint -> QA & Changelog -> Creative (.mp4 + carousels) + Copywriter -> Founder Red-Gate Approval.
-- **Paid Ads Kill-Switch:** Auto-pause variants if CTR < threshold after 1,000 impressions or CPA > max_cpa_usd.
-- **Outbound Sales:** Deduplicate leads via `.tools/bin/crbn-leads` and queue all cold outbound via Red-Gate approval.
+- **Release Verification:** Engineering checkpoint -> QA diff/security/preview verification -> Changelog & launch assets when user-facing changes ship -> Founder Red-Gate Approval.
+- **Paid Ads Guardrails:** Enforce `POLICIES.md` spend caps and auto-pause variants breaching CPA or CTR kill-switch thresholds.
+- **External Outreach & Publishing:** Verify target audience, claims, and connected channels first; queue every external post, campaign, or spend action via Founder Red-Gate approval.

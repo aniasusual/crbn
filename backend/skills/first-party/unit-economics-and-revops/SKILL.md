@@ -1,19 +1,18 @@
 ---
 name: unit-economics-and-revops
-description: Audit SaaS/app MRR, ARR, churn, failed-payment dunning, and per-customer LLM/media/cloud gross margins using Stripe metrics, spend_ledger, and codebase pricing tiers.
+description: Audit product revenue, unit margins, payment processing, churn/dunning (when recurring), and variable AI/media/cloud COGS using connected payment telemetry, spend_ledger, and codebase pricing.
 ---
 
 # Unit Economics, Gross Margin & Revenue Operations
 
-Protect runway and unit margins by joining subscription revenue against real per-customer AI, media, and infrastructure costs.
+Protect runway and unit margins by joining verified revenue/pricing rules against real variable AI, media, infrastructure, or fulfillment costs.
 
 ## Workflow
-1. **Verify Codebase Billing & Spend Ledger**:
-   - Read `company/PRODUCT_TRUTH.json` (`pricing_tiers`, `installed_sdks.payments`), `.80degrees/vault/00-charter/POLICIES.md`, and billing/webhook files in `src/` or `server/`.
-   - Read live Stripe metrics when connected; otherwise model unit economics transparently from `PRODUCT_TRUTH.json` tiers and `spend_ledger` (`llm`, `media`, `ads`).
-2. **Audit Per-Customer Gross Margin & Usage Risk (`references/saas-margins-and-dunning.md`)**:
-   - Compute `Gross Margin % = (Plan Price − Payment Fees − Variable LLM/Media/API Cost per Active User) ÷ Plan Price`.
-   - Flag any unlimited/flat tier where heavy-user LLM or media calls can push gross margin below `60%` (or negative!), and propose rate-limits or credit caps for `product` / `engineering`.
-3. **Audit Billing Readiness & Dunning Stack**:
-   - Verify webhook signature checks, idempotency on invoice events, failed-payment retry/dunning coverage, and `daily_cap_usd` guardrails.
-   - Save deliverables under `company/artifacts/finance/`, update `company/dashboards/finance.json`, and queue any `refund` or `billing_mutation` via `blackboard` `approval_request`.
+1. **Verify Business Model, Codebase Billing & Spend Ledger**:
+   - Read `company/PRODUCT_TRUTH.json` (`pricing_tiers`, `installed_sdks.payments`), `.80degrees/vault/00-charter/POLICIES.md`, and billing/checkout files in `src/` or `server/` to identify the real revenue model (subscription, usage-based, one-time/IAP, e-commerce/COGS, service booking, or free/OSS). If monetization is unconfigured in code, ask the founder rather than assuming subscription MRR.
+   - Read live payment metrics when a billing integration is connected. When disconnected, report revenue/churn KPIs honestly as `Unconnected` — never fabricate estimated MRR or P50/P95 usage numbers into `finance.json`.
+2. **Audit Per-Unit Gross Margin & Cost Risk (`references/saas-margins-and-dunning.md`)**:
+   - When pricing tiers and variable AI/media/API calls exist in code, flag any uncapped tier where heavy usage can push gross margin negative, and propose concrete quota/cap guardrails for `product` / `engineering`.
+3. **Audit Payment Security & Recovery Controls**:
+   - Verify webhook signature checks, idempotency on payment events, refund/dunning handling (where applicable to the billing model), and `daily_cap_usd` guardrails.
+   - Save factual deliverables under `company/artifacts/finance/`, update `company/dashboards/finance.json` only with verified data, and queue any `refund` or `billing_mutation` via `blackboard` `approval_request`.

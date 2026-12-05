@@ -670,16 +670,20 @@ export async function ensureLocalMarketingSkillsContextSeeded(params: {
     const pricingLine =
       truth.pricing_tiers.length > 0
         ? truth.pricing_tiers.map((t) => `${t.name}: ${t.price}`).join(", ")
-        : "Not yet configured in code";
+        : "UNVERIFIED (no pricing tiers detected in code — ask founder if needed)";
     const featuresBlock =
       truth.verified_features.length > 0
         ? truth.verified_features.map((f) => `- ${f}`).join("\n")
-        : "- Pre-code stage (`idea_only`) — see founder prompt below";
+        : "- Pre-code stage (`idea_only`) — ask founder or inspect initial prompt before assuming features";
     const routesLine =
-      truth.verified_routes.filter((r) => r.kind !== "api").map((r) => r.path).join(", ") || "/";
+      truth.verified_routes.filter((r) => r.kind !== "api").map((r) => r.path).join(", ") ||
+      "None detected yet";
 
-    const shortDescriptor = truth.tagline || truth.product_name;
-    const whatItDoes = truth.founder_initial_prompt || params.description || truth.tagline;
+    const whatItDoes =
+      truth.founder_initial_prompt ||
+      params.description ||
+      truth.tagline ||
+      "UNVERIFIED — ask founder for product summary";
     const pmMarkdown = `${renderPromptTemplate("seeds/marketing/product-marketing.md", {
       today,
       stage: truth.stage,
@@ -688,17 +692,18 @@ export async function ensureLocalMarketingSkillsContextSeeded(params: {
       routesLine,
       pricingLine,
       targetCompanies:
-        truth.target_buyer || "To be refined from codebase and customer research",
-      targetSegment: truth.target_buyer || "target segment",
-      primaryUseCase: truth.founder_initial_prompt || truth.tagline,
+        truth.target_buyer || "UNVERIFIED — ask founder to confirm target audience/buyer",
+      primaryUseCase:
+        truth.core_pain ||
+        truth.founder_initial_prompt ||
+        truth.tagline ||
+        "UNVERIFIED — ask founder",
       featuresBlock,
-      personaBuyer: truth.target_buyer || "Operator",
-      antiPersonaTarget: truth.target_buyer || "our core use case",
-      pullCapability: truth.verified_features[0] || truth.tagline,
-      shortDescriptor,
+      antiPersonaTarget:
+        truth.target_buyer
+          ? `Outside ${truth.target_buyer}`
+          : "UNVERIFIED — confirm exclusions with founder",
       companyName: params.companyName,
-      primaryRoute: routesLine.split(",")[0]?.trim() || "/",
-      icpLabel: truth.target_buyer || "ICP",
     })}\n`;
     await fs.writeFile(pmPath, pmMarkdown, "utf-8");
   }
@@ -722,14 +727,15 @@ export async function ensureLocalMarketingSkillsContextSeeded(params: {
   const brandPath = path.join(agentsDir, "brand.md");
   if (!fsSync.existsSync(brandPath)) {
     const bt = truth.brand_tokens;
+    const unverifiedToken = "UNVERIFIED (not detected in app CSS — ask founder or extract once UI exists)";
     const brandMd = `${renderPromptTemplate("seeds/marketing/brand.md", {
       companyName: params.companyName,
-      primaryColor: bt.primary_color || "#6366f1",
-      backgroundColor: bt.background_color || "#0B1120",
-      accentColor: bt.accent_color || "#38bdf8",
-      fontSans: bt.font_sans || "Inter",
-      fontMono: bt.font_mono || "JetBrains Mono",
-      logoPath: bt.logo_mount_path || "None configured",
+      primaryColor: bt.primary_color || unverifiedToken,
+      backgroundColor: bt.background_color || unverifiedToken,
+      accentColor: bt.accent_color || unverifiedToken,
+      fontSans: bt.font_sans || unverifiedToken,
+      fontMono: bt.font_mono || unverifiedToken,
+      logoPath: bt.logo_mount_path || "None detected in repository",
     })}\n`;
     await fs.writeFile(brandPath, brandMd, "utf-8");
   }
