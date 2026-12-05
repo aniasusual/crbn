@@ -161,6 +161,28 @@ import {
   publishReleaseNotesArtifactEffects,
 } from "./company-artifact-publishers";
 export type { DeleteCompanyOptions, PendingCompanyDeleteEntry };
+import {
+  proxyCompanyMcpRequest,
+  proxyCompanySkillsRequest,
+  proxyCompanyToolsRequest,
+  proxyCompanyTriggersRequest,
+  resolveCompanyAgentaServiceAuth,
+  type AgentaServiceAuth,
+} from "./company-agenta-proxies";
+import {
+  createCustomCompanyAgentRecord,
+  deleteCompanyAgentRecord,
+  getCompanyAgentSpec,
+  updateCompanyAgentMetadataRecord,
+  updateCompanyAgentSpec,
+} from "./company-agent-spec-service";
+import {
+  getCompanyDepartmentArtifact,
+  getCompanyDepartmentArtifactBytes,
+  getCompanyDepartmentDashboard,
+  listCompanyDepartmentDashboards,
+  saveCompanyDepartmentDashboard,
+} from "./company-dashboards-service";
 
 export type EngineeringDispatchHandler = (params: {
   projectPath: string;
@@ -2912,943 +2934,42 @@ export class CompanyService {
     projectName: string,
     agentId: string
   ): Promise<Record<string, unknown>> {
-    interface AgentLlmConnection {
-      mode?: "agenta" | "self_managed" | string;
-      slug?: string | null;
-      namespace?: "standard" | "custom" | "builtin" | "organization" | string | null;
-      scope?: "project" | "organization" | string | null;
-    }
-    interface AgentLlmRef {
-      model?: string;
-      provider?: string | null;
-      connection?: AgentLlmConnection | null;
-      extras?: Record<string, unknown>;
-      [key: string]: unknown;
-    }
-    interface AgentParamsRecord {
-      llm?: AgentLlmRef;
-      harness?: { kind?: string };
-      instructions?: { agents_md?: string };
-      tools?: unknown[];
-      mcps?: unknown[];
-      skills?: unknown[];
-      runner?: { permissions?: { default?: string } };
-      sandbox?: { kind?: string; credentials?: unknown[] };
-    }
-    interface PersistedCompanyRecord {
-      agentaProjectId?: string;
-      agentaApiKey?: string;
-      agents?: CompanyAgentSummary[];
-      defaultModel?: string;
-      agentSpecs?: Record<string, Record<string, unknown>>;
-      vaultSecrets?: Array<Record<string, unknown>>;
-    }
-    interface RevisionQueryResponse {
-      workflow_revisions?: Array<{
-        workflow_variant_id?: string;
-        variant_id?: string;
-        data?: {
-          parameters?: {
-            agent?: AgentParamsRecord;
-          };
-        };
-      }>;
-    }
-
-    const companyFilePath = path.join(projectPath, ".80degrees_company.json");
-    let company: PersistedCompanyRecord = {};
-    if (fsSync.existsSync(companyFilePath)) {
-      try {
-        company = JSON.parse(await fs.readFile(companyFilePath, "utf-8")) as PersistedCompanyRecord;
-      } catch {}
-    }
-
-    const savedSpec: Record<string, unknown> =
-      (company.agentSpecs && company.agentSpecs[agentId]) || {};
-    const agentEntry = Array.isArray(company.agents)
-      ? company.agents.find(
-          (a) =>
-            a.id === agentId ||
-            a.workflowId === agentId ||
-            Boolean(a.slug && a.slug.startsWith(`${agentId}-`))
-        )
-      : null;
-    const workflowId = agentEntry?.workflowId;
-    const projId = company.agentaProjectId;
-    const apiKey = company.agentaApiKey || process.env.AGENTA_AUTH_KEY || "";
-    const apiUrl = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
-
-    let liveAgentParams: AgentParamsRecord | null = null;
-    let liveWorkflowVariantId: string | null = null;
-    let liveWorkflowRevisionId: string | null = null;
-    if (projId && workflowId && isValidUuid(workflowId) && workflowId !== LOCAL_ENGINEERING_UUID) {
-      try {
-        const headers: Record<string, string> = {
-          "Content-Type": "application/json",
-          ...(apiKey ? { Authorization: `ApiKey ${apiKey}` } : {}),
-        };
-        const queryRes = await fetch(
-          `${apiUrl}/workflows/revisions/query?project_id=${encodeURIComponent(projId)}`,
-          {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-              workflow_refs: [{ id: workflowId }],
-              grouping: { by: "artifact", get: "latest" },
-            }),
-            signal: AbortSignal.timeout(2500),
-          }
-        );
-        if (queryRes.ok) {
-          const qData = (await queryRes.json()) as RevisionQueryResponse;
-          const rev = qData?.workflow_revisions?.[0] as
-            | ({ id?: string; workflow_variant_id?: string; variant_id?: string } & NonNullable<
-                RevisionQueryResponse["workflow_revisions"]
-              >[number])
-            | undefined;
-          if (rev?.workflow_variant_id) liveWorkflowVariantId = rev.workflow_variant_id;
-          else if (rev?.variant_id) liveWorkflowVariantId = rev.variant_id;
-          if (rev?.id) liveWorkflowRevisionId = rev.id;
-          if (rev?.data?.parameters?.agent) {
-            liveAgentParams = rev.data.parameters.agent;
-          }
-        }
-      } catch {}
-      if (!liveAgentParams && isPostgresConfigured()) {
-        try {
-          const dbCore = getCoreDb();
-          const rows = (await dbCore`
-            SELECT data->'parameters'->'agent' as agent_params
-            FROM workflow_revisions
-            WHERE artifact_id = ${workflowId} AND deleted_at IS NULL
-            ORDER BY created_at DESC
-            LIMIT 1
-          `) as unknown as Array<{ agent_params?: AgentParamsRecord }>;
-          if (rows?.[0]?.agent_params) {
-            liveAgentParams = rows[0].agent_params;
-          }
-        } catch {}
-      }
-    }
-
-    let bundleFiles: Array<{ name: string; path: string; time: string; content: string }> = [];
-    try {
-      const bundle = await buildProjectContextBundle(projectPath, projectName);
-      bundleFiles = [
-        {
-          name: "PRODUCT_TRUTH.json",
-          path: "company/PRODUCT_TRUTH.json",
-          time: "synced",
-          content: JSON.stringify(bundle.productTruth, null, 2),
-        },
-        {
-          name: "COMPANY.md",
-          path: "company/COMPANY.md",
-          time: "synced",
-          content: bundle.companyMd,
-        },
-      ];
-      const changelogPath = path.join(projectPath, "company", "CHANGELOG.md");
-      if (fsSync.existsSync(changelogPath)) {
-        const changelogMd = await fs.readFile(changelogPath, "utf-8").catch(() => "");
-        if (changelogMd) {
-          bundleFiles.push({
-            name: "CHANGELOG.md",
-            path: "company/CHANGELOG.md",
-            time: "synced",
-            content: changelogMd,
-          });
-        }
-      }
-    } catch {}
-
-    const liveLlm = liveAgentParams?.llm || null;
-    const liveModel =
-      typeof liveLlm?.model === "string" && liveLlm.model ? liveLlm.model : undefined;
-    const liveProvider =
-      typeof liveLlm?.provider === "string" && liveLlm.provider ? liveLlm.provider : null;
-    const liveConnection = liveLlm?.connection || null;
-    const liveHarness =
-      typeof liveAgentParams?.harness?.kind === "string" && liveAgentParams.harness.kind
-        ? liveAgentParams.harness.kind
-        : undefined;
-    const liveAgentsMd =
-      typeof liveAgentParams?.instructions?.agents_md === "string" &&
-      liveAgentParams.instructions.agents_md
-        ? liveAgentParams.instructions.agents_md
-        : undefined;
-    const livePolicy =
-      typeof liveAgentParams?.runner?.permissions?.default === "string"
-        ? liveAgentParams.runner.permissions.default
-        : undefined;
-    const liveSandbox =
-      typeof liveAgentParams?.sandbox?.kind === "string"
-        ? liveAgentParams.sandbox.kind
-        : undefined;
-
-    const gwSync = this.modelsService
-      ? await ensureProjectCrbnGatewaySynced({
-          projectPath,
-          projectName,
-          modelsService: this.modelsService,
-        }).catch(() => null)
-      : null;
-
-    const savedLlm =
-      savedSpec.llm && typeof savedSpec.llm === "object"
-        ? (savedSpec.llm as AgentLlmRef)
-        : null;
-
-    const explicitAgentModel =
-      (typeof savedSpec.modelId === "string" && savedSpec.modelId.trim()) ||
-      (typeof savedLlm?.model === "string" && savedLlm.model.trim()) ||
-      "";
-    const inheritedDefaultModel =
-      (typeof company.defaultModel === "string" && company.defaultModel.trim()) ||
-      gwSync?.defaultCompanyModel ||
-      gwSync?.effectiveModel ||
-      liveModel ||
-      agentEntry?.model ||
-      "";
-    const hasGatewayRouting = Boolean(gwSync?.gatewaySlug || gwSync?.effectiveModel);
-    const rawModelId = explicitAgentModel || inheritedDefaultModel || "";
-    const resolvedModelId = hasGatewayRouting
-      ? canonicalizeCrbnGatewayModelId(rawModelId)
-      : rawModelId.startsWith("google/")
-      ? `gemini/${rawModelId.slice("google/".length)}`
-      : rawModelId;
-    const resolvedHarness = hasGatewayRouting
-      ? "pi_core"
-      : (typeof savedSpec.harness === "string" && savedSpec.harness) ||
-        liveHarness ||
-        "pi_core";
-    const rawResolvedProvider = gwSync?.gatewaySlug
-      ? "openai"
-      : (typeof savedLlm?.provider === "string" ? savedLlm.provider : undefined) ??
-        (typeof savedSpec.provider === "string" ? savedSpec.provider : undefined) ??
-        liveProvider ??
-        (resolvedModelId.includes("/") ? resolvedModelId.split("/")[0] : null);
-    const resolvedProvider =
-      !gwSync?.gatewaySlug && rawResolvedProvider === "google" ? "gemini" : rawResolvedProvider;
-    const resolvedMode = gwSync?.gatewaySlug
-      ? "agenta"
-      : savedLlm?.connection?.mode === "self_managed" || savedSpec.mode === "self_managed"
-      ? "self_managed"
-      : liveConnection?.mode === "self_managed"
-      ? "self_managed"
-      : "agenta";
-    const resolvedSlug =
-      gwSync?.gatewaySlug ??
-      (typeof savedLlm?.connection?.slug === "string" ? savedLlm.connection.slug : undefined) ??
-      (typeof savedSpec.slug === "string" ? savedSpec.slug : undefined) ??
-      (typeof liveConnection?.slug === "string" ? liveConnection.slug : null);
-    const resolvedNamespace = gwSync?.gatewaySlug
-      ? "custom"
-      : (typeof savedLlm?.connection?.namespace === "string"
-          ? savedLlm.connection.namespace
-          : undefined) ??
-        (typeof savedSpec.namespace === "string" ? savedSpec.namespace : undefined) ??
-        (typeof liveConnection?.namespace === "string" ? liveConnection.namespace : null);
-    const resolvedIsLocalOnly =
-      this.modelsService && resolvedModelId
-        ? await this.modelsService.isLocalOnlyModel(resolvedModelId)
-        : Boolean(gwSync?.isLocalOnly);
-    const resolvedReasoningEffort =
-      (typeof savedSpec.reasoningEffort === "string" && savedSpec.reasoningEffort.trim()) ||
-      gwSync?.reasoningEffort ||
-      null;
-    let savedRunnerDefault: string | undefined;
-    if (
-      savedSpec.runner &&
-      typeof savedSpec.runner === "object" &&
-      "permissions" in savedSpec.runner
-    ) {
-      const perms = savedSpec.runner.permissions;
-      if (perms && typeof perms === "object" && "default" in perms) {
-        if (typeof perms.default === "string") {
-          savedRunnerDefault = perms.default;
-        }
-      }
-    }
-    const isAllowedPolicy = (val: string | undefined): val is string =>
-      Boolean(val && ["allow_reads", "allow", "ask", "deny"].includes(val));
-    const resolvedPolicy =
-      (typeof savedSpec.permissionPolicy === "string" &&
-      isAllowedPolicy(savedSpec.permissionPolicy)
-        ? savedSpec.permissionPolicy
-        : undefined) ||
-      (isAllowedPolicy(savedRunnerDefault) ? savedRunnerDefault : undefined) ||
-      (isAllowedPolicy(livePolicy) ? livePolicy : undefined) ||
-      "allow";
-    const hasConfiguredTools =
-      Array.isArray(savedSpec.tools) || Array.isArray(liveAgentParams?.tools);
-    const resolvedTools = Array.isArray(savedSpec.tools)
-      ? savedSpec.tools
-      : Array.isArray(liveAgentParams?.tools)
-      ? liveAgentParams.tools
-      : [];
-    const derivedRefSlugs = resolvedTools
-      .filter(
-        (t): t is Record<string, unknown> =>
-          Boolean(t && typeof t === "object" && !Array.isArray(t) && (t as Record<string, unknown>).type === "reference")
-      )
-      .map((t) => (typeof t.slug === "string" ? t.slug.trim() : ""))
-      .filter(Boolean);
-    const resolvedSubagents = Array.isArray(savedSpec.subagents)
-      ? savedSpec.subagents
-      : hasConfiguredTools
-      ? derivedRefSlugs
-      : null;
-
-    return {
+    return await getCompanyAgentSpec({
+      projectPath,
+      projectName,
       agentId,
-      workflowId: workflowId || null,
-      workflowVariantId: liveWorkflowVariantId,
-      workflowRevisionId: liveWorkflowRevisionId,
-      modelId: resolvedModelId,
-      provider: resolvedProvider,
-      mode: resolvedMode,
-      slug: resolvedSlug,
-      namespace: resolvedNamespace,
-      harness: resolvedHarness,
-      hasCustomModel: Boolean(explicitAgentModel),
-      defaultModelId: inheritedDefaultModel || null,
-      inheritedFromCrbn: !explicitAgentModel && Boolean(inheritedDefaultModel),
-      reasoningEffort: resolvedReasoningEffort,
-      isLocalOnlyModel: resolvedIsLocalOnly,
-      gatewayMode: gwSync?.gatewayMode || null,
-      llm:
-        (gwSync?.gatewaySlug && resolvedModelId
-          ? composeCrbnGatewayLlmConfig(resolvedModelId, gwSync.gatewaySlug)
-          : null) ||
-        savedLlm ||
-        liveLlm || {
-          model: resolvedModelId,
-          ...(resolvedProvider ? { provider: resolvedProvider } : {}),
-          ...(resolvedMode !== "agenta" || resolvedSlug
-            ? {
-                connection: {
-                  mode: resolvedMode,
-                  ...(resolvedSlug ? { slug: resolvedSlug } : {}),
-                  ...(resolvedNamespace ? { namespace: resolvedNamespace } : {}),
-                },
-              }
-            : {}),
-        },
-      agentsMd: (() => {
-        const raw =
-          (typeof savedSpec.agentsMd === "string" ? savedSpec.agentsMd : undefined) ??
-          liveAgentsMd ??
-          null;
-        if (typeof raw !== "string") return null;
-        const startMarker = "<!-- 80DEGREES_COMPANY_CONTEXT_START -->";
-        const endMarker = "<!-- 80DEGREES_COMPANY_CONTEXT_END -->";
-        let cleaned = raw.trim();
-        if (cleaned.includes(startMarker) && cleaned.includes(endMarker)) {
-          const sIdx = cleaned.indexOf(startMarker);
-          const eIdx = cleaned.indexOf(endMarker) + endMarker.length;
-          cleaned = (cleaned.slice(0, sIdx) + cleaned.slice(eIdx))
-            .replace(/^(?:\s*---\s*)+/, "")
-            .trim();
-        }
-        return cleaned || null;
-      })(),
-      hasConfiguredTools,
-      tools: resolvedTools,
-      integrations: Array.isArray(savedSpec.integrations) ? savedSpec.integrations : [],
-      subagents: resolvedSubagents,
-      mcpServers: Array.isArray(savedSpec.mcpServers)
-        ? savedSpec.mcpServers
-        : Array.isArray(liveAgentParams?.mcps)
-        ? liveAgentParams.mcps
-        : [],
-      skills: Array.isArray(savedSpec.skills)
-        ? savedSpec.skills
-        : mergeDefaultAgentSkills(
-            Array.isArray(liveAgentParams?.skills) ? liveAgentParams.skills : [],
-            BASELINE_COMPANY_AGENTS.find(
-              (b) => b.id === (agentEntry?.id || agentId).toLowerCase()
-            )?.defaultSkills
-          ),
-      permissionPolicy: resolvedPolicy,
-      runner:
-        savedSpec.runner && typeof savedSpec.runner === "object"
-          ? savedSpec.runner
-          : liveAgentParams?.runner || {
-              permissions: {
-                default: resolvedPolicy,
-              },
-            },
-      sandboxKind:
-        (typeof savedSpec.sandboxKind === "string" ? savedSpec.sandboxKind : undefined) ||
-        liveSandbox ||
-        "inprocess",
-      customSecrets: Array.isArray(savedSpec.customSecrets)
-        ? savedSpec.customSecrets
-        : Array.isArray(liveAgentParams?.sandbox?.credentials)
-        ? liveAgentParams.sandbox.credentials
-        : [],
-      vaultSecrets: Array.isArray(company.vaultSecrets) ? company.vaultSecrets : [],
-      buildKit:
-        savedSpec.buildKit && typeof savedSpec.buildKit === "object"
-          ? savedSpec.buildKit
-          : { enabled: false, disabledOps: ["create_app", "list_starters", "validate_template"] },
-      automations: Array.isArray(savedSpec.automations) ? savedSpec.automations : [],
-      files: bundleFiles,
-    };
+      modelsService: this.modelsService,
+    });
   }
 
-  /**
-   * Persists agent configuration changes to `.80degrees_company.json` AND commits a new
-   * workflow revision to Agenta when the agent has a provisioned Agenta workflow.
-   */
   async updateAgentSpec(
     projectPath: string,
     projectName: string,
     agentId: string,
     patch: Record<string, unknown>
   ): Promise<Record<string, unknown>> {
-    interface MutableCompanyRecord {
-      id?: string;
-      name?: string;
-      projectName?: string;
-      projectPath?: string;
-      status?: string;
-      agentaProjectId?: string;
-      agentaApiKey?: string;
-      agents?: CompanyAgentSummary[];
-      defaultModel?: string;
-      agentSpecs?: Record<string, Record<string, unknown>>;
-      [key: string]: unknown;
-    }
-    interface RevisionCommitQueryResponse {
-      workflow_revisions?: Array<{
-        workflow_variant_id?: string;
-        variant_id?: string;
-        data?: {
-          parameters?: {
-            agent?: Record<string, Record<string, unknown>>;
-            [key: string]: unknown;
-          };
-          [key: string]: unknown;
-        };
-      }>;
-    }
-
-    const companyFilePath = path.join(projectPath, ".80degrees_company.json");
-    let company: MutableCompanyRecord = {
-      id: `comp_${Date.now()}`,
-      name: projectName,
-      projectName,
+    return await updateCompanyAgentSpec({
       projectPath,
-      status: "active",
-      agents: [],
-      agentSpecs: {},
-    };
-    if (fsSync.existsSync(companyFilePath)) {
-      try {
-        company = JSON.parse(await fs.readFile(companyFilePath, "utf-8")) as MutableCompanyRecord;
-      } catch {}
-    }
-
-    if (!company.agentSpecs || typeof company.agentSpecs !== "object") {
-      company.agentSpecs = {};
-    }
-    let pendingVaultSecretValue: { name: string; slug: string; value: string } | null = null;
-    if (patch.newVaultSecret && typeof patch.newVaultSecret === "object") {
-      const existingVault = Array.isArray(company.vaultSecrets) ? company.vaultSecrets : [];
-      const candidate = patch.newVaultSecret as Record<string, unknown>;
-      const candSlug = typeof candidate.slug === "string" ? candidate.slug.trim() : "";
-      const candName =
-        (typeof candidate.name === "string" && candidate.name.trim()) || candSlug;
-      const candVal = typeof candidate.value === "string" ? candidate.value : "";
-      if (candSlug) {
-        if (candVal) {
-          pendingVaultSecretValue = { name: candName, slug: candSlug, value: candVal };
-        }
-        const sanitizedMeta = {
-          ...(typeof candidate.id === "string" ? { id: candidate.id } : {}),
-          name: candName,
-          slug: candSlug,
-        };
-        const filtered = existingVault.filter(
-          (s) => !(s && typeof s === "object" && (s as Record<string, unknown>).slug === candSlug)
-        );
-        company.vaultSecrets = [...filtered, sanitizedMeta];
-      }
-    }
-    const cleanPatch = { ...patch };
-    delete cleanPatch.newVaultSecret;
-    if (Array.isArray(cleanPatch.customSecrets)) {
-      cleanPatch.customSecrets = cleanPatch.customSecrets
-        .map((raw) => {
-          if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-          const rec = raw as Record<string, unknown>;
-          if (rec.secret && rec.binding) return rec;
-          const envName = typeof rec.env_name === "string" ? rec.env_name.trim() : "";
-          const secretSlug = typeof rec.secret_slug === "string" ? rec.secret_slug.trim() : "";
-          if (envName && secretSlug) {
-            return {
-              secret: { slug: secretSlug },
-              binding: { type: "env", name: envName },
-            };
-          }
-          return null;
-        })
-        .filter(Boolean);
-    }
-    const existingSpec = company.agentSpecs[agentId] || {};
-    const nextSpec: Record<string, unknown> = {
-      ...existingSpec,
-      ...cleanPatch,
-      updatedAt: new Date().toISOString(),
-    };
-    let seededFirstDefaultModel = false;
-    if ("modelId" in cleanPatch) {
-      const trimmedModel =
-        typeof cleanPatch.modelId === "string"
-          ? canonicalizeCrbnGatewayModelId(cleanPatch.modelId)
-          : "";
-      if (trimmedModel) {
-        nextSpec.modelId = trimmedModel;
-        if (!("llm" in cleanPatch) || !cleanPatch.llm) {
-          delete nextSpec.llm;
-        }
-        if (!(typeof company.defaultModel === "string" && company.defaultModel.trim())) {
-          company.defaultModel = trimmedModel;
-          seededFirstDefaultModel = true;
-        }
-      } else {
-        delete nextSpec.modelId;
-        delete nextSpec.llm;
-      }
-    }
-    company.agentSpecs[agentId] = nextSpec;
-    const agentEntry = Array.isArray(company.agents)
-      ? company.agents.find(
-          (a) =>
-            a.id === agentId ||
-            a.workflowId === agentId ||
-            Boolean(a.slug && a.slug.startsWith(`${agentId}-`))
-        )
-      : null;
-    if (agentEntry) {
-      agentEntry.model =
-        typeof nextSpec.modelId === "string" && nextSpec.modelId
-          ? nextSpec.modelId
-          : company.defaultModel || undefined;
-    }
-
-    await this.writeCompanyFileSafe(companyFilePath, company, [
-      "agentSpecs",
-      "vaultSecrets",
-      ...(seededFirstDefaultModel ? ["defaultModel"] : []),
-      ...(agentEntry ? ["agents"] : []),
-    ]);
-
-    invalidateCrbnGatewaySyncCache(projectPath);
-    const gwSync = this.modelsService
-      ? await ensureProjectCrbnGatewaySynced({
-          projectPath,
-          projectName,
-          modelsService: this.modelsService,
-          force: true,
-        }).catch(() => null)
-      : null;
-    const workflowId = agentEntry?.workflowId;
-    const projId = company.agentaProjectId;
-    const apiKey = company.agentaApiKey || process.env.AGENTA_AUTH_KEY || "";
-    const apiUrl = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
-
-    if (projId && workflowId && isValidUuid(workflowId) && workflowId !== LOCAL_ENGINEERING_UUID) {
-      try {
-        const headers: Record<string, string> = {
-          "Content-Type": "application/json",
-          ...(apiKey ? { Authorization: `ApiKey ${apiKey}` } : {}),
-        };
-        if (pendingVaultSecretValue && apiKey) {
-          const upsertedRes = await fetch(
-            `${apiUrl}/vault/v1/secrets/?project_id=${encodeURIComponent(projId)}`,
-            {
-              method: "POST",
-              headers,
-              body: JSON.stringify({
-                header: { name: pendingVaultSecretValue.name },
-                secret: {
-                  kind: "custom_secret",
-                  data: {
-                    secret: {
-                      format: "text",
-                      content: pendingVaultSecretValue.value,
-                    },
-                  },
-                },
-              }),
-              signal: AbortSignal.timeout(3500),
-            }
-          ).catch(() => null);
-          if (upsertedRes?.ok) {
-            const createdSec = (await upsertedRes.json().catch(() => ({}))) as {
-              id?: string;
-              slug?: string;
-            };
-            const realSlug =
-              (typeof createdSec.slug === "string" && createdSec.slug) ||
-              pendingVaultSecretValue.slug;
-            if (Array.isArray(nextSpec.customSecrets)) {
-              nextSpec.customSecrets = (nextSpec.customSecrets as Array<Record<string, unknown>>).map(
-                (entry) => {
-                  const sec = isPlainRecord(entry?.secret) ? entry.secret : null;
-                  if (sec && sec.slug === pendingVaultSecretValue!.slug) {
-                    return { ...entry, secret: { ...sec, slug: realSlug } };
-                  }
-                  return entry;
-                }
-              );
-              company.agentSpecs[agentId] = nextSpec;
-            }
-            if (Array.isArray(company.vaultSecrets)) {
-              company.vaultSecrets = company.vaultSecrets.map((s) =>
-                isPlainRecord(s) && s.slug === pendingVaultSecretValue!.slug
-                  ? {
-                      ...s,
-                      ...(createdSec.id ? { id: createdSec.id } : {}),
-                      slug: realSlug,
-                    }
-                  : s
-              );
-            }
-            await this.writeCompanyFileSafe(companyFilePath, company, [
-              "agentSpecs",
-              "vaultSecrets",
-            ]);
-          }
-        }
-        const queryRes = await fetch(
-          `${apiUrl}/workflows/revisions/query?project_id=${encodeURIComponent(projId)}`,
-          {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-              workflow_refs: [{ id: workflowId }],
-              grouping: { by: "artifact", get: "latest" },
-            }),
-            signal: AbortSignal.timeout(2500),
-          }
-        );
-        if (queryRes.ok) {
-          const qData = (await queryRes.json()) as RevisionCommitQueryResponse;
-          const latestRev = qData?.workflow_revisions?.[0];
-          const variantId = latestRev?.workflow_variant_id || latestRev?.variant_id;
-          if (latestRev?.data?.parameters?.agent && variantId) {
-            const prevAgent = latestRev.data.parameters.agent;
-            const prevRunnerPerms =
-              prevAgent.runner && typeof prevAgent.runner.permissions === "object"
-                ? (prevAgent.runner.permissions as Record<string, unknown>)
-                : {};
-            const effectiveCommitModel =
-              (typeof nextSpec.modelId === "string" && nextSpec.modelId.trim()) ||
-              (typeof company.defaultModel === "string" && company.defaultModel.trim()) ||
-              gwSync?.defaultCompanyModel ||
-              gwSync?.effectiveModel ||
-              "";
-            const composedLlm =
-              nextSpec.llm && typeof nextSpec.llm === "object"
-                ? (nextSpec.llm as Record<string, unknown>)
-                : gwSync?.gatewaySlug && effectiveCommitModel
-                ? composeCrbnGatewayLlmConfig(effectiveCommitModel, gwSync.gatewaySlug)
-                : effectiveCommitModel
-                ? {
-                    ...(prevAgent.llm || {}),
-                    model: effectiveCommitModel,
-                    ...(typeof nextSpec.provider === "string" && nextSpec.provider
-                      ? { provider: nextSpec.provider }
-                      : {}),
-                    ...(nextSpec.mode === "self_managed" || nextSpec.slug
-                      ? {
-                          connection: {
-                            mode: nextSpec.mode === "self_managed" ? "self_managed" : "agenta",
-                            ...(typeof nextSpec.slug === "string" && nextSpec.slug
-                              ? { slug: nextSpec.slug }
-                              : {}),
-                            ...(typeof nextSpec.namespace === "string" && nextSpec.namespace
-                              ? { namespace: nextSpec.namespace }
-                              : {}),
-                          },
-                        }
-                      : {}),
-                  }
-                : prevAgent.llm;
-            const prevInstructionsObj =
-              prevAgent.instructions && typeof prevAgent.instructions === "object"
-                ? (prevAgent.instructions as Record<string, unknown>)
-                : {};
-            const prevAgentsMd =
-              typeof prevInstructionsObj.agents_md === "string"
-                ? prevInstructionsObj.agents_md
-                : "";
-            let committedAgentsMd: string | undefined;
-            if (typeof nextSpec.agentsMd === "string") {
-              if (nextSpec.agentsMd.includes(COMPANY_CONTEXT_START_MARKER)) {
-                committedAgentsMd = nextSpec.agentsMd;
-              } else {
-                const ctxBundle = await buildProjectContextBundle(
-                  projectPath,
-                  projectName,
-                  company.name,
-                  undefined,
-                  company.agents
-                ).catch(() => null);
-                if (ctxBundle) {
-                  committedAgentsMd = mergeCompanyContextIntoAgentsMd(
-                    {
-                      id: agentEntry?.id || agentId,
-                      workflowId,
-                      name: agentEntry?.name || agentId,
-                      role: agentEntry?.role,
-                      description: agentEntry?.role,
-                    },
-                    ctxBundle,
-                    nextSpec.agentsMd
-                  );
-                } else {
-                  const sIdx = prevAgentsMd.indexOf(COMPANY_CONTEXT_START_MARKER);
-                  const eIdx = prevAgentsMd.indexOf(COMPANY_CONTEXT_END_MARKER);
-                  const prevCtxBlock =
-                    sIdx >= 0 && eIdx >= sIdx
-                      ? prevAgentsMd.slice(sIdx, eIdx + COMPANY_CONTEXT_END_MARKER.length).trim()
-                      : `${COMPANY_CONTEXT_START_MARKER}\n<!-- CRBN_AGENT_IDENTITY: ${JSON.stringify({
-                          project: projectName,
-                          role: agentEntry?.id || agentId,
-                          workflowId,
-                          name: agentEntry?.name || agentId,
-                        })} -->\n${COMPANY_CONTEXT_END_MARKER}`;
-                  committedAgentsMd = nextSpec.agentsMd.trim()
-                    ? `${nextSpec.agentsMd.trim()}\n\n---\n\n${prevCtxBlock}`
-                    : prevCtxBlock;
-                }
-              }
-            }
-            const prevSandbox =
-              prevAgent.sandbox && typeof prevAgent.sandbox === "object"
-                ? (prevAgent.sandbox as Record<string, unknown>)
-                : {};
-            const prevBridgeSlug = (() => {
-              if (!Array.isArray(prevSandbox.credentials)) return null;
-              const hit = (prevSandbox.credentials as Array<Record<string, unknown>>).find(
-                (c) => isPlainRecord(c?.binding) && c.binding.name === "CRBN_WORKSPACE_BRIDGE"
-              );
-              return isPlainRecord(hit?.secret) && typeof hit.secret.slug === "string"
-                ? hit.secret.slug
-                : null;
-            })();
-            const effectiveBridgeSlug = gwSync?.workspaceBridgeSlug || prevBridgeSlug;
-            const baseCreds = Array.isArray(nextSpec.customSecrets)
-              ? nextSpec.customSecrets
-              : prevSandbox.credentials;
-            const mergedSandboxCreds = mergeWorkspaceBridgeSandboxCredentials(
-              baseCreds,
-              effectiveBridgeSlug
-            );
-            const shouldUpdateSandbox =
-              typeof nextSpec.sandboxKind === "string" ||
-              Array.isArray(nextSpec.customSecrets) ||
-              Boolean(effectiveBridgeSlug);
-            const updatedAgent = {
-              ...prevAgent,
-              ...(composedLlm ? { llm: composedLlm } : {}),
-              ...(typeof nextSpec.harness === "string" && nextSpec.harness
-                ? { harness: { ...(prevAgent.harness || {}), kind: nextSpec.harness } }
-                : {}),
-              ...(committedAgentsMd !== undefined
-                ? {
-                    instructions: {
-                      ...prevInstructionsObj,
-                      agents_md: committedAgentsMd,
-                    },
-                  }
-                : {}),
-              ...(Array.isArray(nextSpec.tools) ? { tools: nextSpec.tools } : {}),
-              ...(Array.isArray(nextSpec.mcpServers) ? { mcps: nextSpec.mcpServers } : {}),
-              ...(Array.isArray(nextSpec.skills) ? { skills: nextSpec.skills } : {}),
-              ...(nextSpec.runner && typeof nextSpec.runner === "object"
-                ? {
-                    runner: {
-                      ...(prevAgent.runner || {}),
-                      ...(nextSpec.runner as Record<string, unknown>),
-                      permissions: {
-                        ...prevRunnerPerms,
-                        ...((nextSpec.runner as Record<string, unknown>).permissions &&
-                        typeof (nextSpec.runner as Record<string, unknown>).permissions === "object"
-                          ? ((nextSpec.runner as Record<string, unknown>).permissions as Record<
-                              string,
-                              unknown
-                            >)
-                          : {}),
-                        ...(typeof nextSpec.permissionPolicy === "string" &&
-                        nextSpec.permissionPolicy
-                          ? { default: nextSpec.permissionPolicy }
-                          : {}),
-                      },
-                    },
-                  }
-                : typeof nextSpec.permissionPolicy === "string" && nextSpec.permissionPolicy
-                ? {
-                    runner: {
-                      ...(prevAgent.runner || {}),
-                      permissions: {
-                        ...prevRunnerPerms,
-                        default: nextSpec.permissionPolicy,
-                      },
-                    },
-                  }
-                : {}),
-              ...(shouldUpdateSandbox
-                ? {
-                    sandbox: {
-                      ...prevSandbox,
-                      kind:
-                        typeof nextSpec.sandboxKind === "string" && nextSpec.sandboxKind
-                          ? nextSpec.sandboxKind === "daytona"
-                            ? "daytona"
-                            : "local"
-                          : prevSandbox.kind === "daytona"
-                          ? "daytona"
-                          : "local",
-                      ...(mergedSandboxCreds ? { credentials: mergedSandboxCreds } : {}),
-                    },
-                  }
-                : {}),
-            };
-
-            await fetch(
-              `${apiUrl}/workflows/revisions/commit?project_id=${encodeURIComponent(projId)}`,
-              {
-                method: "POST",
-                headers,
-                body: JSON.stringify({
-                  workflow_revision: {
-                    workflow_id: workflowId,
-                    workflow_variant_id: variantId,
-                    slug: `rev-${Date.now().toString(36)}`,
-                    name: "default",
-                    data: {
-                      ...latestRev.data,
-                      parameters: {
-                        ...latestRev.data.parameters,
-                        agent: updatedAgent,
-                      },
-                    },
-                    message: "Update agent configuration from 80degrees Company UI",
-                  },
-                }),
-                signal: AbortSignal.timeout(2500),
-              }
-            );
-          }
-        }
-      } catch {}
-    }
-
-    return this.getAgentSpec(projectPath, projectName, agentId);
+      projectName,
+      agentId,
+      patch,
+      modelsService: this.modelsService,
+      writeCompanyFileSafe: (filePath, payload, keys) =>
+        this.writeCompanyFileSafe(filePath, payload, keys),
+    });
   }
 
   private async resolveAgentaServiceAuth(
     projectPath: string,
     projectName?: string
-  ): Promise<{
-    projId: string;
-    apiKey: string;
-    apiUrl: string;
-  } | null> {
-    const companyFilePath = path.join(projectPath, ".80degrees_company.json");
-    const readAuth = async () => {
-      let projId = "";
-      let apiKey = process.env.AGENTA_AUTH_KEY || "";
-      if (fsSync.existsSync(companyFilePath)) {
-        try {
-          const parsed: unknown = JSON.parse(await fs.readFile(companyFilePath, "utf-8"));
-          if (isPlainRecord(parsed)) {
-            if (typeof parsed.agentaProjectId === "string") projId = parsed.agentaProjectId;
-            if (typeof parsed.agentaApiKey === "string") apiKey = parsed.agentaApiKey;
-          }
-        } catch {}
-      }
-      if (!projId || !isValidUuid(projId) || projId === "00000000-0000-0000-0000-000000000001") {
-        return null;
-      }
-      const apiUrl = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
-      return { projId, apiKey, apiUrl };
-    };
-
-    const existing = await readAuth();
-    if (existing) return existing;
-
-    if (
-      projectName &&
-      process.env.NODE_ENV !== "test" &&
-      process.env.BUN_ENV !== "test"
-    ) {
-      try {
-        await this.initializeCompany(projectPath, projectName, {});
-        return await readAuth();
-      } catch {}
-    }
-    return null;
+  ): Promise<AgentaServiceAuth | null> {
+    return await resolveCompanyAgentaServiceAuth({
+      projectPath,
+      projectName,
+      initializeIfMissing: (pPath, pName) => this.initializeCompany(pPath, pName, {}),
+    });
   }
 
-  private async forwardAgentaJson(
-    auth: { projId: string; apiKey: string; apiUrl: string },
-    apiPathWithQuery: string,
-    method: string,
-    body?: unknown,
-    timeoutMs = 20_000
-  ): Promise<{ status: number; data: unknown }> {
-    if (!agentaUpstreamCircuitBreaker.canAttempt(auth.apiUrl)) {
-      return {
-        status: 503,
-        data: { offline: true, detail: "Agenta runtime is currently offline." },
-      };
-    }
-    const sep = apiPathWithQuery.includes("?") ? "&" : "?";
-    const targetUrl = `${auth.apiUrl}${apiPathWithQuery}${sep}project_id=${encodeURIComponent(
-      auth.projId
-    )}`;
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      ...(auth.apiKey ? { Authorization: `ApiKey ${auth.apiKey}` } : {}),
-    };
-    if (method === "POST") {
-      headers["Idempotency-Key"] = `proxy-${crypto.randomUUID()}`;
-    }
-    let res: Response;
-    try {
-      res = await fetch(targetUrl, {
-        method,
-        headers,
-        body:
-          method !== "GET" && method !== "HEAD" && body !== undefined
-            ? JSON.stringify(body)
-            : undefined,
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-    } catch (err) {
-      agentaUpstreamCircuitBreaker.recordNetworkFailure(auth.apiUrl);
-      throw err;
-    }
-    agentaUpstreamCircuitBreaker.recordStatus(auth.apiUrl, res.status);
-    if (res.status === 204) {
-      return { status: 204, data: null };
-    }
-    const data = await res.json().catch(async () => ({
-      detail: (await res.text().catch(() => "")) || `HTTP ${res.status}`,
-    }));
-    return { status: res.status, data };
-  }
-
-  /**
-   * Proxies `/api/projects/:name/company/tools/*` directly to Agenta's `/api/tools/*`.
-   */
   async proxyToolsRequest(
     projectPath: string,
     projectName: string,
@@ -3857,173 +2978,9 @@ export class CompanyService {
     body?: unknown
   ): Promise<{ status: number; data: unknown }> {
     const auth = await this.resolveAgentaServiceAuth(projectPath, projectName);
-    if (!auth) {
-      if (method === "GET" || subPath.includes("/query")) {
-        return {
-          status: 200,
-          data: { count: 0, connections: [], integrations: [], categories: [], providers: [] },
-        };
-      }
-      return { status: 503, data: { detail: "Agenta tools gateway is not connected." } };
-    }
-
-    const [rawPathOnly, rawQueryStr] = subPath.split("?");
-    let normalizedPath = rawPathOnly;
-    if (/^\/catalog\/integrations\/?$/.test(rawPathOnly)) {
-      normalizedPath = "/catalog/providers/composio/integrations/";
-    } else {
-      const shortToolsMatch = rawPathOnly.match(
-        /^\/catalog\/integrations\/([^/]+)\/([^/]+)\/tools\/?$/
-      );
-      if (shortToolsMatch) {
-        normalizedPath = `/catalog/providers/${shortToolsMatch[1]}/integrations/${shortToolsMatch[2]}/actions/`;
-      }
-    }
-    const queryParams = new URLSearchParams(rawQueryStr || "");
-    if (/^\/connections\/query\/?$/.test(normalizedPath) && isPlainRecord(body)) {
-      if (typeof body.provider_key === "string" && body.provider_key && !queryParams.has("provider_key")) {
-        queryParams.set("provider_key", body.provider_key);
-      }
-      if (typeof body.integration_key === "string" && body.integration_key && !queryParams.has("integration_key")) {
-        queryParams.set("integration_key", body.integration_key);
-      }
-    }
-    const qsBuilt = queryParams.toString();
-    const effectiveSubPath = qsBuilt ? `${normalizedPath}?${qsBuilt}` : normalizedPath;
-
-    let outboundBody: unknown = body;
-    if (/^\/call\/?$/.test(normalizedPath) && method === "POST" && isPlainRecord(body)) {
-      if (!body.data && typeof body.integration === "string" && typeof body.action === "string") {
-        const provKey =
-          typeof body.provider === "string" && body.provider.trim()
-            ? body.provider.trim()
-            : "composio";
-        const integKey = body.integration.trim().toLowerCase();
-        const actionKey = body.action.trim();
-        const hintSlug =
-          typeof body.connection_slug === "string" && body.connection_slug.trim()
-            ? body.connection_slug.trim()
-            : undefined;
-
-        const qRes = await this.forwardAgentaJson(
-          auth,
-          `/tools/connections/query?provider_key=${encodeURIComponent(
-            provKey
-          )}&integration_key=${encodeURIComponent(integKey)}`,
-          "POST",
-          {}
-        );
-        const qConns =
-          isPlainRecord(qRes.data) && Array.isArray(qRes.data.connections)
-            ? qRes.data.connections.filter(isPlainRecord)
-            : [];
-        const validConns = qConns.filter((c) => {
-          const flags = isPlainRecord(c.flags) ? c.flags : {};
-          const rowInteg = typeof c.integration_key === "string" ? c.integration_key.toLowerCase() : "";
-          return (
-            rowInteg === integKey &&
-            flags.is_active !== false &&
-            flags.is_valid === true &&
-            typeof c.slug === "string"
-          );
-        });
-        const chosen =
-          (hintSlug ? validConns.find((c) => c.slug === hintSlug || c.id === hintSlug) : undefined) ||
-          validConns.find((c) => c.is_default) ||
-          validConns[0];
-        const resolvedSlug = typeof chosen?.slug === "string" ? chosen.slug : null;
-        if (!resolvedSlug) {
-          return {
-            status: 200,
-            data: {
-              ok: false,
-              code: "connection_required",
-              integration: integKey,
-              provider: provKey,
-              message: `No active connection found for '${integKey}'. Connect '${integKey}' in Integrations first.`,
-            },
-          };
-        }
-        const argsPayload = isPlainRecord(body.arguments) ? body.arguments : {};
-        outboundBody = {
-          data: {
-            id: `call_${crypto.randomUUID().slice(0, 12)}`,
-            type: "function",
-            function: {
-              name: `tools.${provKey}.${integKey}.${actionKey}.${resolvedSlug}`,
-              arguments: argsPayload,
-            },
-          },
-        };
-      }
-    }
-
-    try {
-      const agRes = await this.forwardAgentaJson(
-        auth,
-        `/tools${effectiveSubPath}`,
-        method,
-        outboundBody,
-        25_000
-      );
-      if (
-        agRes.status === 200 &&
-        /^\/call\/?$/.test(normalizedPath) &&
-        isPlainRecord(agRes.data) &&
-        isPlainRecord(agRes.data.call)
-      ) {
-        const callObj = agRes.data.call;
-        const callData = isPlainRecord(callObj.data) ? callObj.data : null;
-        const rawContent = callData?.content;
-        if (typeof rawContent === "string") {
-          try {
-            return { status: 200, data: JSON.parse(rawContent) };
-          } catch {
-            return { status: 200, data: { result: rawContent, status: callObj.status } };
-          }
-        }
-      }
-      if (isUpstreamGatewayFailureStatus(agRes.status)) {
-        if (method === "GET" || subPath.includes("/query")) {
-          return {
-            status: 200,
-            data: {
-              offline: true,
-              count: 0,
-              connections: [],
-              integrations: [],
-              categories: [],
-              providers: [],
-            },
-          };
-        }
-        return { status: 503, data: { offline: true, detail: "Agenta tools gateway is offline." } };
-      }
-      return agRes;
-    } catch {
-      if (method === "GET" || subPath.includes("/query")) {
-        return {
-          status: 200,
-          data: {
-            offline: true,
-            count: 0,
-            connections: [],
-            integrations: [],
-            categories: [],
-            providers: [],
-          },
-        };
-      }
-      return {
-        status: 503,
-        data: { offline: true, detail: "Agenta tools gateway is offline." },
-      };
-    }
+    return await proxyCompanyToolsRequest({ auth, subPath, method, body });
   }
 
-  /**
-   * Proxies `/api/projects/:name/company/mcp/*` directly to Agenta's `/gateways/mcps/*` and `/vault/v1/secrets/*`.
-   */
   async proxyMcpRequest(
     projectPath: string,
     projectName: string,
@@ -4032,114 +2989,9 @@ export class CompanyService {
     body?: unknown
   ): Promise<{ status: number; data: unknown }> {
     const auth = await this.resolveAgentaServiceAuth(projectPath, projectName);
-    if (!auth) {
-      if (method === "GET" || subPath.includes("/query")) {
-        return { status: 200, data: { count: 0, endpoints: [], secrets: [] } };
-      }
-      return { status: 503, data: { detail: "Agenta MCP gateway is not connected." } };
-    }
-
-    const [pathname] = subPath.split("?");
-    try {
-      if (/^\/secrets\/?$/.test(pathname)) {
-        if (method === "GET") {
-          const secRes = await this.forwardAgentaJson(auth, "/vault/v1/secrets/", "GET");
-          const list = Array.isArray(secRes.data) ? secRes.data.filter(isPlainRecord) : [];
-          const secrets = list
-            .filter((s) => {
-              if (
-                s.kind !== "custom_secret" &&
-                s.kind !== "mcp_secret" &&
-                s.kind !== "mcp_token"
-              ) {
-                return false;
-              }
-              const hdr = isPlainRecord(s.header) ? s.header : {};
-              const slugStr = typeof s.slug === "string" ? s.slug : "";
-              if (
-                hdr.name === "CRBN Workspace Bridge" ||
-                slugStr.startsWith("crbn-workspace-bridge")
-              ) {
-                return false;
-              }
-              return true;
-            })
-            .map((s) => {
-              const hdr = isPlainRecord(s.header) ? s.header : {};
-              const lifecycle = isPlainRecord(s.lifecycle) ? s.lifecycle : {};
-              return {
-                id: s.id,
-                slug: s.slug || s.id,
-                name: typeof hdr.name === "string" && hdr.name ? hdr.name : String(s.slug || s.id),
-                created_at: lifecycle.created_at,
-              };
-            });
-          if (isUpstreamGatewayFailureStatus(secRes.status)) {
-            return { status: 200, data: { offline: true, count: 0, secrets: [] } };
-          }
-          return { status: 200, data: { count: secrets.length, secrets } };
-        }
-        if (method === "POST") {
-          const reqBody = isPlainRecord(body) ? body : {};
-          const name = typeof reqBody.name === "string" ? reqBody.name.trim() : "";
-          const value = typeof reqBody.value === "string" ? reqBody.value : "";
-          if (!name || !value) {
-            return {
-              status: 400,
-              data: { detail: { code: "invalid_secret", message: "Secret name and value are required." } },
-            };
-          }
-          const createRes = await this.forwardAgentaJson(auth, "/vault/v1/secrets/", "POST", {
-            header: { name },
-            secret: {
-              kind: "custom_secret",
-              data: {
-                secret: {
-                  format: "text",
-                  content: value,
-                },
-              },
-            },
-          });
-          if (createRes.status >= 200 && createRes.status < 300 && isPlainRecord(createRes.data)) {
-            return {
-              status: 200,
-              data: {
-                count: 1,
-                secret: {
-                  id: createRes.data.id,
-                  slug: createRes.data.slug || createRes.data.id,
-                  name,
-                },
-              },
-            };
-          }
-          return createRes;
-        }
-      }
-
-      const mcpRes = await this.forwardAgentaJson(auth, `/gateways/mcps${subPath}`, method, body);
-      if (isUpstreamGatewayFailureStatus(mcpRes.status)) {
-        if (method === "GET" || subPath.includes("/query")) {
-          return { status: 200, data: { offline: true, count: 0, endpoints: [], secrets: [] } };
-        }
-        return { status: 503, data: { offline: true, detail: "Agenta MCP gateway is offline." } };
-      }
-      return mcpRes;
-    } catch {
-      if (method === "GET" || subPath.includes("/query")) {
-        return { status: 200, data: { offline: true, count: 0, endpoints: [], secrets: [] } };
-      }
-      return {
-        status: 503,
-        data: { offline: true, detail: "Agenta MCP gateway is offline." },
-      };
-    }
+    return await proxyCompanyMcpRequest({ auth, subPath, method, body });
   }
 
-  /**
-   * Proxies `/api/projects/:name/company/skills/*` directly to Agenta's `/api/skills/*`.
-   */
   async proxySkillsRequest(
     projectPath: string,
     projectName: string,
@@ -4148,36 +3000,9 @@ export class CompanyService {
     body?: unknown
   ): Promise<{ status: number; data: unknown }> {
     const auth = await this.resolveAgentaServiceAuth(projectPath, projectName);
-    if (!auth) {
-      if (method === "GET" || subPath.includes("/query")) {
-        return { status: 200, data: { count: 0, skills: [], builtin: [] } };
-      }
-      return { status: 503, data: { detail: "Agenta skills registry is not connected." } };
-    }
-    try {
-      const skRes = await this.forwardAgentaJson(auth, `/skills${subPath}`, method, body);
-      if (isUpstreamGatewayFailureStatus(skRes.status)) {
-        if (method === "GET" || subPath.includes("/query")) {
-          return { status: 200, data: { offline: true, count: 0, skills: [], builtin: [] } };
-        }
-        return { status: 503, data: { offline: true, detail: "Agenta skills registry is offline." } };
-      }
-      return skRes;
-    } catch {
-      if (method === "GET" || subPath.includes("/query")) {
-        return { status: 200, data: { offline: true, count: 0, skills: [], builtin: [] } };
-      }
-      return {
-        status: 503,
-        data: { offline: true, detail: "Agenta skills registry is offline." },
-      };
-    }
+    return await proxyCompanySkillsRequest({ auth, subPath, method, body });
   }
 
-  /**
-   * Proxies `/api/projects/:name/company/triggers/*` directly to Agenta's `/api/triggers/*`
-   * (and `/connections/query` to `/api/tools/connections/query`).
-   */
   async proxyTriggersRequest(
     projectPath: string,
     projectName: string,
@@ -4186,68 +3011,8 @@ export class CompanyService {
     body?: unknown
   ): Promise<{ status: number; data: unknown }> {
     const auth = await this.resolveAgentaServiceAuth(projectPath, projectName);
-    if (!auth) {
-      if (method === "GET" || subPath.includes("/query")) {
-        return {
-          status: 200,
-          data: {
-            count: 0,
-            schedules: [],
-            subscriptions: [],
-            deliveries: [],
-            connections: [],
-            integrations: [],
-          },
-        };
-      }
-      return { status: 503, data: { detail: "Agenta triggers service is not connected." } };
-    }
-    const [pathname] = subPath.split("?");
-    const upstreamPath = /^\/connections\/query\/?$/.test(pathname)
-      ? `/tools${subPath}`
-      : `/triggers${subPath}`;
-    try {
-      const trigRes = await this.forwardAgentaJson(auth, upstreamPath, method, body);
-      if (isUpstreamGatewayFailureStatus(trigRes.status)) {
-        if (method === "GET" || subPath.includes("/query")) {
-          return {
-            status: 200,
-            data: {
-              offline: true,
-              count: 0,
-              schedules: [],
-              subscriptions: [],
-              deliveries: [],
-              connections: [],
-              integrations: [],
-            },
-          };
-        }
-        return { status: 503, data: { offline: true, detail: "Agenta triggers service is offline." } };
-      }
-      return trigRes;
-    } catch {
-      if (method === "GET" || subPath.includes("/query")) {
-        return {
-          status: 200,
-          data: {
-            offline: true,
-            count: 0,
-            schedules: [],
-            subscriptions: [],
-            deliveries: [],
-            connections: [],
-            integrations: [],
-          },
-        };
-      }
-      return {
-        status: 503,
-        data: { offline: true, detail: "Agenta triggers service is offline." },
-      };
-    }
+    return await proxyCompanyTriggersRequest({ auth, subPath, method, body });
   }
-
   /**
    * Proxies and manages Agenta Drive / Mounts operations (`/mounts/*` and `/sessions/mounts/*`).
    * Bridges live Agenta mounts with a real durable filesystem drive per agent at
@@ -4297,176 +3062,17 @@ export class CompanyService {
       department?: string;
     }
   ): Promise<CompanyAgentSummary> {
-    const companyFilePath = path.join(projectPath, ".80degrees_company.json");
-    let companyObj: Record<string, unknown> = {};
-    if (fsSync.existsSync(companyFilePath)) {
-      try {
-        const parsed: unknown = JSON.parse(await fs.readFile(companyFilePath, "utf-8"));
-        if (isPlainRecord(parsed)) companyObj = parsed;
-      } catch {}
-    }
-
-    const cleanName = input.name.trim() || "Custom Agent";
-    const baseSlug =
-      cleanName
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-+|-+$/g, "")
-        .slice(0, 40) || "custom-agent";
-    const existingAgents: CompanyAgentSummary[] = Array.isArray(companyObj.agents)
-      ? (companyObj.agents as CompanyAgentSummary[])
-      : [];
-    let slug = existingAgents.some((a) => a.id === baseSlug || a.slug === baseSlug)
-      ? `${baseSlug}-${Date.now().toString(36).slice(-4)}`
-      : baseSlug;
-
-    const words = cleanName.split(/\s+/).filter(Boolean);
-    const computedInitials =
-      input.initials?.trim().slice(0, 3).toUpperCase() ||
-      (words.length >= 2
-        ? `${words[0][0]}${words[1][0]}`.toUpperCase()
-        : cleanName.slice(0, 2).toUpperCase());
-
-    const palette = ["#2563EB", "#9333EA", "#059669", "#EA580C", "#0284C7", "#D97706"];
-    const color = input.color || palette[existingAgents.length % palette.length];
-    const defaultAgentsMd =
-      input.agentsMd?.trim() ||
-      renderCustomAgentInstructions({
-        name: cleanName,
-        role: input.role?.trim() || "Specialist Agent",
-        projectName,
-      });
-    const resolvedModelId = input.modelId?.trim() || "";
-    const resolvedCategory = input.category?.trim() || "Operations";
-    const resolvedDepartment = inferDepartmentFromCategory(resolvedCategory, input.department);
-    const resolvedParentId = input.parentId?.trim() || "ops";
-
-    let workflowId: string = crypto.randomUUID();
     const auth = await this.resolveAgentaServiceAuth(projectPath, projectName);
-    if (auth) {
-      try {
-        const wfRes = await this.forwardAgentaJson(auth, "/workflows/", "POST", {
-          workflow: {
-            slug,
-            name: cleanName,
-            description: input.role?.trim() || "Specialist Agent",
-            flags: { is_application: true },
-            meta: {
-              mount_scope: "project",
-              crbn: {
-                department: resolvedDepartment,
-                parentId: resolvedParentId,
-                category: resolvedCategory,
-              },
-            },
-          },
-        });
-        const wfObj =
-          isPlainRecord(wfRes.data) && isPlainRecord(wfRes.data.workflow)
-            ? wfRes.data.workflow
-            : null;
-        if (wfObj && typeof wfObj.id === "string") {
-          workflowId = wfObj.id;
-          if (typeof wfObj.slug === "string" && wfObj.slug) {
-            slug = wfObj.slug;
-          }
-          const varRes = await this.forwardAgentaJson(auth, "/workflows/variants/", "POST", {
-            workflow_variant: {
-              workflow_id: workflowId,
-              slug: "default",
-              name: "default",
-            },
-          });
-          const varObj =
-            isPlainRecord(varRes.data) && isPlainRecord(varRes.data.workflow_variant)
-              ? varRes.data.workflow_variant
-              : null;
-          if (varObj && typeof varObj.id === "string") {
-            await this.forwardAgentaJson(auth, "/workflows/revisions/commit", "POST", {
-              workflow_revision: {
-                workflow_id: workflowId,
-                workflow_variant_id: varObj.id,
-                slug: "v1",
-                name: "default",
-                message: "Initial custom agent revision",
-                data: {
-                  uri: "agenta:builtin:agent:v0",
-                  parameters: {
-                    agent: {
-                      ...(resolvedModelId
-                        ? {
-                            llm: {
-                              model: resolvedModelId,
-                              provider: resolvedModelId.split("/")[0] || undefined,
-                            },
-                          }
-                        : {}),
-                      harness: { kind: "pi_core" },
-                      instructions: { agents_md: defaultAgentsMd },
-                      tools: [
-                        {
-                          type: "agenta_tools",
-                          tools: { get_current_session: "allow", rename_session: "allow" },
-                        },
-                      ],
-                      mcps: [],
-                      skills: [],
-                      runner: { kind: "sidecar", permissions: { default: "allow" } },
-                      sandbox: { kind: "local" },
-                    },
-                  },
-                },
-              },
-            });
-          }
-        }
-      } catch {}
-    }
-
-    const created: CompanyAgentSummary = {
-      id: baseSlug,
-      slug,
-      workflowId,
-      name: cleanName,
-      role: input.role?.trim() || "Specialist Agent",
-      category: resolvedCategory,
-      department: resolvedDepartment,
-      parentId: resolvedParentId,
-      initials: computedInitials,
-      color,
-      ...(input.modelId ? { model: input.modelId } : {}),
-      starterPrompts:
-        Array.isArray(input.starterPrompts) && input.starterPrompts.length > 0
-          ? input.starterPrompts
-          : [
-              `Analyze our current project and propose ${cleanName} priorities`,
-              `Review recent progress in COMPANY.md and publish an artifact`,
-            ],
-      isCustom: true,
-    };
-
-    companyObj.agents = [...existingAgents, created];
-    const prevSpecs = isPlainRecord(companyObj.agentSpecs) ? companyObj.agentSpecs : {};
-    const rawExistingSpec = prevSpecs[created.id];
-    const prevAgentSpec = isPlainRecord(rawExistingSpec) ? rawExistingSpec : {};
-    companyObj.agentSpecs = {
-      ...prevSpecs,
-      [created.id]: {
-        ...prevAgentSpec,
-        ...(resolvedModelId ? { modelId: resolvedModelId } : {}),
-        agentsMd: defaultAgentsMd,
-        permissionPolicy: "allow",
-        updatedAt: new Date().toISOString(),
-      },
-    };
-    await this.writeCompanyFileSafe(companyFilePath, companyObj, [
-      "agents",
-      "deletedAgentIds",
-      "agentSpecs",
-    ]);
-    this.scheduleContextSync(projectPath, projectName, undefined, 250);
-
-    return created;
+    return await createCustomCompanyAgentRecord({
+      projectPath,
+      projectName,
+      input,
+      auth,
+      writeCompanyFileSafe: (filePath, payload, keys) =>
+        this.writeCompanyFileSafe(filePath, payload, keys),
+      scheduleContextSync: (pPath, pName, delayMs) =>
+        this.scheduleContextSync(pPath, pName, undefined, delayMs),
+    });
   }
 
   async updateCompanyAgentMetadata(
@@ -4481,137 +3087,26 @@ export class CompanyService {
       starterPrompts?: string[];
     }
   ): Promise<CompanyAgentSummary | null> {
-    const companyFilePath = path.join(projectPath, ".80degrees_company.json");
-    let companyObj: Record<string, unknown> = {};
-    if (fsSync.existsSync(companyFilePath)) {
-      try {
-        companyObj = JSON.parse(await fs.readFile(companyFilePath, "utf-8"));
-      } catch {}
-    }
-    const agents: CompanyAgentSummary[] = Array.isArray(companyObj.agents)
-      ? [...(companyObj.agents as CompanyAgentSummary[])]
-      : [];
-    let idx = agents.findIndex((a) => a.id === agentId || a.workflowId === agentId || a.slug === agentId);
-    if (idx < 0) {
-      const baseMeta = resolveAgentMetadata(agentId);
-      if (!baseMeta) return null;
-      agents.push({
-        id: baseMeta.id,
-        name: baseMeta.name,
-        role: baseMeta.role,
-        category: baseMeta.category,
-        initials: baseMeta.initials,
-        color: baseMeta.color,
-        starterPrompts: baseMeta.starterPrompts || [],
-        isCustom: false,
-      });
-      idx = agents.length - 1;
-    }
-
-    const current = agents[idx];
-    const updated: CompanyAgentSummary = {
-      ...current,
-      ...(typeof patch.name === "string" && patch.name.trim() ? { name: patch.name.trim() } : {}),
-      ...(typeof patch.role === "string" && patch.role.trim() ? { role: patch.role.trim() } : {}),
-      ...(typeof patch.category === "string" && patch.category.trim()
-        ? { category: patch.category.trim() }
-        : {}),
-      ...(typeof patch.color === "string" && patch.color.trim() ? { color: patch.color.trim() } : {}),
-      ...(Array.isArray(patch.starterPrompts) ? { starterPrompts: patch.starterPrompts } : {}),
-    };
-    agents[idx] = updated;
-    companyObj.agents = agents;
-    await this.writeCompanyFileSafe(companyFilePath, companyObj, ["agents"]);
-    return updated;
+    return await updateCompanyAgentMetadataRecord({
+      projectPath,
+      agentId,
+      patch,
+      writeCompanyFileSafe: (filePath, payload, keys) =>
+        this.writeCompanyFileSafe(filePath, payload, keys),
+    });
   }
 
   async deleteCompanyAgent(
     projectPath: string,
     agentId: string
   ): Promise<{ deleted: boolean; agentId: string }> {
-    const companyFilePath = path.join(projectPath, ".80degrees_company.json");
-    if (!fsSync.existsSync(companyFilePath)) {
-      return { deleted: false, agentId };
-    }
-    let companyObj: Record<string, unknown> = {};
-    try {
-      companyObj = JSON.parse(await fs.readFile(companyFilePath, "utf-8"));
-    } catch {
-      return { deleted: false, agentId };
-    }
-    const agents: CompanyAgentSummary[] = Array.isArray(companyObj.agents)
-      ? (companyObj.agents as CompanyAgentSummary[])
-      : [];
-    const removedAgent = agents.find(
-      (a) => a.id === agentId || a.workflowId === agentId || a.slug === agentId
-    );
-    const nextAgents = agents.filter(
-      (a) => a.id !== agentId && a.workflowId !== agentId && a.slug !== agentId
-    );
-    const deletedAgents = Array.isArray(companyObj.deletedAgentIds)
-      ? new Set(companyObj.deletedAgentIds.filter((x): x is string => typeof x === "string"))
-      : new Set<string>();
-    deletedAgents.add(agentId);
-    companyObj.agents = nextAgents;
-    companyObj.deletedAgentIds = Array.from(deletedAgents);
-
-    const nextSpecs = isPlainRecord(companyObj.agentSpecs) ? { ...companyObj.agentSpecs } : {};
-    delete nextSpecs[agentId];
-    companyObj.agentSpecs = nextSpecs;
-    await this.writeCompanyFileSafe(companyFilePath, companyObj, [
-      "agents",
-      "deletedAgentIds",
-      "agentSpecs",
-    ]);
-
-    if (removedAgent?.workflowId && isValidUuid(removedAgent.workflowId)) {
-      const auth = await this.resolveAgentaServiceAuth(projectPath);
-      if (auth) {
-        await this.forwardAgentaJson(
-          auth,
-          `/workflows/${encodeURIComponent(removedAgent.workflowId)}/archive`,
-          "POST",
-          {}
-        ).catch(() => {});
-      }
-    }
-    return { deleted: true, agentId };
-  }
-
-  private async readLocalCompanySummary(
-    projectPath: string,
-    projectName: string
-  ): Promise<{
-    companyName: string;
-    tagline?: string;
-    agents?: CompanyAgentSummary[];
-  }> {
-    const fallbackName = projectName
-      .split(/[-_]+/)
-      .filter(Boolean)
-      .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-      .join(" ")
-      .trim() || projectName;
-    const companyFilePath = path.join(projectPath, ".80degrees_company.json");
-    if (!fsSync.existsSync(companyFilePath)) {
-      return { companyName: fallbackName };
-    }
-    try {
-      const raw = JSON.parse(await fs.readFile(companyFilePath, "utf-8"));
-      if (!isPlainRecord(raw)) return { companyName: fallbackName };
-      return {
-        companyName:
-          typeof raw.name === "string" && raw.name.trim()
-            ? raw.name.trim()
-            : fallbackName,
-        tagline: typeof raw.tagline === "string" ? raw.tagline : undefined,
-        agents: Array.isArray(raw.agents)
-          ? (raw.agents as CompanyAgentSummary[])
-          : undefined,
-      };
-    } catch {
-      return { companyName: fallbackName };
-    }
+    return await deleteCompanyAgentRecord({
+      projectPath,
+      agentId,
+      resolveAuth: () => this.resolveAgentaServiceAuth(projectPath),
+      writeCompanyFileSafe: (filePath, payload, keys) =>
+        this.writeCompanyFileSafe(filePath, payload, keys),
+    });
   }
 
   async getDepartmentDashboard(
@@ -4624,92 +3119,16 @@ export class CompanyService {
     source: "agenta_mount" | "seed";
     ownerWorkflowId?: string;
   }> {
-    const dept = resolveDashboardDepartment(rawDept);
-    if (!dept) {
-      throw new Error(`Unknown dashboard department: "${rawDept}"`);
-    }
-
-    const meta = await this.readLocalCompanySummary(projectPath, projectName);
     const auth = await this.resolveAgentaServiceAuth(projectPath, projectName);
-    let activeAgents: Array<Partial<ResolvedAgentMeta>> | undefined = meta.agents;
-
-    if (auth) {
-      const liveAgents = await agentaProvisioner.fetchLiveProjectAgents(auth.projId, {
-        apiKey: auth.apiKey,
-        accessToken: sessionHint?.accessToken,
-      });
-      if (Array.isArray(liveAgents) && liveAgents.length > 0) {
-        activeAgents = liveAgents;
-      }
-    }
-
-    const owner = resolveDepartmentOwnerAgent(dept, activeAgents);
-    const memKey = `${path.resolve(projectPath)}::${dept}`;
-
-    const dashboardFileAbs = path.join(projectPath, "company", "dashboards", `${dept}.json`);
-
-    if (fsSync.existsSync(dashboardFileAbs)) {
-      try {
-        const rawContent = await fs.readFile(dashboardFileAbs, "utf-8");
-        const dashboard = normalizeDashboard(dept, rawContent, {
-          companyName: meta.companyName,
-          projectDescription: meta.tagline,
-          ownerAgentId: owner?.id,
-        });
-        this.inMemoryDashboards.set(memKey, dashboard);
-        return {
-          dashboard,
-          source: "agenta_mount",
-          ownerWorkflowId: owner?.workflowId,
-        };
-      } catch {}
-    }
-
-    if (
-      this.isProjectDeleting(projectPath) ||
-      !fsSync.existsSync(projectPath)
-    ) {
-      const fallbackSeed = buildSeedDashboard(dept, meta.companyName, meta.tagline, owner?.id);
-      return {
-        dashboard: fallbackSeed,
-        source: "seed",
-        ownerWorkflowId: owner?.workflowId,
-      };
-    }
-
-    const seed =
-      this.inMemoryDashboards.get(memKey) ||
-      buildSeedDashboard(dept, meta.companyName, meta.tagline, owner?.id);
-    try {
-      await fs.mkdir(path.dirname(dashboardFileAbs), { recursive: true });
-      await fs.writeFile(dashboardFileAbs, JSON.stringify(seed, null, 2), {
-        encoding: "utf-8",
-        flag: "wx",
-      });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === "EEXIST") {
-        try {
-          const existingRaw = await fs.readFile(dashboardFileAbs, "utf-8");
-          const dashboard = normalizeDashboard(dept, existingRaw, {
-            companyName: meta.companyName,
-            projectDescription: meta.tagline,
-            ownerAgentId: owner?.id,
-          });
-          this.inMemoryDashboards.set(memKey, dashboard);
-          return {
-            dashboard,
-            source: "agenta_mount",
-            ownerWorkflowId: owner?.workflowId,
-          };
-        } catch {}
-      }
-    }
-    this.inMemoryDashboards.set(memKey, seed);
-    return {
-      dashboard: seed,
-      source: "seed",
-      ownerWorkflowId: owner?.workflowId,
-    };
+    return await getCompanyDepartmentDashboard({
+      projectPath,
+      projectName,
+      rawDept,
+      sessionHint,
+      auth,
+      inMemoryDashboards: this.inMemoryDashboards,
+      isDeleting: this.isProjectDeleting(projectPath),
+    });
   }
 
   async listDepartmentDashboards(
@@ -4717,29 +3136,15 @@ export class CompanyService {
     projectName: string,
     sessionHint?: AgentaSessionHint
   ): Promise<DepartmentDashboardSummary[]> {
-    return await Promise.all(
-      DASHBOARD_DEPARTMENTS.map(async (dept) => {
-        const { dashboard, source, ownerWorkflowId } = await this.getDepartmentDashboard(
-          projectPath,
-          projectName,
-          dept,
-          sessionHint
-        );
-        return {
-          department: dashboard.department,
-          title: dashboard.title,
-          subtitle: dashboard.subtitle,
-          updatedAt: dashboard.updatedAt,
-          summary: dashboard.summary,
-          mountFilePath: dashboard.mountFilePath,
-          ownerAgentId: dashboard.ownerAgentId,
-          ownerWorkflowId,
-          kpiCount: dashboard.kpis.length,
-          sectionCount: dashboard.sections.length,
-          source,
-        };
-      })
-    );
+    const auth = await this.resolveAgentaServiceAuth(projectPath, projectName);
+    return await listCompanyDepartmentDashboards({
+      projectPath,
+      projectName,
+      sessionHint,
+      auth,
+      inMemoryDashboards: this.inMemoryDashboards,
+      isDeleting: this.isProjectDeleting(projectPath),
+    });
   }
 
   async saveDepartmentDashboard(
@@ -4753,129 +3158,36 @@ export class CompanyService {
     persistedToAgenta: boolean;
     ownerWorkflowId?: string;
   }> {
-    const dept = resolveDashboardDepartment(rawDept);
-    if (!dept) {
-      throw new Error(`Unknown dashboard department: "${rawDept}"`);
-    }
-
-    const meta = await this.readLocalCompanySummary(projectPath, projectName);
     const auth = await this.resolveAgentaServiceAuth(projectPath, projectName);
-    let activeAgents: Array<Partial<ResolvedAgentMeta>> | undefined = meta.agents;
-    if (auth) {
-      const liveAgents = await agentaProvisioner.fetchLiveProjectAgents(auth.projId, {
-        apiKey: auth.apiKey,
-        accessToken: sessionHint?.accessToken,
-      });
-      if (Array.isArray(liveAgents) && liveAgents.length > 0) {
-        activeAgents = liveAgents;
-      }
-    }
-
-    const owner = resolveDepartmentOwnerAgent(dept, activeAgents);
-    const normalized = normalizeDashboard(dept, rawPayload, {
-      companyName: meta.companyName,
-      projectDescription: meta.tagline,
-      ownerAgentId: owner?.id,
+    return await saveCompanyDepartmentDashboard({
+      projectPath,
+      projectName,
+      rawDept,
+      rawPayload,
+      sessionHint,
+      auth,
+      inMemoryDashboards: this.inMemoryDashboards,
     });
-    const dashboard: DepartmentDashboard = {
-      ...normalized,
-      updatedAt: new Date().toISOString(),
-    };
-
-    const memKey = `${path.resolve(projectPath)}::${dept}`;
-    this.inMemoryDashboards.set(memKey, dashboard);
-
-    let persistedToWorkspace = false;
-    try {
-      const dashboardFileAbs = path.join(projectPath, "company", "dashboards", `${dept}.json`);
-      await assertNoSymlinkChain(projectPath, dashboardFileAbs);
-      await fs.mkdir(path.dirname(dashboardFileAbs), { recursive: true });
-      const tmpFile = `${dashboardFileAbs}.crbn-tmp-${process.pid}-${Date.now()}`;
-      await fs.writeFile(tmpFile, JSON.stringify(dashboard, null, 2), "utf-8");
-      await fs.rename(tmpFile, dashboardFileAbs);
-      persistedToWorkspace = true;
-    } catch {}
-
-    return {
-      dashboard,
-      persistedToAgenta: persistedToWorkspace,
-      ownerWorkflowId: owner?.workflowId,
-    };
   }
 
   async getDepartmentArtifact(
     projectPath: string,
-    projectName: string,
+    _projectName: string,
     rawDept: string,
     artifactPath: string,
-    sessionHint?: AgentaSessionHint,
+    _sessionHint?: AgentaSessionHint,
     explicitAgentId?: string
   ): Promise<{
     found: boolean;
     path: string;
     content?: string;
   }> {
-    const dept = resolveDashboardDepartment(rawDept) || "hq";
-    let normalizedRel = "";
-    try {
-      const resolved = normalizeWorkspaceRelPath(projectPath, artifactPath);
-      normalizedRel = resolved.relPath;
-    } catch {
-      return { found: false, path: "" };
-    }
-    if (!normalizedRel || isProtectedWorkspaceRelPath(normalizedRel)) {
-      return { found: false, path: "" };
-    }
-
-    const agentKeys = Array.from(
-      new Set([explicitAgentId, dept, "ops"].filter(Boolean) as string[])
-    );
-    const barePath = artifactPath
-      .replace(/^\/+/, "")
-      .replace(/^\.\/+/, "")
-      .replace(/^agent-files\/+/, "");
-    const localCandidates: string[] = [
-      path.join(projectPath, normalizedRel),
-      path.join(projectPath, "company", barePath),
-      path.join(projectPath, ".80degrees", "vault", barePath),
-      path.join(projectPath, ".80degrees", "company", "vault", barePath),
-      path.join(projectPath, ".80degrees", barePath),
-      path.join(projectPath, barePath.replace(/^project\/+/, "")),
-    ];
-    for (const ak of agentKeys) {
-      const safeKey = ak.replace(/[^a-zA-Z0-9._-]/g, "-");
-      localCandidates.push(
-        path.join(projectPath, ".80degrees", "mounts", safeKey, "agent-files", barePath),
-        path.join(projectPath, ".80degrees", "mounts", safeKey, barePath)
-      );
-    }
-
-    const safeProjectRoot = path.resolve(projectPath);
-    for (const candidate of localCandidates) {
-      const resolved = path.resolve(candidate);
-      if (
-        resolved !== safeProjectRoot &&
-        !resolved.startsWith(safeProjectRoot + path.sep)
-      ) {
-        continue;
-      }
-      if (fsSync.existsSync(resolved)) {
-        try {
-          await assertNoSymlinkChain(safeProjectRoot, resolved);
-          const stat = await fs.stat(resolved);
-          if (stat.isFile()) {
-            const content = await fs.readFile(resolved, "utf-8");
-            return {
-              found: true,
-              path: normalizedRel,
-              content,
-            };
-          }
-        } catch {}
-      }
-    }
-
-    return { found: false, path: normalizedRel };
+    return await getCompanyDepartmentArtifact({
+      projectPath,
+      rawDept,
+      artifactPath,
+      explicitAgentId,
+    });
   }
 
   async getDepartmentArtifactBytes(
@@ -4891,52 +3203,11 @@ export class CompanyService {
     bytes?: Uint8Array;
     contentType?: string;
   }> {
-    let normalizedRel = "";
-    try {
-      normalizedRel = normalizeWorkspaceRelPath(projectPath, artifactPath).relPath;
-    } catch {
-      return { found: false, path: "" };
-    }
-    if (!normalizedRel || isProtectedWorkspaceRelPath(normalizedRel)) {
-      return { found: false, path: "" };
-    }
-
-    const barePath = artifactPath.replace(/^\/+/, "").replace(/^agent-files\/+/, "");
-    const guessedMime = getMediaMimeType(normalizedRel) || "application/octet-stream";
-    const localCandidates = [
-      path.join(projectPath, normalizedRel),
-      path.join(projectPath, "company", barePath),
-      path.join(projectPath, ".80degrees", barePath),
-      ...(barePath.startsWith("project/screenshots/") || barePath.startsWith("company/screenshots/")
-        ? [
-            path.join(projectPath, "company", "screenshots", path.basename(barePath)),
-            path.join(projectPath, ".80degrees", "screenshots", path.basename(barePath)),
-          ]
-        : []),
-    ];
-    const safeProjectRoot = path.resolve(projectPath);
-    for (const candidate of localCandidates) {
-      const resolved = path.resolve(candidate);
-      if (!resolved.startsWith(safeProjectRoot + path.sep)) continue;
-      if (fsSync.existsSync(resolved)) {
-        try {
-          await assertNoSymlinkChain(safeProjectRoot, resolved);
-          const st = await fs.stat(resolved);
-          if (!st.isFile()) continue;
-          const bytes = new Uint8Array(await fs.readFile(resolved));
-          return {
-            found: true,
-            path: normalizedRel,
-            bytes,
-            contentType: guessedMime,
-          };
-        } catch {}
-      }
-    }
-
-    return { found: false, path: normalizedRel };
+    return await getCompanyDepartmentArtifactBytes({
+      projectPath,
+      artifactPath,
+    });
   }
-
   async uploadDepartmentMediaAsset(
     projectPath: string,
     projectName: string,
