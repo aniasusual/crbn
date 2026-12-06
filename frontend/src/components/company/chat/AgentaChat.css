@@ -15,7 +15,7 @@
   border-radius: 5px;
   border: none;
   background: transparent;
-  color: var(--ln-fg-secondary, #9ca0aa);
+  color: var(--ln-fg-secondary);
   font-size: 12.5px;
   font-weight: 500;
   font-family: inherit;
@@ -24,8 +24,8 @@
 }
 
 .ag-chat-session-picker-btn:hover {
-  background: var(--ln-hover, rgba(255, 255, 255, 0.045));
-  color: var(--ln-fg, #f7f8f8);
+  background: var(--ln-hover);
+  color: var(--ln-fg);
 }
 
 .ag-chat-session-picker-btn__title {
@@ -41,8 +41,8 @@
   height: 16px;
   padding: 0 5px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--ln-fg-muted, #62666f);
+  background: var(--app-surface-card);
+  color: var(--ln-fg-muted);
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
 }
@@ -56,7 +56,7 @@
 }
 
 .ag-chat-session-dot--running {
-  background: #5e6ad2;
+  background: var(--red);
   box-shadow: none;
   animation: ag-chat-pulse 1.4s ease-in-out infinite;
 }
@@ -86,10 +86,10 @@
   width: 320px;
   max-height: 340px;
   overflow-y: auto;
-  background: var(--app-surface-solid, var(--app-surface, rgba(18, 18, 20, 0.96)));
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  background: var(--app-surface-solid, var(--app-surface));
+  border: 1px solid var(--ag-border);
   border-radius: 10px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+  box-shadow: none;
   padding: 5px;
   z-index: 80;
   color: var(--ink, #f7f8f8);
@@ -102,7 +102,7 @@
   padding: 5px 8px 6px;
   font-size: 11.5px;
   font-weight: 500;
-  color: var(--ink-3, #62666f);
+  color: var(--ink-3);
   border-bottom: none;
   margin-bottom: 4px;
   font-variant-numeric: tabular-nums;
@@ -111,7 +111,7 @@
 .ag-chat-session-dropdown__empty {
   padding: 12px 8px;
   font-size: 12px;
-  color: var(--ln-fg-muted, #62666f);
+  color: var(--ln-fg-muted);
 }
 
 .ag-chat-session-item {
@@ -126,11 +126,11 @@
 }
 
 .ag-chat-session-item:hover {
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--app-surface-hover);
 }
 
 .ag-chat-session-item.is-active {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--app-surface-hover);
 }
 
 .ag-chat-session-item__main {
@@ -157,7 +157,7 @@
 .ag-chat-session-item__name {
   font-size: 12.5px;
   font-weight: 500;
-  color: var(--ln-fg, #f7f8f8);
+  color: var(--ln-fg);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -165,7 +165,7 @@
 
 .ag-chat-session-item__sub {
   font-size: 11px;
-  color: var(--ln-fg-muted, #62666f);
+  color: var(--ln-fg-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -192,19 +192,19 @@
   border-radius: 4px;
   border: none;
   background: transparent;
-  color: var(--ln-fg-muted, #62666f);
+  color: var(--ln-fg-muted);
   cursor: pointer;
   transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .ag-chat-icon-action:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--ln-fg, #f7f8f8);
+  background: var(--app-surface-hover);
+  color: var(--ln-fg);
 }
 
 .ag-chat-icon-action--danger:hover {
-  background: rgba(239, 68, 68, 0.15);
-  color: #f87171;
+  background: var(--status-red-bg);
+  color: var(--status-red-fg);
 }
 
 .ag-chat-new-session-btn {
@@ -215,8 +215,8 @@
   padding: 0 9px;
   border-radius: 5px;
   border: none;
-  background: rgba(255, 255, 255, 0.05);
-  color: var(--ln-fg-secondary, #9ca0aa);
+  background: var(--app-surface);
+  color: var(--ln-fg-secondary);
   font-size: 12px;
   font-weight: 500;
   font-family: inherit;
@@ -225,8 +225,8 @@
 }
 
 .ag-chat-new-session-btn:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: var(--ln-fg, #f7f8f8);
+  background: var(--app-surface-active);
+  color: var(--ln-fg);
 }
 
 /* --------------------------------------------------------------------------
@@ -242,13 +242,13 @@
   margin: 2px 0 6px;
   border-radius: 10px;
   border: none;
-  background: var(--app-surface-2, rgba(255, 255, 255, 0.045));
+  background: var(--app-surface-2);
   overflow: hidden;
   transition: background 0.15s ease;
 }
 
 .ag-activity:hover {
-  background: var(--app-surface-hover, rgba(255, 255, 255, 0.065));
+  background: var(--app-surface-hover);
 }
 
 .ag-activity__summary {
@@ -263,7 +263,7 @@
   padding: 8px 12px;
   background: transparent;
   border: none;
-  color: var(--ink-2, rgba(255, 255, 255, 0.78));
+  color: var(--ink-2);
   font-size: 13px;
   font-weight: 500;
   font-family: inherit;
@@ -342,7 +342,7 @@
   background: transparent;
   border: none;
   border-radius: 6px;
-  color: var(--ink-2, rgba(255, 255, 255, 0.78));
+  color: var(--ink-2);
   font-size: 12.5px;
   font-family: inherit;
   text-align: left;
@@ -350,7 +350,7 @@
   transition: background-color 0.12s ease, color 0.12s ease;
 }
 .ag-step__row:hover {
-  background: var(--app-surface-hover, rgba(255, 255, 255, 0.05));
+  background: var(--app-surface-hover);
   color: var(--ink, #ffffff);
 }
 
@@ -361,23 +361,23 @@
   width: 18px;
   height: 18px;
   border-radius: 5px;
-  background: var(--app-surface-active, rgba(255, 255, 255, 0.06));
-  color: var(--ink-3, rgba(255, 255, 255, 0.55));
+  background: var(--app-surface-active);
+  color: var(--ink-3);
   flex-shrink: 0;
 }
 
 .ag-step__icon--running {
   color: var(--accent, #38bdf8);
-  background: rgba(56, 189, 248, 0.14);
+  background: var(--status-blue-bg);
 }
 .ag-step__icon--error {
-  color: #f87171;
-  background: rgba(239, 68, 68, 0.14);
+  color: var(--status-red-fg);
+  background: var(--status-red-bg);
 }
 
 .ag-step__icon--denied {
-  color: #fbbf24;
-  background: rgba(245, 158, 11, 0.14);
+  color: var(--status-amber-fg);
+  background: var(--status-amber-bg);
 }
 
 .ag-step__sentence {
@@ -392,7 +392,7 @@
   background: none;
   border: none;
   padding: 0;
-  color: #828fff;
+  color: var(--red);
   font-weight: 500;
   font-size: inherit;
   cursor: pointer;
@@ -404,18 +404,18 @@
   font-size: 10.5px;
   padding: 1px 6px;
   border-radius: 4px;
-  color: var(--ln-fg-muted, #62666f);
-  background: rgba(255, 255, 255, 0.05);
+  color: var(--ln-fg-muted);
+  background: var(--app-surface);
 }
 
 .ag-step__status-pill--waiting {
-  color: #fbbf24;
-  background: rgba(245, 158, 11, 0.14);
+  color: var(--status-amber-fg);
+  background: var(--status-amber-bg);
 }
 
 .ag-step__status-pill--denied {
-  color: #f87171;
-  background: rgba(239, 68, 68, 0.14);
+  color: var(--status-red-fg);
+  background: var(--status-red-bg);
 }
 
 .ag-step__body {
@@ -432,7 +432,7 @@
   margin: 0;
   font-size: 12px;
   line-height: 1.5;
-  color: var(--ln-fg-secondary, #9ca0aa);
+  color: var(--ln-fg-secondary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
@@ -450,7 +450,7 @@
 .ag-tool-io__label {
   font-size: 11px;
   font-weight: 500;
-  color: var(--ln-fg-muted, #62666f);
+  color: var(--ln-fg-muted);
 }
 
 .ag-tool-io__pre {
@@ -462,7 +462,7 @@
   word-break: break-word;
   border-radius: 8px;
   padding: 9px 11px;
-  background: var(--app-surface, rgba(255, 255, 255, 0.04));
+  background: var(--app-surface);
   border: none;
   color: var(--ink, rgba(255, 255, 255, 0.86));
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
@@ -470,8 +470,8 @@
   line-height: 1.5;
 }
 .ag-tool-io__pre--danger {
-  background: rgba(239, 68, 68, 0.1);
-  color: #fca5a5;
+  background: var(--status-red-bg);
+  color: var(--status-red-fg);
 }
 
 /* --------------------------------------------------------------------------
@@ -490,9 +490,9 @@
   max-width: 240px;
   padding: 4px 8px;
   border-radius: 5px;
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--app-surface);
   border: none;
-  color: var(--ln-fg, #f7f8f8);
+  color: var(--ln-fg);
   font-size: 12px;
   text-decoration: none;
 }
@@ -521,8 +521,8 @@
   padding: 3px 8px;
   border-radius: 5px;
   border: none;
-  background: rgba(94, 106, 210, 0.14);
-  color: #9ba5f5;
+  background: var(--app-accent-subtle);
+  color: var(--red);
   font-size: 11.5px;
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   cursor: pointer;
@@ -536,7 +536,7 @@
 }
 
 .ag-turn-file-chip:hover {
-  background: rgba(94, 106, 210, 0.18);
+  background: var(--app-surface-active);
 }
 
 .ag-mcp-notice {
@@ -548,8 +548,8 @@
   padding: 9px 12px;
   border-radius: 6px;
   border: none;
-  background: rgba(245, 158, 11, 0.1);
-  color: #fde68a;
+  background: var(--status-amber-bg);
+  color: var(--status-amber-fg);
   font-size: 12px;
   min-width: 0;
   max-width: 100%;
@@ -565,8 +565,8 @@
   padding: 10px 12px;
   border-radius: 6px;
   border: none;
-  background: rgba(239, 68, 68, 0.1);
-  color: #fecaca;
+  background: var(--status-red-bg);
+  color: var(--status-red-fg);
   font-size: 12.5px;
   min-width: 0;
   max-width: 100%;
@@ -583,7 +583,7 @@
   padding-right: 4px;
   min-height: 20px;
   font-size: 10.5px;
-  color: rgba(255, 255, 255, 0.35);
+  color: var(--ink-3);
 }
 .ag-turn-footer__metrics {
   display: inline-flex;
@@ -601,7 +601,7 @@
   border-radius: 4px;
   border: none;
   background: transparent;
-  color: var(--ln-fg-muted, #62666f);
+  color: var(--ln-fg-muted);
   font-size: 11.5px;
   font-family: inherit;
   cursor: pointer;
@@ -609,8 +609,8 @@
 }
 
 .ag-turn-footer__btn:hover {
-  background: rgba(255, 255, 255, 0.05);
-  color: var(--ln-fg, #f7f8f8);
+  background: var(--app-surface-hover);
+  color: var(--ln-fg);
 }
 
 /* --------------------------------------------------------------------------
@@ -633,11 +633,11 @@
   padding: 12px 14px;
   border-radius: 8px;
   border: none;
-  background: rgba(255, 255, 255, 0.045);
+  background: var(--app-surface);
 }
 
 .ag-dock-card--warning {
-  background: rgba(245, 158, 11, 0.08);
+  background: var(--status-amber-bg);
 }
 
 .ag-dock-card__eyebrow {
@@ -647,18 +647,18 @@
   gap: 8px;
   font-size: 11.5px;
   font-weight: 500;
-  color: var(--ln-fg-secondary, #9ca0aa);
+  color: var(--ln-fg-secondary);
 }
 
 .ag-dock-card--warning .ag-dock-card__eyebrow {
-  color: #fbbf24;
+  color: var(--status-amber-fg);
 }
 
 .ag-dock-card__sentence {
   margin: 0;
   font-size: 13px;
   font-weight: 500;
-  color: var(--ln-fg, #f7f8f8);
+  color: var(--ln-fg);
   line-height: 1.45;
 }
 
@@ -667,14 +667,14 @@
   background: none;
   border: none;
   padding: 0;
-  color: var(--ln-fg-muted, #62666f);
+  color: var(--ln-fg-muted);
   font-size: 11.5px;
   font-family: inherit;
   cursor: pointer;
 }
 
 .ag-dock-card__details-toggle:hover {
-  color: var(--ln-fg, #f7f8f8);
+  color: var(--ln-fg);
 }
 
 .ag-dock-card__kv-list {
@@ -683,7 +683,7 @@
   gap: 4px;
   padding: 8px 10px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--app-surface);
   border: none;
   font-size: 11.5px;
 }
@@ -695,13 +695,13 @@
 
 .ag-dock-card__kv-key {
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  color: var(--ln-fg-muted, #62666f);
+  color: var(--ln-fg-muted);
   min-width: 84px;
   flex-shrink: 0;
 }
 
 .ag-dock-card__kv-val {
-  color: var(--ln-fg, #f7f8f8);
+  color: var(--ln-fg);
   word-break: break-word;
 }
 
@@ -710,7 +710,7 @@
   align-items: center;
   gap: 7px;
   font-size: 12px;
-  color: var(--ln-fg-secondary, #9ca0aa);
+  color: var(--ln-fg-secondary);
   cursor: pointer;
   user-select: none;
 }
@@ -741,13 +741,13 @@
   font-family: inherit;
   cursor: pointer;
   border: none;
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--ln-fg, #f7f8f8);
+  background: var(--app-surface-card);
+  color: var(--ln-fg);
   transition: background-color 0.12s ease;
 }
 
 .ag-dock-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.11);
+  background: var(--app-surface-active);
 }
 
 .ag-dock-btn:disabled {
@@ -756,22 +756,22 @@
 }
 
 .ag-dock-btn--primary {
-  background: var(--ln-accent, #5e6ad2);
+  background: var(--ln-accent);
   border: none;
   color: #ffffff;
 }
 
 .ag-dock-btn--primary:hover:not(:disabled) {
-  background: var(--ln-accent-hover, #6e7ae2);
+  background: var(--ln-accent-hover);
 }
 
 .ag-dock-btn--danger {
-  background: rgba(239, 68, 68, 0.12);
-  color: #fca5a5;
+  background: var(--status-red-bg);
+  color: var(--status-red-fg);
 }
 
 .ag-dock-btn--danger:hover:not(:disabled) {
-  background: rgba(239, 68, 68, 0.14);
+  background: var(--status-red-bg);
 }
 
 /* Elicitation Options */
@@ -788,8 +788,8 @@
   padding: 6px 10px;
   border-radius: 6px;
   border: none;
-  background: rgba(255, 255, 255, 0.035);
-  color: var(--ln-fg, #f7f8f8);
+  background: var(--app-surface);
+  color: var(--ln-fg);
   font-size: 12.5px;
   font-family: inherit;
   text-align: left;
@@ -797,11 +797,11 @@
 }
 
 .ag-elicit-option:hover {
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--app-surface-hover);
 }
 
 .ag-elicit-option.is-selected {
-  background: rgba(94, 106, 210, 0.18);
+  background: var(--app-surface-active);
 }
 
 .ag-elicit-keycap {
@@ -811,10 +811,10 @@
   width: 18px;
   height: 18px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--app-surface-card);
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 10.5px;
-  color: var(--ln-fg-muted, #62666f);
+  color: var(--ln-fg-muted);
   flex-shrink: 0;
 }
 
@@ -823,8 +823,8 @@
   padding: 6px 10px;
   border-radius: 6px;
   border: none;
-  background: rgba(255, 255, 255, 0.05);
-  color: var(--ln-fg, #f7f8f8);
+  background: var(--app-surface);
+  color: var(--ln-fg);
   font-size: 12.5px;
   font-family: inherit;
   outline: none;
@@ -832,7 +832,7 @@
 }
 
 .ag-dock-input:focus {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--app-surface-card);
 }
 
 /* Queued Messages Dock */
@@ -849,7 +849,7 @@
   gap: 10px;
   padding: 6px 10px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--app-surface);
   border: none;
   font-size: 12px;
 }
@@ -860,7 +860,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--ln-fg-secondary, #9ca0aa);
+  color: var(--ln-fg-secondary);
 }
 
 /* Composer Staged Attachments Strip */
@@ -877,10 +877,10 @@
   gap: 6px;
   padding: 3px 8px;
   border-radius: 5px;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--app-surface-card);
   border: none;
   font-size: 11.5px;
-  color: var(--ln-fg, #f7f8f8);
+  color: var(--ln-fg);
 }
 
 .ag-composer-staged-chip__remove {
@@ -889,12 +889,12 @@
   justify-content: center;
   background: none;
   border: none;
-  color: var(--ln-fg-muted, #62666f);
+  color: var(--ln-fg-muted);
   cursor: pointer;
   padding: 2px;
   border-radius: 3px;
 }
 
 .ag-composer-staged-chip__remove:hover {
-  color: #f87171;
+  color: var(--status-red-fg);
 }

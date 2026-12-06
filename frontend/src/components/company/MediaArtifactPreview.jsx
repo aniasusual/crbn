@@ -173,11 +173,11 @@ export default function MediaArtifactPreview({
     <div className={`ag-media-viewer ${compact ? 'ag-media-viewer--compact' : ''}`}>
       <div className="ag-media-viewer__stage">
         {mediaBlobState.loading && !resolvedSrc ? (
-          <div style={{ padding: '28px 16px', fontSize: 12, color: 'rgba(255,255,255,0.6)' }}>
+          <div style={{ padding: '28px 16px', fontSize: 12, color: 'var(--ink-2)' }}>
             Loading {current.label}…
           </div>
         ) : mediaBlobState.error ? (
-          <div style={{ padding: '28px 16px', fontSize: 12, color: '#f87171' }}>
+          <div style={{ padding: '28px 16px', fontSize: 12, color: 'var(--status-red-fg)' }}>
             Could not load {current.label}: {mediaBlobState.error}
           </div>
         ) : resolvedSrc ? (

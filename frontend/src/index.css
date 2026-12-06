@@ -282,6 +282,31 @@
   --lk-text-secondary: var(--app-text-secondary);
   --lk-text-tertiary: var(--app-text-muted);
 
+  /* Agent Settings (--ag-*) & Agenta Conversation (--ln-*) live theme tokens */
+  --ag-surface-body: var(--paper);
+  --ag-surface-bar: var(--app-surface);
+  --ag-surface-band: transparent;
+  --ag-surface-card: var(--app-surface-card);
+  --ag-surface-elevated: var(--app-surface-elevated);
+  --ag-surface-hover: var(--app-surface-hover);
+  --ag-surface-active: var(--app-surface-active);
+  --ag-surface-popover: var(--app-popover-bg);
+  --ag-surface-input: var(--app-surface);
+  --ag-border: color-mix(in srgb, var(--ink) 9%, transparent);
+  --ag-border-strong: color-mix(in srgb, var(--ink) 16%, transparent);
+  --ag-text: var(--ink);
+  --ag-text-secondary: var(--ink-2);
+  --ag-text-tertiary: var(--ink-3);
+  --ag-accent: var(--red);
+  --ag-accent-hover: var(--red-hover);
+  --ag-accent-subtle: var(--red-subtle);
+
+  --ln-fg: var(--ink);
+  --ln-fg-secondary: var(--ink-2);
+  --ln-fg-muted: var(--ink-3);
+  --ln-hover: var(--app-surface-hover);
+  --ln-accent: var(--red);
+  --ln-accent-hover: var(--red-hover);
   --lk-red: #ef4444;
   --lk-green-status: #22c55e;
 

@@ -22,7 +22,7 @@
   width: 5.5px;
   height: 5.5px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.25);
+  background: var(--app-surface-active);
   flex-shrink: 0;
 }
 
@@ -142,10 +142,10 @@
   gap: 10px;
   padding: 10px 12px;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--app-surface);
   border: none;
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.9);
+  color: var(--ink);
 }
 
 .co-chat__bridge-card-left {
@@ -164,13 +164,13 @@
 
 .co-chat__bridge-card-title {
   font-weight: 600;
-  color: #ffffff;
+  color: var(--ink);
   font-size: 12px;
 }
 
 .co-chat__bridge-card-sub {
   font-size: 11px;
-  color: rgba(255, 255, 255, 0.6);
+  color: var(--ink-2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -181,8 +181,8 @@
   padding: 0 9px;
   border-radius: 6px;
   border: none;
-  background: rgba(255, 255, 255, 0.1);
-  color: #ffffff;
+  background: var(--app-surface-active);
+  color: var(--ink);
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
@@ -191,7 +191,7 @@
 }
 
 .co-chat__bridge-jump:hover {
-  background: rgba(255, 255, 255, 0.18);
+  background: var(--app-surface-active);
 }
 
 /* ==========================================================================
@@ -215,7 +215,7 @@
   left: 14px;
   right: 14px;
   bottom: calc(100% + 4px);
-  background: rgba(16, 16, 20, 0.96);
+  background: var(--app-popover-bg);
   backdrop-filter: blur(28px);
   -webkit-backdrop-filter: blur(28px);
   border: none;
@@ -237,14 +237,14 @@
   border-radius: 8px;
   border: none;
   background: transparent;
-  color: #ffffff;
+  color: var(--ink);
   cursor: pointer;
   text-align: left;
 }
 
 .co-mention-menu__item:hover,
 .co-mention-menu__item--active {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--app-surface-hover);
 }
 
 .co-mention-menu__left {
@@ -257,12 +257,12 @@
 .co-mention-menu__handle {
   font-size: 12.5px;
   font-weight: 620;
-  color: #ffffff;
+  color: var(--ink);
 }
 
 .co-mention-menu__role {
   font-size: 11px;
-  color: rgba(255, 255, 255, 0.48);
+  color: var(--ink-3);
 }
 
 .co-composer__staged {
@@ -278,15 +278,15 @@
   gap: 5px;
   padding: 3px 8px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--app-surface-card);
   font-size: 11px;
-  color: rgba(255, 255, 255, 0.88);
+  color: var(--ink);
 }
 
 .co-composer__file-remove {
   border: none;
   background: transparent;
-  color: rgba(255, 255, 255, 0.55);
+  color: var(--ink-2);
   cursor: pointer;
   padding: 0;
   font-size: 11px;

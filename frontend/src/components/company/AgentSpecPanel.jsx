@@ -802,7 +802,7 @@ export default function AgentSpecPanel({
                         <div
                           style={{
                             fontSize: '11px',
-                            color: '#8e92a2',
+                            color: 'var(--ink-3)',
                             marginTop: '2px',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',

@@ -11,7 +11,7 @@
 .omni-dialog-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.62);
+  background: var(--app-modal-backdrop);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   transition: opacity 0.18s ease-out;
@@ -39,13 +39,13 @@
   max-height: 84vh;
   display: flex;
   flex-direction: column;
-  background: rgba(16, 16, 18, 0.94);
+  background: var(--app-popover-bg);
   backdrop-filter: blur(36px) saturate(190%);
   -webkit-backdrop-filter: blur(36px) saturate(190%);
   border: none;
   border-radius: 20px;
   box-shadow: none;
-  color: #f4f4f5;
+  color: var(--ink);
   overflow: hidden;
   transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -78,8 +78,8 @@
   width: 2.25rem;
   height: 2.25rem;
   border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #ffffff;
+  background: var(--app-surface-card);
+  color: var(--ink);
   flex-shrink: 0;
   margin-top: 0.125rem;
 }
@@ -95,14 +95,14 @@
   font-size: 1.1875rem;
   font-weight: 600;
   letter-spacing: -0.015em;
-  color: #ffffff;
+  color: var(--ink);
 }
 
 .omni-dialog-description {
   margin: 0;
   font-size: 0.8125rem;
   line-height: 1.4;
-  color: rgba(255, 255, 255, 0.55);
+  color: var(--ink-2);
 }
 
 /* Close Button */
@@ -115,16 +115,16 @@
   border-radius: 9999px;
   border: none;
   box-shadow: none;
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.7);
+  background: var(--app-surface-card);
+  color: var(--ink-2);
   cursor: pointer;
   transition: all 0.12s ease;
   flex-shrink: 0;
 }
 
 .omni-dialog-close:hover {
-  color: #ffffff;
-  background: rgba(255, 255, 255, 0.16);
+  color: var(--ink);
+  background: var(--app-surface-active);
 }
 
 /* Alerts */
@@ -139,14 +139,14 @@
 }
 
 .omni-alert-destructive {
-  background: rgba(239, 68, 68, 0.16);
-  color: #fca5a5;
+  background: var(--status-red-bg);
+  color: var(--status-red-fg);
   border: none;
 }
 
 .omni-alert-success {
-  background: rgba(34, 197, 94, 0.16);
-  color: #86efac;
+  background: var(--status-green-bg);
+  color: var(--status-green-fg);
   border: none;
 }
 
@@ -165,7 +165,7 @@
   flex-direction: column;
   gap: 0.875rem;
   padding: 1rem 1.125rem;
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--app-surface);
   border: none;
   border-radius: 14px;
 }
@@ -188,7 +188,7 @@
 .omni-connected-title {
   font-size: 0.9375rem;
   font-weight: 600;
-  color: #ffffff;
+  color: var(--ink);
   letter-spacing: -0.01em;
 }
 
@@ -210,21 +210,21 @@
 }
 
 .omni-badge-success {
-  background: rgba(34, 197, 94, 0.16);
-  color: #86efac;
+  background: var(--status-green-bg);
+  color: var(--status-green-fg);
   border: none;
 }
 
 .omni-badge-secondary {
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.7);
+  background: var(--app-surface-card);
+  color: var(--ink-2);
 }
 
 .omni-status-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #4ade80;
+  background: var(--status-green-fg);
   box-shadow: none;
   flex-shrink: 0;
 }
@@ -240,19 +240,19 @@
   align-items: baseline;
   gap: 0.5rem;
   padding: 0.5rem 0.75rem;
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--app-surface);
   border-radius: 8px;
   font-size: 0.75rem;
 }
 
 .omni-meta-label {
-  color: rgba(255, 255, 255, 0.5);
+  color: var(--ink-3);
   font-weight: 500;
   flex-shrink: 0;
 }
 
 .omni-meta-code {
-  color: #ffffff;
+  color: var(--ink);
   font-family: var(--font-mono, monospace);
   word-break: break-all;
 }
@@ -269,7 +269,7 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: rgba(255, 255, 255, 0.45);
+  color: var(--ink-3);
 }
 
 .omni-models-chip-grid {
@@ -286,8 +286,8 @@
   font-size: 0.75rem;
   padding: 2px 9px;
   border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.07);
-  color: rgba(255, 255, 255, 0.85);
+  background: var(--app-surface-card);
+  color: var(--ink);
   border: none;
 }
 
@@ -314,19 +314,19 @@
 .omni-label {
   font-size: 0.8125rem;
   font-weight: 550;
-  color: rgba(255, 255, 255, 0.85);
+  color: var(--ink);
 }
 
 .omni-field-hint {
   font-size: 0.6875rem;
-  color: rgba(255, 255, 255, 0.4);
+  color: var(--ink-3);
 }
 
 .omni-link-btn {
   background: none;
   border: none;
   padding: 0;
-  color: rgba(255, 255, 255, 0.55);
+  color: var(--ink-2);
   font-size: 0.75rem;
   cursor: pointer;
   text-decoration: underline;
@@ -335,17 +335,17 @@
 }
 
 .omni-link-btn:hover {
-  color: #ffffff;
+  color: var(--ink);
 }
 
 .omni-input {
   width: 100%;
   height: 2.375rem;
   padding: 0 0.875rem;
-  background: rgba(0, 0, 0, 0.32);
+  background: var(--app-surface);
   border: none;
   border-radius: 10px;
-  color: #ffffff;
+  color: var(--ink);
   font-family: var(--font-mono, monospace);
   font-size: 0.8125rem;
   outline: none;
@@ -354,19 +354,19 @@
 }
 
 .omni-input:focus {
-  background: rgba(0, 0, 0, 0.48);
+  background: var(--app-surface);
 }
 
 .omni-help-text {
   font-size: 0.75rem;
-  color: rgba(255, 255, 255, 0.45);
+  color: var(--ink-3);
   line-height: 1.4;
   margin: 0;
 }
 
 .omni-help-text code {
-  color: rgba(255, 255, 255, 0.85);
-  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink);
+  background: var(--app-surface-card);
   border: none;
   padding: 1px 5px;
   border-radius: 4px;
@@ -403,21 +403,21 @@
 }
 
 .omni-btn-outline {
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--app-surface-card);
   border: none;
-  color: rgba(255, 255, 255, 0.75);
+  color: var(--ink-2);
   height: 2.125rem;
   padding: 0 1rem;
 }
 
 .omni-btn-outline:hover {
-  background: rgba(255, 255, 255, 0.12);
-  color: #ffffff;
+  background: var(--app-surface-active);
+  color: var(--ink);
 }
 
 .omni-btn-primary {
-  background: #ffffff;
-  color: #09090b;
+  background: var(--app-cta-bg);
+  color: var(--app-cta-fg);
   border: none;
   font-weight: 600;
   height: 2.125rem;
@@ -434,13 +434,13 @@
 }
 
 .omni-btn-destructive {
-  background: rgba(239, 68, 68, 0.16);
+  background: var(--status-red-bg);
   border: none;
-  color: #fca5a5;
+  color: var(--status-red-fg);
 }
 
 .omni-btn-destructive:hover:not(:disabled) {
-  background: rgba(239, 68, 68, 0.26);
+  background: var(--status-red-bg);
 }
 
 /* Preset Chips & Extended Controls */
@@ -457,22 +457,22 @@
   gap: 0.125rem;
   padding: 0.5rem 0.75rem;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--app-surface);
   border: none;
-  color: rgba(255, 255, 255, 0.78);
+  color: var(--ink-2);
   cursor: pointer;
   text-align: left;
   transition: background 0.12s ease, color 0.12s ease;
 }
 
 .omni-preset-chip:hover {
-  background: rgba(255, 255, 255, 0.065);
-  color: #ffffff;
+  background: var(--app-surface-hover);
+  color: var(--ink);
 }
 
 .omni-preset-chip.active {
-  background: rgba(255, 255, 255, 0.12);
-  color: #ffffff;
+  background: var(--app-surface-active);
+  color: var(--ink);
 }
 
 .omni-preset-name {
@@ -483,7 +483,7 @@
 
 .omni-preset-sub {
   font-size: 0.625rem;
-  color: rgba(255, 255, 255, 0.48);
+  color: var(--ink-3);
   font-family: var(--font-mono, monospace);
   line-height: 1.2;
 }
@@ -498,10 +498,10 @@
   width: 100%;
   height: 2.375rem;
   padding: 0 1.75rem 0 0.75rem;
-  background: rgba(0, 0, 0, 0.32);
+  background: var(--app-surface);
   border: none;
   border-radius: 10px;
-  color: #ffffff;
+  color: var(--ink);
   font-size: 0.8125rem;
   font-family: inherit;
   outline: none;
@@ -509,8 +509,8 @@
 }
 
 .omni-select option {
-  background: #141418;
-  color: #ffffff;
+  background: var(--paper);
+  color: var(--ink);
 }
 
 .omni-segmented {
@@ -518,7 +518,7 @@
   grid-template-columns: repeat(2, 1fr);
   gap: 0.25rem;
   padding: 3px;
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--app-surface);
   border: none;
   border-radius: 9999px;
 }
@@ -528,7 +528,7 @@
   border: none;
   border-radius: 9999px;
   background: transparent;
-  color: rgba(255, 255, 255, 0.6);
+  color: var(--ink-2);
   font-size: 0.75rem;
   font-weight: 550;
   font-family: inherit;
@@ -537,8 +537,8 @@
 }
 
 .omni-seg-btn.active {
-  background: rgba(255, 255, 255, 0.13);
-  color: #ffffff;
+  background: var(--app-surface-active);
+  color: var(--ink);
 }
 
 .omni-manual-models {
@@ -547,7 +547,7 @@
   gap: 0.5rem;
   padding: 0.75rem;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--app-surface);
   border: none;
 }
 
@@ -563,7 +563,7 @@
   align-items: center;
   gap: 0.35rem;
   font-size: 0.72rem;
-  color: rgba(255, 255, 255, 0.78);
+  color: var(--ink-2);
   cursor: pointer;
   user-select: none;
 }
@@ -572,10 +572,10 @@
   width: 100%;
   min-height: 4rem;
   padding: 0.5rem 0.75rem;
-  background: rgba(0, 0, 0, 0.32);
+  background: var(--app-surface);
   border: none;
   border-radius: 10px;
-  color: #ffffff;
+  color: var(--ink);
   font-family: var(--font-mono, monospace);
   font-size: 0.75rem;
   outline: none;
@@ -585,7 +585,7 @@
 }
 
 .omni-textarea:focus {
-  background: rgba(0, 0, 0, 0.48);
+  background: var(--app-surface);
 }
 
 .omni-providers-stack {
@@ -604,7 +604,7 @@
 .omni-probe-box {
   padding: 0.625rem 0.75rem;
   border-radius: 10px;
-  background: rgba(34, 197, 94, 0.12);
+  background: var(--status-green-bg);
   border: none;
   display: flex;
   flex-direction: column;
@@ -634,12 +634,12 @@
 }
 
 .omni-model-chip-btn:hover {
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
+  background: var(--app-surface-active);
+  color: var(--ink);
 }
 
 .omni-model-chip-btn.active {
-  background: #ffffff;
-  color: #09090b;
+  background: var(--app-cta-bg);
+  color: var(--app-cta-fg);
   font-weight: 600;
 }

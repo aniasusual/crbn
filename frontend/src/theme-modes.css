@@ -1851,14 +1851,7 @@ omp-tool-view .tv-out,
   .co-mention-menu__item,
   .co-mention-menu__handle,
   .co-composer__target-reset:hover,
-  .ag-spec-item-row__avatar,
-  .ag-mp-provider-badge,
-  .ag-sub-picker-row__tile,
-  .ag-sub-picker-row__logo-chip,
-  .ag-sub-integration-item__logo,
-  .ag-skill-picker-row__avatar,
   .ag-auto-chip:hover,
-  .ag-auto-app-rail__badge,
   .ag-drive-dropdown__item,
   .ag-drive-toolbar__filename,
   .ag-drive-tree-search__input,
@@ -2971,8 +2964,9 @@ omp-tool-view .tv-out,
 .degrees-welcome-nav-tab--active .degrees-welcome-tab-badge,
 .plugins-dialog-tab--active .plugins-dialog-tab-badge,
 .mcp-dialog-tab--active .mcp-dialog-tab-badge,
-.apikey-tab-btn--active .apikey-tab-badge,
-.dept-specialist-pill--active .dept-specialist-pill__initials {
+  .apikey-tab-btn--active .apikey-tab-badge,
+  .models-filter-tab.active .models-sidebar-badge,
+  .dept-specialist-pill--active .dept-specialist-pill__initials {
   background: rgba(128, 128, 128, 0.28) !important;
   color: var(--app-cta-fg) !important;
 }
