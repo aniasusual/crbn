@@ -906,6 +906,24 @@ describe("Deep Rigorous Verification: Live Docker Agenta Stack + WebSocket Tunne
     expect(productSpecBefore.spec.hasCustomModel).toBe(false);
 
     // User manually changes `growth` agent's model to `scripted-bench/growth-specialist-v2`
+    const matchSpecEvent = () =>
+      uiEvents.some(
+        (e) =>
+          e.type === "company_agent_spec_updated" &&
+          e.project === "dental-flow" &&
+          e.agentId === "growth" &&
+          (e.spec as Record<string, unknown> | undefined)?.modelId ===
+            "scripted-bench/growth-specialist-v2"
+      );
+    const specWsDelivered = Promise.withResolvers<void>();
+    const onWsMsg = () => {
+      if (matchSpecEvent()) {
+        uiWs.removeEventListener("message", onWsMsg);
+        specWsDelivered.resolve();
+      }
+    };
+    uiWs.addEventListener("message", onWsMsg);
+
     const growthPutSpec = await fetch(
       `http://127.0.0.1:${backendPort}/api/projects/dental-flow/company/agents/growth/spec`,
       {
@@ -922,16 +940,11 @@ describe("Deep Rigorous Verification: Live Docker Agenta Stack + WebSocket Tunne
     expect(growthPutJson.spec.hasCustomModel).toBe(true);
     expect(growthPutJson.spec.defaultModelId).toBe("scripted-bench/bridge-verifier-v1");
 
-    expect(
-      uiEvents.some(
-        (e) =>
-          e.type === "company_agent_spec_updated" &&
-          e.project === "dental-flow" &&
-          e.agentId === "growth" &&
-          (e.spec as Record<string, unknown> | undefined)?.modelId ===
-            "scripted-bench/growth-specialist-v2"
-      )
-    ).toBe(true);
+    if (!matchSpecEvent()) {
+      await specWsDelivered.promise;
+    }
+    uiWs.removeEventListener("message", onWsMsg);
+    expect(matchSpecEvent()).toBe(true);
     // Verify `product` agent was NOT changed!
     const productSpecAfter = (await (
       await fetch(

@@ -470,7 +470,7 @@ export default function AgentaModelPicker({
           throw new Error(errData.detail || 'Failed to save API key');
         }
         if (projectName) {
-          await fetch(
+          const vaultRes = await fetch(
             `${API_BASE_URL}/api/projects/${encodeURIComponent(
               projectName
             )}/company/vault/provider-key`,
@@ -483,7 +483,11 @@ export default function AgentaModelPicker({
                 apiKey: apiKeyVal,
               }),
             }
-          ).catch(() => {});
+          );
+          if (!vaultRes.ok && vaultRes.status !== 503) {
+            const vaultErr = await vaultRes.json().catch(() => ({}));
+            throw new Error(vaultErr.detail || `Failed to sync key to vault (HTTP ${vaultRes.status})`);
+          }
         }
       }
       const hasCredentialInput = Object.values(fieldValues).some(
@@ -522,18 +526,27 @@ export default function AgentaModelPicker({
   };
 
   const handleDisconnectProvider = async (kind) => {
+    setProviderError(null);
     try {
       const targetProvider = kind === 'gemini' ? 'google' : kind;
-      await fetch(`${API_BASE_URL}/api/auth/api-key/${encodeURIComponent(targetProvider)}`, {
+      const delRes = await fetch(`${API_BASE_URL}/api/auth/api-key/${encodeURIComponent(targetProvider)}`, {
         method: 'DELETE',
-      }).catch(() => {});
+      });
+      if (!delRes.ok && delRes.status !== 404) {
+        const errData = await delRes.json().catch(() => ({}));
+        throw new Error(errData.detail || `Could not remove API key (HTTP ${delRes.status})`);
+      }
       if (projectName) {
-        await fetch(
+        const vaultDelRes = await fetch(
           `${API_BASE_URL}/api/projects/${encodeURIComponent(
             projectName
           )}/company/vault/provider-key/${encodeURIComponent(kind)}`,
           { method: 'DELETE' }
-        ).catch(() => {});
+        );
+        if (!vaultDelRes.ok && vaultDelRes.status !== 404 && vaultDelRes.status !== 503) {
+          const errData = await vaultDelRes.json().catch(() => ({}));
+          throw new Error(errData.detail || `Could not remove vault key (HTTP ${vaultDelRes.status})`);
+        }
       }
       const nextOverrides = { ...localOverrides };
       delete nextOverrides[kind];
@@ -547,7 +560,9 @@ export default function AgentaModelPicker({
 
       await fetchAgentaCatalog();
       setDrawerView({ level: 'catalog', kind: null, group: null });
-    } catch {}
+    } catch (err) {
+      setProviderError(err instanceof Error ? err.message : 'Could not disconnect provider');
+    }
   };
 
   const isSearching = searchTerm.trim().length > 0;

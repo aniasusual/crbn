@@ -550,7 +550,11 @@ export default function AgentaFilesSection({ projectName, agent }) {
           });
           setEditorMode('preview');
         })
-        .catch(() => {})
+        .catch((err) => {
+          if (!cancelled && err?.name !== 'AbortError') {
+            showToast('Could not load binary preview');
+          }
+        })
         .finally(() => {
           if (!cancelled) setFileLoading(false);
         });
@@ -569,7 +573,11 @@ export default function AgentaFilesSection({ projectName, agent }) {
           setSaveStatus('clean');
           setEditorMode(kind === 'code' || kind === 'json' ? 'edit' : 'preview');
         })
-        .catch(() => {})
+        .catch((err) => {
+          if (!cancelled && err?.name !== 'AbortError') {
+            showToast('Could not load file');
+          }
+        })
         .finally(() => {
           if (!cancelled) setFileLoading(false);
         });
@@ -584,7 +592,7 @@ export default function AgentaFilesSection({ projectName, agent }) {
         } catch {}
       }
     };
-  }, [explorerOpen, baseUrl, mountId, selectedPath, selectedIsFolder, entryByPath]);
+  }, [explorerOpen, baseUrl, mountId, selectedPath, selectedIsFolder, entryByPath, showToast]);
 
   // Save edited file (`saveMountText`)
   const handleSaveFile = useCallback(
@@ -642,12 +650,16 @@ export default function AgentaFilesSection({ projectName, agent }) {
             body: JSON.stringify({ folder: destFolder, files: filesPayload }),
           }
         );
-        if (res.ok) {
-          showToast(`Uploaded ${filesPayload.length} ${filesPayload.length === 1 ? 'file' : 'files'}`);
-          await fetchSummary(true);
-          await fetchDriveTree();
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          throw new Error(errBody?.detail || `Upload failed (HTTP ${res.status})`);
         }
-      } catch {}
+        showToast(`Uploaded ${filesPayload.length} ${filesPayload.length === 1 ? 'file' : 'files'}`);
+        await fetchSummary(true);
+        await fetchDriveTree();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Upload failed');
+      }
     },
     [baseUrl, mountId, currentFolder, showToast, fetchSummary, fetchDriveTree]
   );
@@ -676,11 +688,13 @@ export default function AgentaFilesSection({ projectName, agent }) {
               body: JSON.stringify({ path: targetPath }),
             }
           );
-          if (res.ok) {
-            showToast(`Created folder ${cleanName}`);
-            await fetchDriveTree();
-            selectPath(targetPath);
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            throw new Error(errBody?.detail || `Could not create folder (HTTP ${res.status})`);
           }
+          showToast(`Created folder ${cleanName}`);
+          await fetchDriveTree();
+          selectPath(targetPath);
         } else if (nameEdit.mode === 'new-file') {
           const targetPath = nameEdit.parentFolder
             ? `${nameEdit.parentFolder}/${cleanName}`
@@ -697,12 +711,14 @@ export default function AgentaFilesSection({ projectName, agent }) {
               }),
             }
           );
-          if (res.ok) {
-            showToast(`Created ${cleanName}`);
-            await fetchSummary(true);
-            await fetchDriveTree();
-            selectPath(targetPath);
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            throw new Error(errBody?.detail || `Could not create file (HTTP ${res.status})`);
           }
+          showToast(`Created ${cleanName}`);
+          await fetchSummary(true);
+          await fetchDriveTree();
+          selectPath(targetPath);
         } else if (nameEdit.mode === 'rename' && nameEdit.targetPath) {
           const slashIdx = nameEdit.targetPath.lastIndexOf('/');
           const parent = slashIdx === -1 ? '' : nameEdit.targetPath.slice(0, slashIdx);
@@ -716,17 +732,21 @@ export default function AgentaFilesSection({ projectName, agent }) {
                 body: JSON.stringify({ fromPath: nameEdit.targetPath, toPath }),
               }
             );
-            if (res.ok) {
-              showToast(`Renamed to ${cleanName}`);
-              await fetchSummary(true);
-              await fetchDriveTree();
-              if (selectedPath === nameEdit.targetPath) {
-                selectPath(toPath);
-              }
+            if (!res.ok) {
+              const errBody = await res.json().catch(() => ({}));
+              throw new Error(errBody?.detail || `Rename failed (HTTP ${res.status})`);
+            }
+            showToast(`Renamed to ${cleanName}`);
+            await fetchSummary(true);
+            await fetchDriveTree();
+            if (selectedPath === nameEdit.targetPath) {
+              selectPath(toPath);
             }
           }
         }
-      } catch {}
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not save file change');
+      }
       setNameEdit(null);
     },
     [nameEdit, baseUrl, mountId, showToast, fetchDriveTree, fetchSummary, selectPath, selectedPath]
@@ -741,16 +761,20 @@ export default function AgentaFilesSection({ projectName, agent }) {
           `${baseUrl}/${encodeURIComponent(mountId)}/files?path=${encodeURIComponent(targetPath)}`,
           { method: 'DELETE' }
         );
-        if (res.ok) {
-          showToast(`Deleted ${targetPath.split('/').pop()}`);
-          await fetchSummary(true);
-          await fetchDriveTree();
-          if (selectedPath === targetPath || selectedPath.startsWith(`${targetPath}/`)) {
-            const slashIdx = targetPath.lastIndexOf('/');
-            selectPath(slashIdx === -1 ? '' : targetPath.slice(0, slashIdx));
-          }
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          throw new Error(errBody?.detail || `Delete failed (HTTP ${res.status})`);
         }
-      } catch {}
+        showToast(`Deleted ${targetPath.split('/').pop()}`);
+        await fetchSummary(true);
+        await fetchDriveTree();
+        if (selectedPath === targetPath || selectedPath.startsWith(`${targetPath}/`)) {
+          const slashIdx = targetPath.lastIndexOf('/');
+          selectPath(slashIdx === -1 ? '' : targetPath.slice(0, slashIdx));
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Delete failed');
+      }
     },
     [baseUrl, mountId, showToast, fetchSummary, fetchDriveTree, selectedPath, selectPath]
   );
@@ -773,9 +797,9 @@ export default function AgentaFilesSection({ projectName, agent }) {
         mountId
       )}/files/download?path=${encodeURIComponent(cleanTarget)}&raw=1`;
       const suggestedName = cleanTarget.split('/').pop() || 'download';
-      downloadAuthenticatedUrl(url, suggestedName).catch(() => {});
+      downloadAuthenticatedUrl(url, suggestedName).catch(() => showToast('Download failed'));
     },
-    [baseUrl, mountId, selectedPath]
+    [baseUrl, mountId, selectedPath, showToast]
   );
 
   // Immediate children of current folder (or search results)

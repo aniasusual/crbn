@@ -162,6 +162,7 @@ describe("Rigorous End-to-End Multi-Template Preparation Flow", () => {
         data.type === "turn_finished" ||
         data.type === "agent_status" ||
         data.type === "auth_required" ||
+        data.type === "model_required" ||
         data.type === "assistant_error"
       ) {
         resolveResponse(data);

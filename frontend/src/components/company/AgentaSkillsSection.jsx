@@ -1407,17 +1407,28 @@ export function AgentaSkillsSection({
       detailTarget.descriptor.workflowId ||
       detailTarget.descriptor.slug;
     if (!skillKey) return;
+    setDetailError(null);
     try {
-      await fetch(
+      const res = await fetch(
         `${API_BASE_URL}/api/projects/${encodeURIComponent(
           projectName
         )}/company/skills/${encodeURIComponent(skillKey)}/archive`,
         { method: 'POST' }
       );
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(
+          (typeof errBody?.detail === 'string' ? errBody.detail : errBody?.detail?.message) ||
+            `Could not archive skill (HTTP ${res.status})`
+        );
+      }
       await fetchSkillsRegistry();
       setArchiveConfirmOpen(false);
       setDetailTarget(null);
-    } catch {}
+    } catch (err) {
+      setArchiveConfirmOpen(false);
+      setDetailError(err instanceof Error ? err.message : 'Could not archive skill');
+    }
   }, [detailTarget, projectName, fetchSkillsRegistry]);
 
   // Scan GitHub repository for SKILL.md folders

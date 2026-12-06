@@ -31,14 +31,19 @@ export function createMarketplaceExtension(options: MarketplaceExtensionOptions)
         limit: z.number().optional().default(10).describe("Maximum number of results (default 10)"),
       }),
       execute: async (_toolCallId, rawParams) => {
-        const params = z
-          .object({
-            query: z.string().optional(),
-            category: z.string().optional(),
-            type: z.enum(["all", "plugin", "mcp"]).optional().default("all"),
-            limit: z.number().optional().default(10),
-          })
-          .parse(rawParams ?? {});
+        const rec =
+          rawParams && typeof rawParams === "object"
+            ? (rawParams as Record<string, unknown>)
+            : {};
+        const params = {
+          query: typeof rec.query === "string" ? rec.query : undefined,
+          category: typeof rec.category === "string" ? rec.category : undefined,
+          type:
+            rec.type === "plugin" || rec.type === "mcp" || rec.type === "all"
+              ? (rec.type as "plugin" | "mcp" | "all")
+              : ("all" as const),
+          limit: typeof rec.limit === "number" ? rec.limit : 10,
+        };
         try {
           const projectPath = options.getProjectPath();
           const results = await options.pluginsService.searchCapabilities({
@@ -113,12 +118,14 @@ export function createMarketplaceExtension(options: MarketplaceExtensionOptions)
         scope: z.enum(["project", "user"]).optional().default("project").describe("Install scope: 'project' (default) or 'user'"),
       }),
       execute: async (_toolCallId, rawParams) => {
-        const params = z
-          .object({
-            pluginId: z.string(),
-            scope: z.enum(["project", "user"]).optional().default("project"),
-          })
-          .parse(rawParams ?? {});
+        const rec =
+          rawParams && typeof rawParams === "object"
+            ? (rawParams as Record<string, unknown>)
+            : {};
+        const params = {
+          pluginId: typeof rec.pluginId === "string" ? rec.pluginId : "",
+          scope: rec.scope === "user" ? ("user" as const) : ("project" as const),
+        };
         try {
           const projectPath = options.getProjectPath();
           let spec = params.pluginId.trim();
@@ -192,14 +199,29 @@ export function createMarketplaceExtension(options: MarketplaceExtensionOptions)
         args: z.array(z.string()).optional().describe("Custom CLI arguments for this MCP server"),
       }),
       execute: async (_toolCallId, rawParams) => {
-        const params = z
-          .object({
-            presetId: z.string(),
-            serverName: z.string().optional(),
-            env: z.record(z.string()).optional(),
-            args: z.array(z.string()).optional(),
-          })
-          .parse(rawParams ?? {});
+        const rec =
+          rawParams && typeof rawParams === "object"
+            ? (rawParams as Record<string, unknown>)
+            : {};
+        const rawEnv =
+          rec.env && typeof rec.env === "object" && !Array.isArray(rec.env)
+            ? (rec.env as Record<string, unknown>)
+            : undefined;
+        const envMap: Record<string, string> | undefined = rawEnv
+          ? Object.fromEntries(
+              Object.entries(rawEnv).filter(
+                (entry): entry is [string, string] => typeof entry[1] === "string"
+              )
+            )
+          : undefined;
+        const params = {
+          presetId: typeof rec.presetId === "string" ? rec.presetId : "",
+          serverName: typeof rec.serverName === "string" ? rec.serverName : undefined,
+          env: envMap,
+          args: Array.isArray(rec.args)
+            ? rec.args.filter((a): a is string => typeof a === "string")
+            : undefined,
+        };
         try {
           const preset = getMcpPreset(params.presetId);
           if (!preset) {

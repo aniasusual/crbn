@@ -29,9 +29,9 @@ import {
   isUpstreamGatewayFailureStatus,
 } from "./agenta-circuit-breaker";
 import {
+  getOrCreateSyntheticScopeIds,
   isCompanyTestIsolationEnabled,
   isSyntheticTestId,
-  registerSyntheticTestId,
 } from "./company-runtime-config";
 import {
   cloneInlineAgentSkills,
@@ -982,8 +982,10 @@ export class AgentaProvisioner {
     const fallbackUrl = `${this.webUrl}/m?project=${encodeURIComponent(projectName)}`;
 
     if (isCompanyTestIsolationEnabled()) {
-      const mockProjId = registerSyntheticTestId(crypto.randomUUID());
-      const mockWorkspaceId = registerSyntheticTestId(crypto.randomUUID());
+      const scopeKey = `${options?.projectPath || projectName}::${companyName.toLowerCase().trim()}`;
+      const scopeIds = getOrCreateSyntheticScopeIds(scopeKey);
+      const mockProjId = scopeIds.projectId;
+      const mockWorkspaceId = scopeIds.workspaceId;
       const mockAgents: ResolvedAgentMeta[] = agents.map((ag, idx) => ({
         id: ag.id,
         name: ag.name,
@@ -995,7 +997,7 @@ export class AgentaProvisioner {
         color: ag.color,
         model: ag.model,
         starterPrompts: ag.starterPrompts,
-        workflowId: registerSyntheticTestId(crypto.randomUUID()),
+        workflowId: scopeIds.getWorkflowId(ag.id),
         slug: `${ag.templateKey || ag.id}-${String(idx + 1).padStart(4, "0")}`,
         templateKey: ag.templateKey,
         isCustom: false,
