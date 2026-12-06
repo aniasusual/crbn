@@ -30,7 +30,15 @@ export function createMarketplaceExtension(options: MarketplaceExtensionOptions)
         type: z.enum(["all", "plugin", "mcp"]).optional().default("all").describe("Filter by 'plugin', 'mcp', or 'all'"),
         limit: z.number().optional().default(10).describe("Maximum number of results (default 10)"),
       }),
-      execute: async (_toolCallId, params) => {
+      execute: async (_toolCallId, rawParams) => {
+        const params = z
+          .object({
+            query: z.string().optional(),
+            category: z.string().optional(),
+            type: z.enum(["all", "plugin", "mcp"]).optional().default("all"),
+            limit: z.number().optional().default(10),
+          })
+          .parse(rawParams ?? {});
         try {
           const projectPath = options.getProjectPath();
           const results = await options.pluginsService.searchCapabilities({
@@ -104,7 +112,13 @@ export function createMarketplaceExtension(options: MarketplaceExtensionOptions)
         pluginId: z.string().describe("The plugin name or ID, e.g. 'vercel' or 'vercel@claude-plugins-official'"),
         scope: z.enum(["project", "user"]).optional().default("project").describe("Install scope: 'project' (default) or 'user'"),
       }),
-      execute: async (_toolCallId, params) => {
+      execute: async (_toolCallId, rawParams) => {
+        const params = z
+          .object({
+            pluginId: z.string(),
+            scope: z.enum(["project", "user"]).optional().default("project"),
+          })
+          .parse(rawParams ?? {});
         try {
           const projectPath = options.getProjectPath();
           let spec = params.pluginId.trim();
@@ -177,7 +191,15 @@ export function createMarketplaceExtension(options: MarketplaceExtensionOptions)
         env: z.record(z.string()).optional().describe("Environment variables or API keys required by this MCP server"),
         args: z.array(z.string()).optional().describe("Custom CLI arguments for this MCP server"),
       }),
-      execute: async (_toolCallId, params) => {
+      execute: async (_toolCallId, rawParams) => {
+        const params = z
+          .object({
+            presetId: z.string(),
+            serverName: z.string().optional(),
+            env: z.record(z.string()).optional(),
+            args: z.array(z.string()).optional(),
+          })
+          .parse(rawParams ?? {});
         try {
           const preset = getMcpPreset(params.presetId);
           if (!preset) {

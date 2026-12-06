@@ -473,12 +473,16 @@ export class DevServerManager {
           stderr: "pipe",
           detached: process.platform !== "win32",
         });
-        drainStream(backendProc.stdout);
-        drainStream(backendProc.stderr, (text) => {
-          if (text.includes("error") || text.includes("Error") || text.includes("EADDRINUSE")) {
-            console.warn(`[DevServerManager] [${path.basename(resolvedPath)} backend stderr]:`, text.trim());
-          }
-        });
+        if (backendProc.stdout && typeof backendProc.stdout !== "number") {
+          drainStream(backendProc.stdout);
+        }
+        if (backendProc.stderr && typeof backendProc.stderr !== "number") {
+          drainStream(backendProc.stderr, (text) => {
+            if (text.includes("error") || text.includes("Error") || text.includes("EADDRINUSE")) {
+              console.warn(`[DevServerManager] [${path.basename(resolvedPath)} backend stderr]:`, text.trim());
+            }
+          });
+        }
       } catch (err) {
         console.error(`[DevServerManager] Failed to start backend server:`, err);
       }

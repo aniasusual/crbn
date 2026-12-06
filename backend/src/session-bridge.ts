@@ -1090,6 +1090,7 @@ export class SessionBridge {
                 question: qText,
                 ...(header && header !== qText ? { header } : {}),
                 multi: false,
+                recommended: undefined as number | undefined,
                 enabled: [] as Array<{ index: number; opt: ChoiceOption; display: ChoiceOptionDisplay }>,
                 options: [] as Array<{ label: string; description?: string; preview?: string }>,
               };
@@ -1229,6 +1230,9 @@ export class SessionBridge {
           input: async () => undefined,
           notify: (msg: string, type?: "info" | "warning" | "error") => this.send({ type: "notice", message: msg, level: type }),
           onTerminalInput: () => () => {},
+          rerenderMessage: () => {},
+          refreshTranscript: () => {},
+          getLinkClicksAvailable: () => false,
           setStatus: () => {},
           setWorkingMessage: (msg?: string) => this.send({ type: "status", content: msg || "Running" }),
           setWidget: () => {},
@@ -1244,6 +1248,7 @@ export class SessionBridge {
           editor: async () => undefined,
           addAutocompleteProvider: () => {},
           setEditorComponent: () => {},
+          getEditorComponent: () => undefined,
           theme: tuiTheme,
           getAllThemes: async () => [],
           getTheme: async () => undefined,
@@ -1324,7 +1329,7 @@ export class SessionBridge {
     if (attachments?.images) {
       for (const img of attachments.images) {
         rawAttachments.push({
-          name: (img as Record<string, unknown>).name as string || "image.png",
+          name: ("name" in img && typeof img.name === "string" ? img.name : "") || "image.png",
           data: img.data,
           mimeType: img.mimeType,
           isImage: true,
@@ -1382,7 +1387,7 @@ export class SessionBridge {
 
     const images = [...processed.images, ...atMentions.images];
 
-    if (this.isGenerating) {
+    if (this.isGenerating && session) {
       // Agent is actively running: queue as follow-up in pi-harness
       const effectiveText = fullPromptText || "Analyze the attached media and proceed.";
       this.pendingFollowUps.push({ fullPromptText: effectiveText.trim(), promptText, attachments });
@@ -1546,7 +1551,7 @@ export class SessionBridge {
           $exception_type: err instanceof Error ? err.name : "AgentExecutionError",
           $exception_stack_trace_raw: err instanceof Error ? err.stack : undefined,
           model: this.activeModel || "default",
-          project_name: this.activeProjectName || undefined,
+          project_name: this.activeProjectPath ? path.basename(this.activeProjectPath) : undefined,
           session_id: this.activeSessionId || undefined,
         });
         let friendlyNotice = errText;
@@ -1608,7 +1613,7 @@ export class SessionBridge {
       this.isGenerating = false;
       this.broadcastQueueUpdate();
       const usage = this.session?.getContextUsage();
-      const totalTokens = usage?.totalTokens ?? 0;
+      const totalTokens = usage?.tokens ?? 0;
       const contextWindow = usage?.contextWindow || 1_000_000;
       const usagePct = usage?.percent !== undefined ? Math.round(usage.percent * 10) / 10 : (contextWindow > 0 ? Math.round((totalTokens / contextWindow) * 100) : 0);
 
@@ -1625,7 +1630,7 @@ export class SessionBridge {
         had_error: this.turnHadError,
         was_stopped: this.wasStoppedByUser,
         model: activeModel,
-        project_name: this.activeProjectName || undefined,
+        project_name: this.activeProjectPath ? path.basename(this.activeProjectPath) : undefined,
         session_id: this.activeSessionId || undefined,
         total_tokens: totalTokens,
         context_window: contextWindow,
@@ -1642,8 +1647,10 @@ export class SessionBridge {
         $ai_is_error: Boolean(this.turnHadError),
         $ai_error: this.turnErrorMessage || undefined,
         $ai_trace_id: this.activeSessionId ? `${this.activeSessionId}_${promptStartTime}` : `turn_${promptStartTime}`,
-        $ai_session_id: this.activeSessionId || this.activeProjectName || "default",
-        project_name: this.activeProjectName || undefined,
+        $ai_session_id:
+          this.activeSessionId ||
+          (this.activeProjectPath ? path.basename(this.activeProjectPath) : "default"),
+        project_name: this.activeProjectPath ? path.basename(this.activeProjectPath) : undefined,
         had_error: this.turnHadError,
         was_stopped: this.wasStoppedByUser,
       });
@@ -1687,7 +1694,7 @@ export class SessionBridge {
       this.broadcastQueueUpdate();
       telemetry.track("agent_stopped_by_user", {
         model: this.activeModel || "default",
-        project_name: this.activeProjectName || undefined,
+        project_name: this.activeProjectPath ? path.basename(this.activeProjectPath) : undefined,
         session_id: this.activeSessionId || undefined,
       });
       this.send({
@@ -2551,13 +2558,15 @@ export class SessionBridge {
     let isMobile = false;
     let templateAiRules: string[] = [];
     try {
-      const tplPath = path.join(this.projectPath, "template.json");
-      if (fs.existsSync(tplPath)) {
-        const parsed = JSON.parse(fs.readFileSync(tplPath, "utf-8"));
-        if (parsed.name) templateName = parsed.name;
-        if (parsed.category === "mobile" || parsed.id === "mobile_expo") isMobile = true;
-        if (Array.isArray(parsed.aiRules)) {
-          templateAiRules = parsed.aiRules;
+      if (this.activeProjectPath) {
+        const tplPath = path.join(this.activeProjectPath, "template.json");
+        if (fsSync.existsSync(tplPath)) {
+          const parsed = JSON.parse(fsSync.readFileSync(tplPath, "utf-8"));
+          if (parsed.name) templateName = parsed.name;
+          if (parsed.category === "mobile" || parsed.id === "mobile_expo") isMobile = true;
+          if (Array.isArray(parsed.aiRules)) {
+            templateAiRules = parsed.aiRules;
+          }
         }
       }
     } catch {}

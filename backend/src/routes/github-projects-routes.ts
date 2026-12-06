@@ -842,7 +842,7 @@ export async function handleGithubAndProjectsRoutes(params: {
         await activeBridge.reloadPlugins().catch(() => {});
       }
 
-      return Response.json({ success: true, ...result }, { headers: CORS_HEADERS });
+      return Response.json({ ...result, success: result.success ?? true }, { headers: CORS_HEADERS });
     } catch (err) {
       return Response.json(
         { detail: err instanceof Error ? err.message : String(err) },
@@ -876,7 +876,7 @@ export async function handleGithubAndProjectsRoutes(params: {
         await activeBridge.reloadPlugins().catch(() => {});
       }
 
-      return Response.json({ success: true, ...result }, { headers: CORS_HEADERS });
+      return Response.json({ ...result, success: result.success ?? true }, { headers: CORS_HEADERS });
     } catch (err) {
       return Response.json(
         { detail: err instanceof Error ? err.message : String(err) },
@@ -909,7 +909,7 @@ export async function handleGithubAndProjectsRoutes(params: {
         await activeBridge.reloadPlugins().catch(() => {});
       }
 
-      return Response.json({ success: true, ...result }, { headers: CORS_HEADERS });
+      return Response.json({ ...result, success: result.success ?? true }, { headers: CORS_HEADERS });
     } catch (err) {
       return Response.json(
         { detail: err instanceof Error ? err.message : String(err) },
@@ -942,7 +942,7 @@ export async function handleGithubAndProjectsRoutes(params: {
         await activeBridge.reloadPlugins().catch(() => {});
       }
 
-      return Response.json({ success: true, ...result }, { headers: CORS_HEADERS });
+      return Response.json({ ...result, success: result.success ?? true }, { headers: CORS_HEADERS });
     } catch (err) {
       return Response.json(
         { detail: err instanceof Error ? err.message : String(err) },
@@ -994,7 +994,7 @@ export async function handleGithubAndProjectsRoutes(params: {
         );
       }
       const result = await pluginsService.addMarketplace(body.source);
-      return Response.json({ success: true, ...result }, { headers: CORS_HEADERS });
+      return Response.json({ ...result, success: result.success ?? true }, { headers: CORS_HEADERS });
     } catch (err) {
       return Response.json(
         { detail: err instanceof Error ? err.message : String(err) },
@@ -1007,7 +1007,7 @@ export async function handleGithubAndProjectsRoutes(params: {
     const name = decodeURIComponent(url.pathname.split("/")[3]);
     try {
       const result = await pluginsService.removeMarketplace(name);
-      return Response.json({ success: true, ...result }, { headers: CORS_HEADERS });
+      return Response.json({ ...result, success: result.success ?? true }, { headers: CORS_HEADERS });
     } catch (err) {
       return Response.json(
         { detail: err instanceof Error ? err.message : String(err) },
@@ -1020,7 +1020,7 @@ export async function handleGithubAndProjectsRoutes(params: {
     try {
       const name = url.searchParams.get("name") || undefined;
       const result = await pluginsService.updateMarketplaces(name);
-      return Response.json({ success: true, ...result }, { headers: CORS_HEADERS });
+      return Response.json({ ...result, success: result.success ?? true }, { headers: CORS_HEADERS });
     } catch (err) {
       return Response.json(
         { detail: err instanceof Error ? err.message : String(err) },

@@ -87,7 +87,7 @@ export class BlackboardArtifactSpec {
       ? rawTypeStr
       : "generic";
 
-    const rawData =
+    const rawData: Record<string, unknown> =
       input.data && typeof input.data === "object" && !Array.isArray(input.data)
         ? { ...(input.data as Record<string, unknown>) }
         : input.data !== undefined && input.data !== null

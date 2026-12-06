@@ -647,6 +647,7 @@ export async function ensureLocalMarketingSkillsContextSeeded(params: {
     tagline: string;
     founder_initial_prompt: string | null;
     target_buyer?: string | null;
+    core_pain?: string | null;
     verified_features: string[];
     verified_routes: Array<{ path: string; kind: string; headline?: string | null }>;
     pricing_tiers: Array<{ name: string; price: string }>;

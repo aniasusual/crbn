@@ -109,10 +109,11 @@ export function sanitizeResolvedGatewayModel<T extends {
   reasoning?: boolean;
   thinking?: {
     mode?: string;
-    efforts: Effort[];
+    efforts: readonly Effort[];
     defaultLevel?: Effort;
     requiresEffort?: boolean;
     suppressWhenOff?: boolean;
+    unverified?: boolean;
   };
 }>(model: T): T {
   if (
@@ -157,7 +158,7 @@ export function deriveModelThinkingMetadata(rawModel: {
   reasoning?: boolean;
   thinking?: {
     mode?: string;
-    efforts: Effort[];
+    efforts: readonly Effort[];
     defaultLevel?: Effort;
     requiresEffort?: boolean;
     suppressWhenOff?: boolean;
@@ -431,14 +432,16 @@ export class TenantGatewayManager {
       await fs.writeFile(modelsPath, yaml.stringify({ providers: {} }), "utf-8");
     }
 
+    // Bun's global `typeof fetch` carries a required `.preconnect` helper omitted by injectable test `FetchImpl`s
+    const bunCompatibleFetch = this.fetchImpl as unknown as typeof fetch;
     const storage = await AuthStorage.create(dbPath, {
-      usageFetch: this.fetchImpl,
+      usageFetch: bunCompatibleFetch,
     });
     await storage.credentials.reload();
 
     const registry = new ModelRegistry(storage, modelsPath, {
       cacheDbPath,
-      fetch: this.fetchImpl,
+      fetch: bunCompatibleFetch,
     });
     await registry.refresh("offline");
 

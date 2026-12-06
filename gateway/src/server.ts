@@ -96,11 +96,11 @@ export function createCrbnGatewayApp(
 
   const upgradeWebSocket = (
     req: Request,
-    server: Pick<Server, "upgrade">
+    server: Pick<Server<WorkspaceSocketData>, "upgrade">
   ): Response | undefined | null => {
     const url = new URL(req.url);
     if (url.pathname !== "/ws/workspace") return null;
-    const bearer = readBearerToken(req) || url.searchParams.get("token")?.trim() || null;
+    const bearer = readBearerToken(req) || url.searchParams.get("token")?.trim() || undefined;
     const tenant = manager.findTenantByBearer(bearer);
     if (!tenant) {
       return Response.json(

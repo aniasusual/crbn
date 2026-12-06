@@ -241,7 +241,7 @@ async function downloadFileWithProgress(
     }
     await fileWriter.end();
   } catch (err) {
-    await fileWriter.end().catch(() => {});
+    await Promise.resolve(fileWriter.end()).catch(() => {});
     try {
       fs.unlinkSync(destPath);
     } catch {}
@@ -457,7 +457,7 @@ export async function installGit(
       return {
         installed: false,
         isPortable: false,
-        phase: "error",
+        phase: "error" as const,
         progress: 0,
         error: msg,
       };

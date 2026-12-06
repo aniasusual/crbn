@@ -97,7 +97,9 @@ export class ChatHistoryManager {
         }
         if (compacted) {
           data.branches = branches;
-          data.ui_events = branches[data.active_branch || "main"] || uiEvents.map((ev) => this.sanitizeEventForStorage(ev));
+          data.ui_events =
+            branches[data.active_branch || "main"] ||
+            uiEvents.map((ev: Record<string, unknown>) => this.sanitizeEventForStorage(ev));
           uiEvents = data.ui_events;
           fs.writeFile(filePath, JSON.stringify(data), "utf-8").catch(() => {});
         }

@@ -159,7 +159,7 @@ export async function handleSystemAndModelsRoutes(params: {
       const existing = await detectGit();
       if (existing.installed) {
         return Response.json(
-          { success: true, installed: true, ...existing },
+          { ...existing, success: true, installed: true },
           { headers: CORS_HEADERS }
         );
       }

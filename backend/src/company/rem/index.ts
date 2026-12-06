@@ -37,6 +37,7 @@ import {
   isObjectRecord,
   parseTarget,
   type Area,
+  type ChannelScore,
   type EvidenceBundle,
   type Founder,
   type SocialHandles,

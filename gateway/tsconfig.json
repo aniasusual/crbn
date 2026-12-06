@@ -3,10 +3,17 @@
     "target": "ESNext",
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "lib": ["ESNext"],
     "strict": true,
     "skipLibCheck": true,
-    "types": ["bun-types", "node"],
+    "types": ["bun", "node"],
+    "allowSyntheticDefaultImports": true,
+    "resolveJsonModule": true,
+    "allowArbitraryExtensions": true,
     "noEmit": true
   },
-  "include": ["src/**/*.ts"]
+  "include": [
+    "src/**/*.ts",
+    "../pi-harness/types/assets/index.d.ts"
+  ]
 }

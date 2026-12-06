@@ -1689,6 +1689,7 @@ async function runCdpInteractiveWalkthrough(params: {
     };
   }
   // HiDPI responsive CSS viewport -> exact native 1920x1080 (1.5x) or 1080x1920 (2.5x mobile) output!
+  const isVertical = params.height > params.width;
   const dpr = isVertical ? 2.5 : 1.5;
   const logicalWidth = Math.round(params.width / dpr);
   const logicalHeight = Math.round(params.height / dpr);
