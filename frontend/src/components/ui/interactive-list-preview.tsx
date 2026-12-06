@@ -35,14 +35,6 @@ export interface InteractiveListPreviewProps {
 }
 
 const DEFAULT_SMOOTHNESS = 0.06;
-const DEFAULT_ITEMS: InteractiveListItem[] = [
-  { client: "AURORA UI", platform: "NEXT.JS", services: "Motion Design, GSAP, Page Transitions, UI Systems" },
-  { client: "NEON FLOW", platform: "REACT", services: "Interactive UI, Scroll Animations, Effects Library" },
-  { client: "GLASSMORPH", platform: "NEXT.JS", services: "Glass UI, Components, Motion Architecture" },
-  { client: "VOID SYSTEM", platform: "CUSTOM WEBGL", services: "Shaders, Creative Development, Visual Effects" },
-  { client: "HYPER SCROLL", platform: "FRAMER MOTION", services: "Scroll Storytelling, Motion Systems, Interactions" },
-];
-
 function clampNumber(value: number, min: number, max: number, fallback: number) {
   const number = Number(value);
   if (!Number.isFinite(number)) return fallback;
@@ -62,7 +54,7 @@ function resolveItemProjectName(item: InteractiveListItem): string {
 const DEFAULT_COL_WIDTHS: [string, string, string, string] = ["32%", "22%", "26%", "20%"];
 
 export default function InteractiveListPreview({
-  items = DEFAULT_ITEMS,
+  items = [],
   smoothness = DEFAULT_SMOOTHNESS,
   bgColor = "transparent",
   className = "",
