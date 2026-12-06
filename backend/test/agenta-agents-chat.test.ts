@@ -15,12 +15,6 @@ import { ModelsService } from "../src/models-service";
 import type { ProjectManager } from "../src/project-manager";
 import { isProtectedWorkspaceRelPath } from "../src/company/local-workspace-executor";
 import {
-  appendFallbackInvokeTurn,
-  mirrorProjectSessions,
-  queryMirroredSessions,
-  readMirroredSessionRecords,
-} from "../src/company/company-sessions-store";
-import {
   agentaSessionsApi,
   applyUiMessageChunk,
   batchResponseToChunks,
@@ -691,52 +685,14 @@ describe("Agenta Chat Transport, Transcript Replay & Canonical Catalog", () => {
     expect(renderedHtml).toContain('data-file-path="agent-files/COMPANY.md"');
   });
 
-  test("mirrors Agenta sessions and transcripts locally, falls back offline, and sends nested query filters for turns/interactions", async () => {
+  test("returns honest 503 when Agenta sessions is disconnected and sends nested query filters for turns/interactions", async () => {
     expect(isProtectedWorkspaceRelPath(".80degrees/company-sessions")).toBe(true);
     expect(isProtectedWorkspaceRelPath(".80degrees/company-sessions/index.json")).toBe(true);
 
     const wfCreative = "01a218f9-c70e-7283-a77e-4e302734abe6";
-    const wfCopywriter = "2856f981-b69a-5459-bb65-fc9d34619488";
     const sidCreative = "39db71ff-6d78-4841-8f46-0bfe65b7a00c";
-    const sidCopywriter = "f363fa38-9d7e-419c-b498-0fac4c8d1e5c";
 
-    await mirrorProjectSessions(tempDir, [
-      {
-        session_id: sidCreative,
-        name: "PulseBoard launch creative pack",
-        agent_id: "creative",
-        workflow_id: wfCreative,
-        references: [{ id: wfCreative, key: "workflow" }],
-        created_at: "2026-11-26T17:52:51.000Z",
-        updated_at: "2026-11-26T17:58:52.000Z",
-      },
-      {
-        session_id: sidCopywriter,
-        name: "PulseBoard Launch Copy & Video Kit",
-        agent_id: "copywriter",
-        workflow_id: wfCopywriter,
-        references: [{ id: wfCopywriter, key: "workflow" }],
-        created_at: "2026-11-26T18:01:00.000Z",
-        updated_at: "2026-11-26T18:05:00.000Z",
-      },
-    ]);
-    await appendFallbackInvokeTurn({
-      projectPath: tempDir,
-      sessionId: sidCreative,
-      agentId: "creative",
-      workflowId: wfCreative,
-      userText: "Create demo video",
-      assistantText: "Demo video rendered.",
-    });
-    const scopedCreative = await queryMirroredSessions(tempDir, { workflowIds: [wfCreative] });
-    expect(scopedCreative.length).toBe(1);
-    expect(scopedCreative[0]?.session_id).toBe(sidCreative);
-    expect(scopedCreative[0]?.record_count).toBe(2);
-
-    const mirroredRecs = await readMirroredSessionRecords(tempDir, sidCreative);
-    expect(mirroredRecs.records.length).toBe(2);
-
-    // Offline route fallback when Agenta is disconnected (`!liveSessionsCtx`)
+    // Offline route response when Agenta is disconnected (`!liveSessionsCtx`) -> honest 503 (never fake 200 local_mirror)
     const offlineQueryReq = new Request(
       "http://127.0.0.1:8000/api/projects/orbit-crm/company/sessions/query",
       {
@@ -752,14 +708,13 @@ describe("Agenta Chat Transport, Transcript Replay & Canonical Catalog", () => {
       modelsService,
       corsHeaders,
     });
-    expect(offlineQueryRes?.status).toBe(200);
+    expect(offlineQueryRes?.status).toBe(503);
     const offlineSessions = (await offlineQueryRes?.json()) as {
-      source?: string;
-      sessions?: Array<{ session_id: string; record_count?: number }>;
+      offline?: boolean;
+      detail?: { code?: string };
     };
-    expect(offlineSessions.source).toBe("local_mirror");
-    expect(offlineSessions.sessions?.map((s) => s.session_id)).toEqual([sidCreative]);
-    expect(offlineSessions.sessions?.[0]?.record_count).toBe(2);
+    expect(offlineSessions.offline).toBe(true);
+    expect(offlineSessions.detail?.code).toBe("agenta_sessions_offline");
 
     const offlineRecordsReq = new Request(
       "http://127.0.0.1:8000/api/projects/orbit-crm/company/sessions/records/query",
@@ -776,13 +731,7 @@ describe("Agenta Chat Transport, Transcript Replay & Canonical Catalog", () => {
       modelsService,
       corsHeaders,
     });
-    expect(offlineRecordsRes?.status).toBe(200);
-    const offlineRecordsData = (await offlineRecordsRes?.json()) as {
-      records?: Array<Record<string, unknown>>;
-    };
-    const rebuilt = transcriptToMessages(offlineRecordsData.records || []);
-    expect(rebuilt.length).toBe(2);
-
+    expect(offlineRecordsRes?.status).toBe(503);
     // Verify frontend agentaSessionsApi wire contracts
     const capturedCalls: Array<{ url: string; body: Record<string, unknown> | null }> = [];
     const origFetch = globalThis.fetch;

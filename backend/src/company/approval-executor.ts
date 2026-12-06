@@ -15,6 +15,7 @@ import {
   type ExecutionReceiptRecord,
 } from "./company-state-db";
 import { extractValidConnectedIntegrations } from "./readiness-service";
+import { isSyntheticTestId } from "./company-runtime-config";
 
 function isPlainRecord(val: unknown): val is Record<string, unknown> {
   return val !== null && typeof val === "object" && !Array.isArray(val);
@@ -99,9 +100,8 @@ async function fetchLiveConnectedIntegrations(
       }
     }
   }
-  const isPlaceholderTestProj =
-    !auth?.projId || auth.projId === "00000000-0000-0000-0000-000000000001";
-  if (auth && !isPlaceholderTestProj) {
+  const isPlaceholderProj = !auth?.projId || isSyntheticTestId(auth.projId);
+  if (auth && !isPlaceholderProj) {
     try {
       const res = await proxyCompanyToolsRequest({
         auth,

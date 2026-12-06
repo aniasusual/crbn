@@ -1,4 +1,5 @@
 import type { ModelCatalogEntry, ProviderMetadata } from "../models-service";
+import { isCompanyTestIsolationEnabled } from "./company-runtime-config";
 
 export interface AgentaModelPricing {
   input_per_mtok?: number | null;
@@ -494,7 +495,7 @@ export async function fetchLiveAgentaHarnesses(
   if (cachedLiveHarnesses && cachedLiveHarnesses.expiresAt > Date.now()) {
     return cachedLiveHarnesses.harnesses;
   }
-  if (process.env.NODE_ENV === "test" || process.env.BUN_ENV === "test") {
+  if (isCompanyTestIsolationEnabled()) {
     return [];
   }
 

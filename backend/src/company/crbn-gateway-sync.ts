@@ -6,11 +6,15 @@ import * as path from "node:path";
 import type { ModelsService } from "../models-service";
 import type { ProjectManager } from "../project-manager";
 import type { CompanyAgentSummary } from "./company-service";
+import {
+  isCompanyTestIsolationEnabled,
+  isSyntheticTestId,
+} from "./company-runtime-config";
 import { logCompany } from "./logger";
+import { LOCAL_ENGINEERING_UUID } from "./templates";
 import { workspaceTunnelManager } from "./workspace-tunnel-client";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const MOCK_TEST_PROJECT_ID = "00000000-0000-0000-0000-000000000001";
 const CRBN_GATEWAY_SECRET_NAME = "CRBN Model Gateway";
 const CRBN_WORKSPACE_BRIDGE_SECRET_NAME = "CRBN Workspace Bridge";
 export const CRBN_WORKSPACE_BRIDGE_ENV_BINDING = "CRBN_WORKSPACE_BRIDGE";
@@ -196,7 +200,7 @@ async function readCompanyDiskContext(projectPath: string): Promise<CompanyDiskC
       (typeof rawCompany.agentaApiKey === "string" && rawCompany.agentaApiKey.trim()) ||
       process.env.AGENTA_AUTH_KEY?.trim() ||
       "";
-    if (!projId || !UUID_RE.test(projId) || projId === MOCK_TEST_PROJECT_ID || !apiKey) {
+    if (!projId || !UUID_RE.test(projId) || isSyntheticTestId(projId) || !apiKey) {
       return null;
     }
     const apiUrl = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
@@ -652,7 +656,8 @@ async function commitLlmToAgentWorkflows(params: {
           (id): id is string =>
             typeof id === "string" &&
             UUID_RE.test(id) &&
-            !id.startsWith("00000000-0000-")
+            id !== LOCAL_ENGINEERING_UUID &&
+            !isSyntheticTestId(id)
         )
     )
   );
@@ -843,7 +848,7 @@ export async function ensureProjectCrbnGatewaySynced(params: {
     } catch {}
   }
 
-  if (process.env.NODE_ENV === "test" || process.env.BUN_ENV === "test") {
+  if (isCompanyTestIsolationEnabled()) {
     if (!params.fetchImpl) {
       const mockSlug = "crbn-model-gateway";
       const testAgents = Array.isArray(rawCompanyForTest?.agents)
@@ -1089,10 +1094,10 @@ export async function purgeCrbnGatewayTenant(
   tenantId: string,
   fetchImpl?: typeof fetch
 ): Promise<boolean> {
-  if (!tenantId || !UUID_RE.test(tenantId) || tenantId === MOCK_TEST_PROJECT_ID) {
+  if (!tenantId || !UUID_RE.test(tenantId) || isSyntheticTestId(tenantId)) {
     return false;
   }
-  if ((process.env.NODE_ENV === "test" || process.env.BUN_ENV === "test") && !fetchImpl) {
+  if (isCompanyTestIsolationEnabled() && !fetchImpl) {
     return false;
   }
   const fetchFn = fetchImpl ?? globalThis.fetch;

@@ -7,6 +7,10 @@ import {
   isUpstreamGatewayFailureStatus,
 } from "./agenta-circuit-breaker";
 import { isValidUuid } from "./templates";
+import {
+  isCompanyTestIsolationEnabled,
+  isSyntheticTestId,
+} from "./company-runtime-config";
 
 export interface AgentaServiceAuth {
   projId: string;
@@ -37,7 +41,7 @@ export async function resolveCompanyAgentaServiceAuth(params: {
         }
       } catch {}
     }
-    if (!projId || !isValidUuid(projId) || projId === "00000000-0000-0000-0000-000000000001") {
+    if (!projId || !isValidUuid(projId) || isSyntheticTestId(projId)) {
       return null;
     }
     const apiUrl = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
@@ -50,8 +54,7 @@ export async function resolveCompanyAgentaServiceAuth(params: {
   if (
     projectName &&
     initializeIfMissing &&
-    process.env.NODE_ENV !== "test" &&
-    process.env.BUN_ENV !== "test"
+    !isCompanyTestIsolationEnabled()
   ) {
     try {
       await initializeIfMissing(projectPath, projectName);

@@ -1,6 +1,7 @@
 import * as crypto from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { AgentaProvisioner } from "../src/company/agenta-provisioner";
+import { setCompanyTestIsolation } from "../src/company/company-runtime-config";
 import {
   INLINE_SKILL_BODY_MAX,
   INLINE_SKILL_DESCRIPTION_MAX,
@@ -144,12 +145,8 @@ describe("Multi-file WireSkill validation, deep cloning, and stock conflict stri
   test("provisions baseline agents via clean agenta:builtin:agent:v0 workflows without calling /agent-templates/load and cleans legacy stock skills", async () => {
     const prevApiUrl = process.env.AGENTA_API_URL;
     const prevPg = process.env.POSTGRES_URI_CORE;
-    const prevNodeEnv = process.env.NODE_ENV;
-    const prevBunEnv = process.env.BUN_ENV;
     process.env.POSTGRES_URI_CORE = "disabled";
-    process.env.NODE_ENV = "development";
-    delete process.env.BUN_ENV;
-
+    setCompanyTestIsolation(false);
     let templateLoadCalls = 0;
     const createdWorkflows: Array<{
       id: string;
@@ -362,10 +359,7 @@ describe("Multi-file WireSkill validation, deep cloning, and stock conflict stri
       else process.env.AGENTA_API_URL = prevApiUrl;
       if (prevPg === undefined) delete process.env.POSTGRES_URI_CORE;
       else process.env.POSTGRES_URI_CORE = prevPg;
-      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
-      else process.env.NODE_ENV = prevNodeEnv;
-      if (prevBunEnv === undefined) delete process.env.BUN_ENV;
-      else process.env.BUN_ENV = prevBunEnv;
+      setCompanyTestIsolation(true);
     }
   });
 });

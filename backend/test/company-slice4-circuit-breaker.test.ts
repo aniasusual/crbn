@@ -200,7 +200,7 @@ describe("Slice 4 — Backend Preview Port Probe & Agenta Offline Circuit Breake
         "/tasks",
         "GET"
       );
-      expect(offlineTasks.status).toBe(200);
+      expect(offlineTasks.status).toBe(503);
       const offlineTasksData = offlineTasks.data;
       expect(
         offlineTasksData &&
@@ -208,14 +208,6 @@ describe("Slice 4 — Backend Preview Port Probe & Agenta Offline Circuit Breake
           "offline" in offlineTasksData &&
           offlineTasksData.offline
       ).toBe(true);
-      expect(
-        offlineTasksData &&
-          typeof offlineTasksData === "object" &&
-          "tasks" in offlineTasksData &&
-          Array.isArray(offlineTasksData.tasks) &&
-          offlineTasksData.tasks[0]?.title
-      ).toBe("Cached Launch Video Task");
-
       // Circuit breaker is now OPEN: subsequent Blackboard/Tools/MCP/Skills/Triggers/Readiness calls fast-fail locally with 0 new upstream hits!
       const hitsAfterBreakerOpen = upstreamHits;
       expect(hitsAfterBreakerOpen - hitsBefore502).toBeLessThanOrEqual(2);
@@ -256,7 +248,7 @@ describe("Slice 4 — Backend Preview Port Probe & Agenta Offline Circuit Breake
         companyService.getCompanyReadiness(tempDir, "learn-arduino"),
       ]);
 
-      expect(bbBriefing.status).toBe(200);
+      expect(bbBriefing.status).toBe(503);
       const briefingPayload = bbBriefing.data;
       expect(
         briefingPayload &&
@@ -264,8 +256,8 @@ describe("Slice 4 — Backend Preview Port Probe & Agenta Offline Circuit Breake
           "offline" in briefingPayload &&
           briefingPayload.offline
       ).toBe(true);
-      expect(bbApprovals.status).toBe(200);
-      expect(bbArtifacts.status).toBe(200);
+      expect(bbApprovals.status).toBe(503);
+      expect(bbArtifacts.status).toBe(503);
       expect(toolsQuery.status).toBe(503);
       expect(mcpSecrets.status).toBe(503);
       expect(skillsQuery.status).toBe(503);
@@ -281,7 +273,7 @@ describe("Slice 4 — Backend Preview Port Probe & Agenta Offline Circuit Breake
       );
       expect(offlineWrite.status).toBe(503);
 
-      // 4. SSE `/company/sessions/watch` returns 200 text/event-stream instead of 502!
+      // 4. SSE `/company/sessions/watch` returns honest 503 instead of fake 200 heartbeat stream!
       const abortCtrl = new AbortController();
       const watchReq = new Request(
         "http://127.0.0.1:8000/api/projects/learn-arduino/company/sessions/watch",
@@ -297,8 +289,9 @@ describe("Slice 4 — Backend Preview Port Probe & Agenta Offline Circuit Breake
         corsHeaders: {},
       });
       expect(watchRes).not.toBeNull();
-      expect(watchRes!.status).toBe(200);
-      expect(watchRes!.headers.get("content-type")).toContain("text/event-stream");
+      expect(watchRes!.status).toBe(503);
+      const watchJson = (await watchRes!.json()) as { offline?: boolean };
+      expect(watchJson.offline).toBe(true);
       abortCtrl.abort();
     } finally {
       if (prevEnvUrl === undefined) delete process.env.AGENTA_API_URL;

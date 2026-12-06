@@ -194,7 +194,7 @@ describe("Phase A-1 — Transactional SQLite WAL Company Store & Legacy JSON Mig
   });
 
   test("Phase A-2: persists 409 task checkout locks and dispatch cooldowns across server restarts, and auto-expires crashed leases", async () => {
-    const projId = "00000000-0000-0000-0000-000000000001";
+    const projId = crypto.randomUUID();
 
     // 1. Instance #1 acquires task checkout lock + claims dispatch cooldown
     const svcBeforeRestart = new CompanyService();

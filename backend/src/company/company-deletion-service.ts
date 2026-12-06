@@ -18,6 +18,10 @@ import {
 } from "./db";
 import { logCompany } from "./logger";
 import { isValidUuid } from "./templates";
+import {
+  isCompanyTestIsolationEnabled,
+  isSyntheticTestId,
+} from "./company-runtime-config";
 
 export interface PendingCompanyDeleteEntry {
   agentaProjectId: string;
@@ -35,7 +39,7 @@ export interface DeleteCompanyOptions {
 function getPendingDeletesFilePath(): string | null {
   const custom = process.env.CRBN_PENDING_DELETES_PATH?.trim();
   if (custom) return path.resolve(custom);
-  if (process.env.NODE_ENV === "test" || process.env.BUN_ENV === "test") {
+  if (isCompanyTestIsolationEnabled()) {
     return null;
   }
   return path.join(os.homedir(), ".80degrees", "pending_company_deletes.json");
@@ -80,7 +84,7 @@ async function writePendingCompanyDeletes(entries: PendingCompanyDeleteEntry[]):
 export async function enqueuePendingCompanyDelete(
   entry: PendingCompanyDeleteEntry
 ): Promise<void> {
-  if (entry.agentaProjectId === "00000000-0000-0000-0000-000000000001") {
+  if (isSyntheticTestId(entry.agentaProjectId)) {
     return;
   }
   if (!getPendingDeletesFilePath()) return;

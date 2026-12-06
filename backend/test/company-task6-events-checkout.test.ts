@@ -1,4 +1,5 @@
 import * as fs from "node:fs/promises";
+import * as crypto from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -10,6 +11,7 @@ import {
 import { agentaProvisioner } from "../src/company/agenta-provisioner";
 import { listCompanyEvents } from "../src/company/company-events";
 import { companyService } from "../src/company/company-service";
+import { registerSyntheticTestId } from "../src/company/company-runtime-config";
 
 describe("Task 6 — Event Bus Producer Coverage & Atomic Task Execution Checkout", () => {
   let tempDir: string;
@@ -28,7 +30,7 @@ describe("Task 6 — Event Bus Producer Coverage & Atomic Task Execution Checkou
       JSON.stringify({
         projectName: "chairpulse",
         name: "ChairPulse",
-        agentaProjectId: "00000000-0000-0000-0000-000000000001",
+        agentaProjectId: registerSyntheticTestId(crypto.randomUUID()),
         autoTriggerAgents: false,
         agents: [],
       }),

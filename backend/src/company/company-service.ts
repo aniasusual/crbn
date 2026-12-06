@@ -47,9 +47,12 @@ import {
 import { validateCompanyDeliverable } from "./artifact-validator";
 import {
   agentaUpstreamCircuitBreaker,
-  blackboardOfflineSnapshots,
   isUpstreamGatewayFailureStatus,
 } from "./agenta-circuit-breaker";
+import {
+  isCompanyTestIsolationEnabled,
+  isSyntheticTestId,
+} from "./company-runtime-config";
 import { invalidateDeploymentProbeCache } from "./product-truth";
 import {
   type DomInspectAdapter,
@@ -432,7 +435,6 @@ export class CompanyService {
   private evictProjectCaches(projectPath: string, agentaProjectId?: string): void {
     const lockKey = path.resolve(projectPath);
     invalidateCrbnGatewaySyncCache(projectPath);
-    blackboardOfflineSnapshots.evictProject(projectPath);
     for (const key of this.inMemoryDashboards.keys()) {
       if (key.startsWith(`${lockKey}::`)) {
         this.inMemoryDashboards.delete(key);
@@ -755,9 +757,8 @@ export class CompanyService {
     if (
       company.agentaProjectId &&
       isValidUuid(company.agentaProjectId) &&
-      company.agentaProjectId !== "00000000-0000-0000-0000-000000000001" &&
-      process.env.NODE_ENV !== "test" &&
-      process.env.BUN_ENV !== "test"
+      !isSyntheticTestId(company.agentaProjectId) &&
+      !isCompanyTestIsolationEnabled()
     ) {
       try {
         const bbRes = await agentaProvisioner.callBlackboardApi(
@@ -1035,8 +1036,7 @@ export class CompanyService {
       if (shouldTriggerCommitSpecialists) {
         const isImmediate =
           options?.immediateMilestoneTriggers === true ||
-          process.env.NODE_ENV === "test" ||
-          process.env.BUN_ENV === "test";
+          isCompanyTestIsolationEnabled();
         if (isImmediate) {
           await emitCompanyEvent(projectPath, {
             topic: "release.shipped",
@@ -1513,43 +1513,7 @@ export class CompanyService {
       } catch {}
     }
 
-    const fallbackRoster = getCompanyRoster(company?.agents);
-
     if (!company || !company.agentaProjectId) {
-      if (method === "GET") {
-        if (subPath.startsWith("/tasks")) {
-          return { status: 200, data: { count: 0, tasks: [], agents: fallbackRoster } };
-        }
-        if (subPath.startsWith("/approvals")) {
-          return { status: 200, data: { count: 0, approvals: [] } };
-        }
-        if (subPath.startsWith("/artifacts")) {
-          return { status: 200, data: { count: 0, artifacts: [] } };
-        }
-        if (subPath.startsWith("/briefing")) {
-          return {
-            status: 200,
-            data: {
-              summary: "Provisioning company workspace…",
-              metrics: {
-                total_tasks: 0,
-                backlog: 0,
-                in_progress: 0,
-                review: 0,
-                done: 0,
-                blocked: 0,
-                pending_approvals: 0,
-                total_artifacts: 0,
-              },
-              pending_approvals: [],
-              active_tasks: [],
-              blocked_tasks: [],
-              recent_artifacts: [],
-              agents: fallbackRoster,
-            },
-          };
-        }
-      }
       return !company
         ? { status: 404, data: { detail: "Company not initialized for this project" } }
         : { status: 409, data: { detail: "Company is still provisioning in Agenta" } };
@@ -2284,23 +2248,10 @@ export class CompanyService {
           metrics: this.parseBriefingMetrics(payload.metrics),
         });
       }
-      if (method === "GET") {
-        await blackboardOfflineSnapshots.recordSuccess(projectPath, subPath, payload);
-      }
       return { status: res.status, data: payload };
     }
 
     if (isUpstreamGatewayFailureStatus(res.status)) {
-      if (method === "GET") {
-        const offlineFallback = await blackboardOfflineSnapshots.buildOfflineGetResponse(
-          projectPath,
-          subPath,
-          fullRoster
-        );
-        if (offlineFallback) {
-          return offlineFallback;
-        }
-      }
       return {
         status: 503,
         data: {
@@ -3973,7 +3924,7 @@ export class CompanyService {
   }
 
   scheduleScreenshotCapture(projectPath: string, projectName: string, delayMs = 2000): void {
-    if (process.env.NODE_ENV === "test" || process.env.BUN_ENV === "test") return;
+    if (isCompanyTestIsolationEnabled()) return;
     const lockKey = path.resolve(projectPath);
     if (this.deletingProjects.has(lockKey)) return;
     clearTimeout(this.screenshotTimers.get(lockKey));
@@ -3989,11 +3940,11 @@ export class CompanyService {
     projectName: string,
     agentaProjectId?: string
   ): void {
-    if (process.env.NODE_ENV === "test" || process.env.BUN_ENV === "test") return;
+    if (isCompanyTestIsolationEnabled()) return;
     if (
       !agentaProjectId ||
       !isValidUuid(agentaProjectId) ||
-      agentaProjectId === "00000000-0000-0000-0000-000000000001"
+      isSyntheticTestId(agentaProjectId)
     ) {
       return;
     }

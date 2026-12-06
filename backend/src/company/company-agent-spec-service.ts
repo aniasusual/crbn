@@ -28,6 +28,7 @@ import {
   LOCAL_ENGINEERING_UUID,
   resolveAgentMetadata,
 } from "./templates";
+import { isSyntheticTestId } from "./company-runtime-config";
 
 function isPlainRecord(val: unknown): val is Record<string, unknown> {
   return val !== null && typeof val === "object" && !Array.isArray(val);
@@ -593,7 +594,7 @@ export async function updateCompanyAgentSpec(params: {
 
   if (
     projId &&
-    projId !== "00000000-0000-0000-0000-000000000001" &&
+    !isSyntheticTestId(projId) &&
     workflowId &&
     isValidUuid(workflowId) &&
     workflowId !== LOCAL_ENGINEERING_UUID
@@ -963,10 +964,11 @@ export async function createCustomCompanyAgentRecord(params: {
   const resolvedDepartment = inferDepartmentFromCategory(resolvedCategory, input.department);
   const resolvedParentId = input.parentId?.trim() || "ops";
 
-  const isTestUnprovisioned =
+  const isUnconnectedSynthetic =
     !auth &&
-    companyObj.agentaProjectId === "00000000-0000-0000-0000-000000000001";
-  if (!auth && !isTestUnprovisioned) {
+    typeof companyObj.agentaProjectId === "string" &&
+    isSyntheticTestId(companyObj.agentaProjectId);
+  if (!auth && !isUnconnectedSynthetic) {
     throw new Error(
       "Cannot create custom agent: Agenta runtime is not connected or provisioned for this project."
     );
@@ -1194,7 +1196,8 @@ export async function deleteCompanyAgentRecord(params: {
   if (
     removedAgent?.workflowId &&
     isValidUuid(removedAgent.workflowId) &&
-    !removedAgent.workflowId.startsWith("00000000-0000-")
+    removedAgent.workflowId !== LOCAL_ENGINEERING_UUID &&
+    !isSyntheticTestId(removedAgent.workflowId)
   ) {
     const auth = await resolveAuth();
     if (auth) {

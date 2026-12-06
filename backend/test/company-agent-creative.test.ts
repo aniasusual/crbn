@@ -165,7 +165,7 @@ describe("Agent 2 — creative (Demo Video & Ad Creative Producer) Studio & Hand
     const bbScript = buildBlackboardCliScript(
       "chairpulse",
       8000,
-      "00000000-0000-0000-0000-000000000001",
+      crypto.randomUUID(),
       "ApiKey test"
     );
     const mountedBins = filterMountFilesForAgentRole([...bundle.mountFiles, bbScript], "creative")

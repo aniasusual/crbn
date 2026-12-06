@@ -3,6 +3,7 @@ import * as fsSync from "node:fs";
 import { getAugmentedEnv } from "../runtime-env";
 import { CheckpointManager } from "../checkpoint-manager";
 import { dbGetKv, dbSetKv } from "./company-state-db";
+import { isCompanyTestIsolationEnabled } from "./company-runtime-config";
 
 export const DEFAULT_WORKSPACE_LEASE_TTL_MS = 30_000;
 
@@ -167,10 +168,7 @@ export async function backgroundPushCheckpointToRemote(
   projectPath: string,
   options?: { forceInTest?: boolean }
 ): Promise<{ pushed: boolean; reason?: string }> {
-  if (
-    !options?.forceInTest &&
-    (process.env.NODE_ENV === "test" || process.env.BUN_ENV === "test")
-  ) {
+  if (!options?.forceInTest && isCompanyTestIsolationEnabled()) {
     return { pushed: false, reason: "skipped_in_test" };
   }
   const remoteRes = await runGit(projectPath, ["remote", "get-url", "origin"]);

@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as fsSync from "node:fs";
 import * as path from "node:path";
+import { isCompanyTestIsolationEnabled } from "./company-runtime-config";
 
 export type ProductStage = "idea_only" | "building" | "live";
 
@@ -684,10 +685,9 @@ export async function extractProductTruth(
     checked_at: null,
   };
 
-  const isTestEnv = process.env.NODE_ENV === "test" || process.env.BUN_ENV === "test";
   const shouldProbe =
     Boolean(chosen.url) &&
-    (input.probeDeployment === true || Boolean(input.fetchImpl) || !isTestEnv);
+    (input.probeDeployment === true || Boolean(input.fetchImpl) || !isCompanyTestIsolationEnabled());
 
   if (chosen.url) {
     if (shouldProbe) {

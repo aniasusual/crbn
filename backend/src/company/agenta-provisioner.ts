@@ -29,6 +29,11 @@ import {
   isUpstreamGatewayFailureStatus,
 } from "./agenta-circuit-breaker";
 import {
+  isCompanyTestIsolationEnabled,
+  isSyntheticTestId,
+  registerSyntheticTestId,
+} from "./company-runtime-config";
+import {
   cloneInlineAgentSkills,
   mergeDefaultAgentSkills,
   stripConflictingStockTemplateSkills,
@@ -595,19 +600,39 @@ export class AgentaProvisioner {
           } else {
             return null;
           }
-        } else {
-          // Never pick an arbitrary user's session from session_info when no sessionHint was supplied
+        } else if ((process.env.CRBN_AUTH_MODE || "local").trim().toLowerCase() !== "local") {
+          // Multi-tenant Agenta auth mode: never pick an arbitrary user's session without an explicit sessionHint
           return null;
         }
       } catch (tokenErr) {
         logCompany("Provisioner", "Could not read session_info from Postgres:", tokenErr);
       }
 
-      if (!activeUid) {
-        return null;
-      }
       const dbCore = getCoreDb();
       let tenant: { orgId: string; orgName: string; userId: string } | null = null;
+      if (!activeUid) {
+        const isSingleUserLocal =
+          (process.env.CRBN_AUTH_MODE || "local").trim().toLowerCase() === "local";
+        if (!isSingleUserLocal) {
+          return null;
+        }
+        const localOwnerRows = (await dbCore`
+          SELECT u.id, o.id as org_id, o.name as org_name
+          FROM users u
+          JOIN organizations o ON u.id = o.owner_id
+          ORDER BY o.created_at ASC
+          LIMIT 1
+        `) as unknown as Array<{ id: string; org_id: string; org_name: string }>;
+        if (localOwnerRows?.[0]) {
+          tenant = {
+            orgId: String(localOwnerRows[0].org_id),
+            orgName: String(localOwnerRows[0].org_name),
+            userId: String(localOwnerRows[0].id),
+          };
+        } else {
+          return null;
+        }
+      } else {
       const res = await dbCore`SELECT u.id, o.id as org_id, o.name as org_name
         FROM users u
         JOIN organization_members om ON u.id = om.user_id
@@ -637,6 +662,7 @@ export class AgentaProvisioner {
             userId: String(fbRows[0].id),
           };
         }
+      }
       }
 
       if (tenant) {
@@ -955,7 +981,9 @@ export class AgentaProvisioner {
   ): Promise<AgentaProvisionResult> {
     const fallbackUrl = `${this.webUrl}/m?project=${encodeURIComponent(projectName)}`;
 
-    if (process.env.NODE_ENV === "test" || process.env.BUN_ENV === "test") {
+    if (isCompanyTestIsolationEnabled()) {
+      const mockProjId = registerSyntheticTestId(crypto.randomUUID());
+      const mockWorkspaceId = registerSyntheticTestId(crypto.randomUUID());
       const mockAgents: ResolvedAgentMeta[] = agents.map((ag, idx) => ({
         id: ag.id,
         name: ag.name,
@@ -967,7 +995,7 @@ export class AgentaProvisioner {
         color: ag.color,
         model: ag.model,
         starterPrompts: ag.starterPrompts,
-        workflowId: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, "0")}`,
+        workflowId: registerSyntheticTestId(crypto.randomUUID()),
         slug: `${ag.templateKey || ag.id}-${String(idx + 1).padStart(4, "0")}`,
         templateKey: ag.templateKey,
         isCustom: false,
@@ -975,9 +1003,9 @@ export class AgentaProvisioner {
       }));
       return {
         success: true,
-        agentaProjectId: "00000000-0000-0000-0000-000000000001",
-        agentaWorkspaceId: "00000000-0000-0000-0000-000000000002",
-        agentaUrl: `${this.webUrl}/m/w/00000000-0000-0000-0000-000000000002/p/00000000-0000-0000-0000-000000000001/agents`,
+        agentaProjectId: mockProjId,
+        agentaWorkspaceId: mockWorkspaceId,
+        agentaUrl: `${this.webUrl}/m/w/${mockWorkspaceId}/p/${mockProjId}/agents`,
         agents: mockAgents,
         seeded: true,
       };
@@ -2062,7 +2090,7 @@ export class AgentaProvisioner {
     },
     forceRefresh = false
   ): Promise<ResolvedAgentMeta[] | null> {
-    if (process.env.NODE_ENV === "test" || process.env.BUN_ENV === "test") {
+    if (isSyntheticTestId(agentaProjectId) || isCompanyTestIsolationEnabled()) {
       return null;
     }
     const now = Date.now();
@@ -2268,7 +2296,7 @@ export class AgentaProvisioner {
         ? options.sessionId.trim()
         : undefined;
 
-    if (process.env.NODE_ENV === "test" || process.env.BUN_ENV === "test") {
+    if (isSyntheticTestId(agentaProjectId) || isCompanyTestIsolationEnabled()) {
       return {
         dispatched: true,
         agentId: agentMeta.id,

@@ -196,7 +196,7 @@ describe("CompanyService & Template Scaffolding", () => {
     const cliFile = buildBlackboardCliScript(
       "super-analytics",
       8000,
-      "00000000-0000-0000-0000-000000000001",
+      crypto.randomUUID(),
       "ApiKey test-key",
       {
         selfRole: customMeta.id,

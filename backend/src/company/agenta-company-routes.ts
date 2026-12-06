@@ -20,23 +20,17 @@ import {
   buildProjectContextBundle,
   mergeCompanyContextIntoAgentsMd,
 } from "./project-context";
-import {
-  appendFallbackInvokeTurn,
-  ensureProjectSessionsSharedVisibility,
-  mirrorProjectSessions,
-  mirrorSessionRecords,
-  queryMirroredSessions,
-  readMirroredSessionRecords,
-  readMirroredSessionRow,
-  removeMirroredSession,
-} from "./company-sessions-store";
+import { ensureProjectSessionsSharedVisibility } from "./company-sessions-store";
 import {
   agentaUpstreamCircuitBreaker,
   isUpstreamGatewayFailureStatus,
 } from "./agenta-circuit-breaker";
+import {
+  isCompanyTestIsolationEnabled,
+  isSyntheticTestId,
+} from "./company-runtime-config";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const MOCK_TEST_PROJECT_ID = "00000000-0000-0000-0000-000000000001";
 const DEFAULT_AGENTA_AUTH_KEY =
   process.env.AGENTA_AUTH_KEY ||
   "6755f8222e0a982a6a1d1d129529abcdab5ac5c45c1dc11fe32e6be52c71fb33";
@@ -286,7 +280,7 @@ async function readCompanyContextFromDisk(
       (typeof raw.agentaApiKey === "string" && raw.agentaApiKey.trim()) ||
       process.env.AGENTA_AUTH_KEY ||
       "";
-    if (!projId || !UUID_RE.test(projId) || projId === MOCK_TEST_PROJECT_ID || !apiKey) {
+    if (!projId || !UUID_RE.test(projId) || isSyntheticTestId(projId) || !apiKey) {
       return null;
     }
     const apiUrl = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
@@ -307,12 +301,11 @@ export async function resolveLiveAgentaContext(
   projectPath: string,
   projectName?: string
 ): Promise<LiveAgentaProjectContext | null> {
-  if (process.env.NODE_ENV === "test" || process.env.BUN_ENV === "test") {
-    return null;
-  }
   const existing = await readCompanyContextFromDisk(projectPath);
   if (existing) return existing;
-
+  if (isCompanyTestIsolationEnabled()) {
+    return null;
+  }
   const inferredName = projectName?.trim() || path.basename(projectPath);
   if (!inferredName) return null;
 
@@ -337,7 +330,7 @@ export async function resolveAgentaCatalogAuth(
   projectName?: string
 ): Promise<{ apiUrl: string; authHeader?: string }> {
   const apiUrl = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
-  if (process.env.NODE_ENV === "test" || process.env.BUN_ENV === "test") {
+  if (isCompanyTestIsolationEnabled()) {
     return { apiUrl };
   }
 
@@ -505,7 +498,7 @@ export async function getProjectAgentaVaultSlugs(
   projectPath: string,
   modelsService: ModelsService
 ): Promise<Map<string, string>> {
-  if (process.env.NODE_ENV === "test" || process.env.BUN_ENV === "test") {
+  if (isCompanyTestIsolationEnabled()) {
     return new Map();
   }
   const ctx = await readCompanyContextFromDisk(projectPath);
@@ -1366,68 +1359,12 @@ export async function handleAgentaCompanyRoute(params: {
         });
       }
 
-      const invokeSessionId =
-        typeof requestBody.session_id === "string" ? requestBody.session_id.trim() : "";
-      const invokeInputs = toPlainObject(dataObj.inputs);
-      const invokeMessages = Array.isArray(invokeInputs.messages)
-        ? (invokeInputs.messages as Array<Record<string, unknown>>)
-        : [];
-      const lastUserMsg = [...invokeMessages]
-        .reverse()
-        .find((m) => m && m.role === "user");
-      const invokeUserText =
-        typeof lastUserMsg?.content === "string"
-          ? lastUserMsg.content
-          : Array.isArray(lastUserMsg?.content)
-          ? (lastUserMsg.content as Array<Record<string, unknown>>)
-              .filter((p) => p && typeof p.text === "string")
-              .map((p) => String(p.text))
-              .join("\n")
-          : "";
       const activeLiveProjId = liveCtx.projId;
-      const sseDecoder = new TextDecoder();
-      let sseLineBuf = "";
-      let streamedAssistantText = "";
-      const ingestSseBytes = (chunk: Uint8Array) => {
-        try {
-          sseLineBuf += sseDecoder.decode(chunk, { stream: true });
-          let nl = sseLineBuf.indexOf("\n");
-          while (nl !== -1) {
-            const line = sseLineBuf.slice(0, nl).trim();
-            sseLineBuf = sseLineBuf.slice(nl + 1);
-            if (line.startsWith("data:")) {
-              const rawJson = line.slice(5).trim();
-              if (rawJson && rawJson !== "[DONE]") {
-                const parsed = JSON.parse(rawJson) as Record<string, unknown>;
-                if (parsed?.type === "text-delta" && typeof parsed.delta === "string") {
-                  streamedAssistantText += parsed.delta;
-                }
-              }
-            }
-            nl = sseLineBuf.indexOf("\n");
-          }
-        } catch {}
-      };
-
       let turnSettled = false;
       const settleCloudTurn = () => {
         if (turnSettled) return;
         turnSettled = true;
         void ensureProjectSessionsSharedVisibility(activeLiveProjId, true);
-        if (invokeSessionId && (invokeUserText || streamedAssistantText)) {
-          void readMirroredSessionRecords(project.path, invokeSessionId).then((existing) => {
-            if (existing.records.length === 0) {
-              return appendFallbackInvokeTurn({
-                projectPath: project.path,
-                sessionId: invokeSessionId,
-                agentId: activeAgentKey,
-                workflowId,
-                userText: invokeUserText,
-                assistantText: streamedAssistantText,
-              });
-            }
-          });
-        }
         companyService.emitAgentStatus(project.name, activeAgentKey, "idle");
         companyService.finishCloudAgentTurn(
           project.path,
@@ -1470,7 +1407,6 @@ export async function handleAgentaCompanyRoute(params: {
                 const { done, value } = await upstreamReader.read();
                 if (done) break;
                 if (value) {
-                  ingestSseBytes(value);
                   controller.enqueue(value);
                 }
               }
@@ -1621,132 +1557,17 @@ export async function handleAgentaCompanyRoute(params: {
     );
   }
 
-  const serveMirroredSessionsFallback = async (rawBodyOverride?: string): Promise<Response | null> => {
-    if ((subPath === "/query" || subPath === "/streams/query") && req.method === "POST") {
-      const bodyText = rawBodyOverride ?? (await req.text().catch(() => "{}"));
-      const parsed = toPlainObject(
-        (() => {
-          try {
-            return JSON.parse(bodyText || "{}");
-          } catch {
-            return {};
-          }
-        })()
-      );
-      const turnRefs = Array.isArray(parsed.turn_references)
-        ? (parsed.turn_references as Array<Record<string, unknown>>)
-        : [];
-      const workflowIds = turnRefs
-        .map((r) => (typeof r?.id === "string" ? r.id : ""))
-        .filter(Boolean);
-      const win = toPlainObject(parsed.windowing);
-      const rows = await queryMirroredSessions(project.path, {
-        workflowIds,
-        search: typeof parsed.search === "string" ? parsed.search : undefined,
-        limit: typeof win.limit === "number" ? win.limit : 60,
-      });
-      return Response.json(
-        subPath === "/streams/query"
-          ? { count: rows.length, streams: rows, source: "local_mirror" }
-          : { count: rows.length, sessions: rows, source: "local_mirror" },
-        { headers: corsHeaders }
-      );
-    }
-    if (subPath === "/records/query" && req.method === "POST") {
-      const bodyText = rawBodyOverride ?? (await req.text().catch(() => "{}"));
-      const parsed = toPlainObject(
-        (() => {
-          try {
-            return JSON.parse(bodyText || "{}");
-          } catch {
-            return {};
-          }
-        })()
-      );
-      const qObj = toPlainObject(parsed.query);
-      const sid =
-        (typeof parsed.session_id === "string" && parsed.session_id) ||
-        (typeof qObj.session_id === "string" && qObj.session_id) ||
-        "";
-      const mirrored = await readMirroredSessionRecords(project.path, sid);
-      return Response.json(
-        {
-          count: mirrored.records.length,
-          records: mirrored.records,
-          watermark: mirrored.watermark,
-          source: "local_mirror",
+  const buildSessionsOfflineResponse = (message: string): Response =>
+    Response.json(
+      {
+        offline: true,
+        detail: {
+          code: "agenta_sessions_offline",
+          message,
         },
-        { headers: corsHeaders }
-      );
-    }
-    if (subPath === "/turns/query" && req.method === "POST") {
-      return Response.json({ count: 0, turns: [], source: "local_mirror" }, { headers: corsHeaders });
-    }
-    if (subPath === "/interactions/query" && req.method === "POST") {
-      return Response.json(
-        { count: 0, interactions: [], source: "local_mirror" },
-        { headers: corsHeaders }
-      );
-    }
-    if (req.method === "GET" && (subPath === "/streams" || /^\/[^/]+$/.test(subPath)) && subPath !== "/watch") {
-      const sid =
-        subPath === "/streams"
-          ? url.searchParams.get("session_id") || ""
-          : decodeURIComponent(subPath.slice(1));
-      const row = await readMirroredSessionRow(project.path, sid);
-      if (row) {
-        return Response.json(
-          { count: 1, stream: row, session: row, source: "local_mirror" },
-          { headers: corsHeaders }
-        );
-      }
-      return Response.json({ detail: "Session not found" }, { status: 404, headers: corsHeaders });
-    }
-    if (req.method === "DELETE") {
-      const sid =
-        url.searchParams.get("session_id") ||
-        (/^\/[^/]+$/.test(subPath) ? decodeURIComponent(subPath.slice(1)) : "");
-      if (sid) await removeMirroredSession(project.path, sid);
-      return new Response(null, { status: 204, headers: corsHeaders });
-    }
-    return null;
-  };
-
-  const serveLocalWatchStream = (): Response => {
-    const encoder = new TextEncoder();
-    let closed = false;
-    const localStream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        const sendRaw = (frame: string) => {
-          if (closed) return;
-          try {
-            controller.enqueue(encoder.encode(frame));
-          } catch {}
-        };
-        const unsub = subscribeLocalProjectWatch(project.path, sendRaw);
-        const hb = setInterval(() => sendRaw(": heartbeat\n\n"), 5_000);
-        const teardown = () => {
-          if (closed) return;
-          closed = true;
-          clearInterval(hb);
-          unsub();
-          try {
-            controller.close();
-          } catch {}
-        };
-        req.signal?.addEventListener("abort", teardown, { once: true });
       },
-    });
-    return new Response(localStream, {
-      status: 200,
-      headers: {
-        ...corsHeaders,
-        "Content-Type": "text/event-stream; charset=utf-8",
-        "Cache-Control": "no-cache, no-transform",
-        Connection: "keep-alive",
-      },
-    });
-  };
+      { status: 503, headers: corsHeaders }
+    );
 
   const isSseWatch =
     req.method === "GET" &&
@@ -1756,22 +1577,10 @@ export async function handleAgentaCompanyRoute(params: {
 
   const liveSessionsCtx = await resolveLiveAgentaContext(project.path, project.name);
   if (!liveSessionsCtx) {
-    if (isSseWatch) {
-      return serveLocalWatchStream();
-    }
-    const fallbackRes = await serveMirroredSessionsFallback();
-    if (fallbackRes) return fallbackRes;
-    return Response.json(
-      {
-        detail: {
-          code: "agenta_unavailable",
-          message: "Agenta sessions service is not connected for this project.",
-        },
-      },
-      { status: 503, headers: corsHeaders }
+    return buildSessionsOfflineResponse(
+      "Agenta sessions service is not connected for this project."
     );
   }
-  let capturedJsonBodyText: string | undefined;
   try {
     const forwardQuery = new URLSearchParams(url.searchParams);
     forwardQuery.set("project_id", liveSessionsCtx.projId);
@@ -1779,7 +1588,7 @@ export async function handleAgentaCompanyRoute(params: {
 
     if (isSseWatch) {
       if (!agentaUpstreamCircuitBreaker.canAttempt(liveSessionsCtx.apiUrl)) {
-        return serveLocalWatchStream();
+        return buildSessionsOfflineResponse("Agenta sessions SSE stream is currently offline.");
       }
       let sseUpstream: Response;
       try {
@@ -1797,12 +1606,14 @@ export async function handleAgentaCompanyRoute(params: {
         });
       } catch {
         agentaUpstreamCircuitBreaker.recordNetworkFailure(liveSessionsCtx.apiUrl);
-        return serveLocalWatchStream();
+        return buildSessionsOfflineResponse("Could not connect to Agenta sessions SSE stream.");
       }
       agentaUpstreamCircuitBreaker.recordStatus(liveSessionsCtx.apiUrl, sseUpstream.status);
       if (!sseUpstream.ok || !sseUpstream.body) {
         if (isUpstreamGatewayFailureStatus(sseUpstream.status) || sseUpstream.status >= 500) {
-          return serveLocalWatchStream();
+          return buildSessionsOfflineResponse(
+            `Agenta sessions SSE stream is offline (HTTP ${sseUpstream.status}).`
+          );
         }
         return Response.json(
           { detail: `Agenta SSE stream returned HTTP ${sseUpstream.status}` },
@@ -1845,7 +1656,6 @@ export async function handleAgentaCompanyRoute(params: {
       } else {
         upstreamHeaders["Content-Type"] = "application/json";
         const rawText = await req.text();
-        capturedJsonBodyText = rawText;
         const respondMatch = subPath.match(/^\/interactions\/([^/]+)\/respond$/);
         if (respondMatch && rawText) {
           const parsed = toPlainObject(JSON.parse(rawText));
@@ -1882,21 +1692,15 @@ export async function handleAgentaCompanyRoute(params: {
       signal: req.signal,
     });
 
-    if (req.method === "DELETE" && (upstream.ok || upstream.status === 204 || upstream.status === 404)) {
-      const delSid =
-        url.searchParams.get("session_id") ||
-        (/^\/[^/]+$/.test(subPath) ? decodeURIComponent(subPath.slice(1)) : "");
-      if (delSid) await removeMirroredSession(project.path, delSid);
-    }
-
     if (upstream.status === 204) {
       return new Response(null, { status: 204, headers: corsHeaders });
     }
 
     agentaUpstreamCircuitBreaker.recordStatus(liveSessionsCtx.apiUrl, upstream.status);
-    if (upstream.status >= 500) {
-      const fallbackRes = await serveMirroredSessionsFallback(capturedJsonBodyText);
-      if (fallbackRes) return fallbackRes;
+    if (isUpstreamGatewayFailureStatus(upstream.status)) {
+      return buildSessionsOfflineResponse(
+        `Agenta sessions service is offline (HTTP ${upstream.status}).`
+      );
     }
     const respType = upstream.headers.get("content-type") || "";
     if (!respType.includes("application/json")) {
@@ -1912,58 +1716,16 @@ export async function handleAgentaCompanyRoute(params: {
 
     const jsonData = toPlainObject(await upstream.json().catch(() => ({})));
 
-    // Enrich `/query` and `/streams/query` with `agent_id` & `workflow_id` mapped from Agenta `references`
-    // and persist a local `.80degrees/company-sessions/` mirror so sessions remain available offline.
     if (subPath === "/query" && Array.isArray(jsonData.sessions)) {
-      const enriched = enrichSessionRowsWithAgentIds(
+      jsonData.sessions = enrichSessionRowsWithAgentIds(
         jsonData.sessions,
         liveSessionsCtx.agents
       );
-      jsonData.sessions = await mirrorProjectSessions(
-        project.path,
-        enriched as Array<Record<string, unknown>>
-      );
     } else if (subPath === "/streams/query" && Array.isArray(jsonData.streams)) {
-      const enriched = enrichSessionRowsWithAgentIds(
+      jsonData.streams = enrichSessionRowsWithAgentIds(
         jsonData.streams,
         liveSessionsCtx.agents
       );
-      jsonData.streams = await mirrorProjectSessions(
-        project.path,
-        enriched as Array<Record<string, unknown>>
-      );
-    } else if (subPath === "/records/query" && Array.isArray(jsonData.records)) {
-      const parsedReq = toPlainObject(
-        (() => {
-          try {
-            return JSON.parse(capturedJsonBodyText || "{}");
-          } catch {
-            return {};
-          }
-        })()
-      );
-      const qObj = toPlainObject(parsedReq.query);
-      const queriedSid =
-        (typeof parsedReq.session_id === "string" && parsedReq.session_id) ||
-        (typeof qObj.session_id === "string" && qObj.session_id) ||
-        "";
-      if (queriedSid) {
-        if (jsonData.records.length > 0) {
-          void mirrorSessionRecords(
-            project.path,
-            queriedSid,
-            jsonData.records as Array<Record<string, unknown>>,
-            typeof jsonData.watermark === "number" ? jsonData.watermark : jsonData.records.length
-          );
-        } else {
-          const mirrored = await readMirroredSessionRecords(project.path, queriedSid);
-          if (mirrored.records.length > 0) {
-            jsonData.records = mirrored.records;
-            jsonData.count = mirrored.records.length;
-            jsonData.watermark = mirrored.watermark;
-          }
-        }
-      }
     }
 
     // Rewrite attachment download URL so browser fetches through `:8000`
@@ -1990,14 +1752,8 @@ export async function handleAgentaCompanyRoute(params: {
     });
   } catch (err) {
     agentaUpstreamCircuitBreaker.recordNetworkFailure(liveSessionsCtx.apiUrl);
-    if (isSseWatch) {
-      return serveLocalWatchStream();
-    }
-    const fallbackRes = await serveMirroredSessionsFallback(capturedJsonBodyText);
-    if (fallbackRes) return fallbackRes;
-    return Response.json(
-      { offline: true, detail: err instanceof Error ? err.message : String(err) },
-      { status: 503, headers: corsHeaders }
+    return buildSessionsOfflineResponse(
+      err instanceof Error ? err.message : String(err)
     );
   }
 }

@@ -137,7 +137,7 @@ describe("Agent 1 — changelog (Release Manager) Native-Git & Watermark Pipelin
     const promptOccurrences = md.split("dental clinic SMS recall").length - 1;
     expect(promptOccurrences).toBe(1);
     expect(md.length).toBeLessThan(2600);
-    const bbScript = buildBlackboardCliScript("chairpulse", 8000, "00000000-0000-0000-0000-000000000001", "ApiKey test");
+    const bbScript = buildBlackboardCliScript("chairpulse", 8000, crypto.randomUUID(), "ApiKey test");
     const mountedBins = filterMountFilesForAgentRole([...bundle.mountFiles, bbScript], "changelog")
       .filter((f) => f.path.startsWith(".tools/bin/"))
       .map((f) => f.path)

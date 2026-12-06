@@ -1,4 +1,5 @@
 import * as fs from "node:fs/promises";
+import * as crypto from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -8,6 +9,7 @@ import {
 } from "../src/company/artifact-validator";
 import { agentaProvisioner } from "../src/company/agenta-provisioner";
 import { companyService } from "../src/company/company-service";
+import { registerSyntheticTestId } from "../src/company/company-runtime-config";
 import { CompanyDomainToolDispatcher } from "../src/company/company-tools-dispatcher";
 import type { ProductTruth } from "../src/company/product-truth";
 import { saveTeardownBundle } from "../src/company/rem/index";
@@ -280,7 +282,7 @@ Self-serve trial [E1].
       JSON.stringify({
         projectName: "chairpulse",
         name: "ChairPulse",
-        agentaProjectId: "00000000-0000-0000-0000-000000000001",
+        agentaProjectId: registerSyntheticTestId(crypto.randomUUID()),
         agents: [],
       }),
       "utf-8"
