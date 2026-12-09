@@ -1,7 +1,7 @@
 /* =========================================================
    80degrees — Agent Hierarchy Dropdown
-   Matches ChatHeaderActionsMenu & Monochrome Studio Tokens
-   (100% Opaque Surface across Light, Evening & Dark Modes)
+   Borderless Studio Popover & 28px Top-Bar Trigger
+   Token-Native Across Light · Evening · Dark Atmospheres
    ========================================================= */
 
 .co-agent-tree {
@@ -12,16 +12,23 @@
 }
 
 .co-agent-tree__trigger {
-  border: none;
-  box-shadow: none;
-  cursor: pointer;
-  font-family: inherit;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6.5px;
+  height: 28px;
+  padding: 0 9px 0 5.5px;
   max-width: 100%;
-  background: var(--app-surface-card);
+  border: none;
+  border-radius: 8px;
+  box-shadow: none;
+  background: var(--app-surface);
   color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 560;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  user-select: none;
   transition: background 0.14s ease, color 0.14s ease;
 }
 
@@ -31,16 +38,52 @@
   color: var(--ink);
 }
 
+.co-agent-tree__trigger:focus-visible {
+  outline: 1.5px solid var(--ink-3);
+  outline-offset: 1px;
+}
+
+.co-agent-tree__trigger-emblem {
+  filter: none;
+}
+
 .co-agent-tree__trigger-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.co-agent-tree__status-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.co-agent-tree__status-dot.is-busy {
+  background: var(--status-green-fg, #22c55e);
+  animation: coAgentTreePulse 1.4s ease-in-out infinite;
+}
+
+.co-agent-tree__status-dot.is-offline {
+  background: var(--ink-soft);
+}
+
+@keyframes coAgentTreePulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.85);
+  }
+}
+
 .co-agent-tree__chevron {
   flex-shrink: 0;
   color: var(--ink-3);
-  transition: transform 0.15s ease, color 0.15s ease;
+  transition: transform 0.15s cubic-bezier(0.16, 1, 0.3, 1), color 0.14s ease;
 }
 
 .co-agent-tree__trigger:hover .co-agent-tree__chevron,
@@ -52,18 +95,22 @@
   transform: rotate(180deg);
 }
 
+/* =========================================================
+   Floating Frosted Studio Popover
+   ========================================================= */
+
 .co-agent-tree__popover {
   position: fixed;
   z-index: 9999;
-  width: 296px;
-  max-width: calc(100vw - 24px);
-  padding: 10px;
+  width: 276px;
+  max-width: calc(100vw - 20px);
+  padding: 6px;
   border-radius: 14px;
-  /* 100% solid opaque surface over --app-bg with subtle card elevation */
-  background-color: var(--app-bg);
-  background-image: linear-gradient(var(--app-surface-card), var(--app-surface-card));
-  border: 1px solid var(--app-surface-hover);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.14);
+  border: none;
+  background: var(--app-popover-bg);
+  backdrop-filter: blur(32px) saturate(190%);
+  -webkit-backdrop-filter: blur(32px) saturate(190%);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
   color: var(--ink);
   font-family: var(--font-sans, 'Plus Jakarta Sans', -apple-system, sans-serif);
   box-sizing: border-box;
@@ -74,7 +121,7 @@
 @keyframes crbnAgentTreeFadeIn {
   from {
     opacity: 0;
-    transform: translateY(-4px) scale(0.98);
+    transform: translateY(-4px) scale(0.985);
   }
   to {
     opacity: 1;
@@ -82,42 +129,11 @@
   }
 }
 
-.co-agent-tree__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 2px 6px 4px;
-}
-
-.co-agent-tree__title {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--ink-2);
-  letter-spacing: -0.01em;
-}
-
-.co-agent-tree__count {
-  font-family: var(--font-mono, 'JetBrains Mono', ui-monospace, monospace);
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--ink-3);
-  background: var(--app-surface-card);
-  padding: 1px 6px;
-  border-radius: 9999px;
-}
-
-.co-agent-tree__divider {
-  height: 1px;
-  background: var(--app-surface-card);
-  margin: 4px 2px 6px;
-}
-
 .co-agent-tree__list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  max-height: 384px;
+  gap: 1.5px;
+  max-height: 410px;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--app-scrollbar) transparent;
@@ -136,24 +152,41 @@
   border-radius: 9999px;
 }
 
+.co-agent-tree__item-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.co-agent-tree__divider {
+  height: 1px;
+  background: var(--app-surface-card);
+  margin: 4px 6px;
+}
+
 .co-agent-tree__row {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8.5px;
   width: 100%;
-  height: 30px;
+  height: 32px;
   padding: 0 8px;
   border: none;
   border-radius: 8px;
   background: transparent;
   color: var(--ink-2);
   font-family: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
   text-align: left;
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease;
+}
+
+.co-agent-tree__row.is-specialist {
+  height: 28px;
+  font-size: 12px;
+  padding-left: 8px;
 }
 
 .co-agent-tree__row:hover {
@@ -161,64 +194,53 @@
   color: var(--ink);
 }
 
-.co-agent-tree__row.is-active {
-  background: var(--app-surface-active);
+.co-agent-tree__row.is-active,
+.co-agent-tree__row.is-active:hover {
+  background: var(--red-subtle);
   color: var(--ink);
   font-weight: 600;
 }
 
-.co-agent-tree__guides {
+.co-agent-tree__row-emblem {
+  filter: none;
+}
+
+/* Clean Nested Specialist Thread & Monogram Pill */
+.co-agent-tree__sub-indent {
   display: inline-flex;
-  align-self: stretch;
   align-items: center;
+  align-self: stretch;
+  padding-left: 9px;
+  gap: 7px;
   flex-shrink: 0;
-  margin-right: -2px;
 }
 
-.co-agent-tree__guide-col {
+.co-agent-tree__sub-branch {
   position: relative;
-  width: 15px;
+  width: 7px;
   align-self: stretch;
 }
 
-.co-agent-tree__guide-col.has-line::before {
+.co-agent-tree__sub-branch::before {
   content: '';
   position: absolute;
-  left: 6px;
-  top: -3px;
-  bottom: -3px;
+  left: 0;
+  top: -2px;
+  bottom: -2px;
   width: 1px;
   background: var(--app-surface-active);
 }
 
-.co-agent-tree__branch {
-  position: relative;
-  width: 14px;
-  align-self: stretch;
-}
-
-/* Vertical spine segment (`│` for middle siblings, half-height `└` for last sibling) */
-.co-agent-tree__branch::before {
-  content: '';
-  position: absolute;
-  left: 5px;
-  top: -3px;
-  bottom: -3px;
-  width: 1px;
-  background: var(--app-surface-active);
-}
-
-.co-agent-tree__branch.is-last::before {
+.co-agent-tree__sub-branch.is-last::before {
   bottom: 50%;
 }
 
-/* Horizontal connector arm (`─`) */
-.co-agent-tree__branch::after {
+.co-agent-tree__sub-branch::after {
   content: '';
   position: absolute;
-  left: 5px;
+  left: 0;
   top: 50%;
-  width: 7px;
+  width: 6px;
   height: 1px;
   background: var(--app-surface-active);
 }
@@ -227,27 +249,28 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 24px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 5px;
+  min-width: 22px;
+  height: 17px;
+  padding: 0 4.5px;
+  border-radius: 4.5px;
   background: var(--app-surface-card);
   color: var(--ink-3);
   font-family: var(--font-mono, 'JetBrains Mono', ui-monospace, monospace);
-  font-size: 9.5px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
   flex-shrink: 0;
   transition: background 0.12s ease, color 0.12s ease;
 }
 
 .co-agent-tree__row:hover .co-agent-tree__badge {
+  background: var(--app-surface-active);
   color: var(--ink-2);
 }
 
 .co-agent-tree__row.is-active .co-agent-tree__badge {
-  background: var(--red-subtle);
-  color: var(--red);
+  background: var(--user-bubble-bg);
+  color: var(--user-bubble-fg);
 }
 
 .co-agent-tree__label {
@@ -256,6 +279,18 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.co-agent-tree__hint {
+  font-size: 10.5px;
+  font-weight: 450;
+  color: var(--ink-soft);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.co-agent-tree__row:hover .co-agent-tree__hint {
+  color: var(--ink-3);
 }
 
 .co-agent-tree__check {

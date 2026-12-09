@@ -4,22 +4,15 @@ import {
   getBundledProviders,
 } from "../../../pi-harness/packages/catalog/src/models";
 import {
-  dbGetCircuitBreakerForDate,
   dbGetSpendRowsForDate,
   dbInsertSpendRow,
-  dbUpsertCircuitBreakerForDate,
 } from "./company-state-db";
 import { readLocalVaultFile } from "./company-vault";
-import { emitCompanyEvent } from "./company-events";
-
 export type PolicyTier = "green" | "yellow" | "red";
 
 export type SpendCategory = "llm" | "media" | "ads";
 
 export interface CompanyPolicyConfig {
-  daily_cap_usd: number;
-  daily_media_cap_usd: number;
-  daily_ad_cap_usd: number;
   yellow_budget_reallocation_pct: number;
   source: "policies_md" | "default";
 }
@@ -40,13 +33,6 @@ export interface DailySpendSummary {
   total_usd: number;
   by_category: Record<SpendCategory, number>;
   by_agent: Record<string, number>;
-  daily_cap_usd: number;
-  daily_media_cap_usd: number;
-  daily_ad_cap_usd: number;
-  pct_used: number;
-  threshold_80_reached: boolean;
-  circuit_breaker_tripped: boolean;
-  paused_schedule_ids: string[];
 }
 
 export interface PolicyEvaluationResult {
@@ -58,9 +44,6 @@ export interface PolicyEvaluationResult {
 }
 
 const DEFAULT_POLICY: CompanyPolicyConfig = {
-  daily_cap_usd: 20,
-  daily_media_cap_usd: 5,
-  daily_ad_cap_usd: 20,
   yellow_budget_reallocation_pct: 15,
   source: "default",
 };
@@ -101,9 +84,6 @@ export function parsePoliciesMarkdown(markdown?: string | null): CompanyPolicyCo
     return Number.isFinite(n) && n > 0 ? n : fallback;
   };
   return {
-    daily_cap_usd: readNum("daily_cap_usd", DEFAULT_POLICY.daily_cap_usd),
-    daily_media_cap_usd: readNum("daily_media_cap_usd", DEFAULT_POLICY.daily_media_cap_usd),
-    daily_ad_cap_usd: readNum("daily_ad_cap_usd", DEFAULT_POLICY.daily_ad_cap_usd),
     yellow_budget_reallocation_pct: readNum(
       "yellow_budget_reallocation_pct",
       DEFAULT_POLICY.yellow_budget_reallocation_pct
@@ -125,8 +105,6 @@ export function evaluatePolicyGate(params: {
   reallocationPct?: number;
 }): PolicyEvaluationResult {
   const action = String(params.action || "").trim().toLowerCase();
-  const est = typeof params.estimatedCostUsd === "number" ? Math.max(0, params.estimatedCostUsd) : 0;
-
   if (RED_ACTIONS[action]) {
     return {
       action,
@@ -152,30 +130,6 @@ export function evaluatePolicyGate(params: {
       };
     }
 
-    if (params.dailySpend) {
-      const projectedTotal = params.dailySpend.total_usd + est;
-      if (projectedTotal > params.policy.daily_cap_usd) {
-        return {
-          action,
-          tier: "red",
-          upgraded_to_red: true,
-          allowed_autonomous: false,
-          reason: `Projected daily spend ($${projectedTotal.toFixed(2)}) exceeds daily_cap_usd ($${params.policy.daily_cap_usd.toFixed(2)}); upgraded to Red-Gate.`,
-        };
-      }
-      if (
-        action === "media_proxy" &&
-        params.dailySpend.by_category.media + est > params.policy.daily_media_cap_usd
-      ) {
-        return {
-          action,
-          tier: "red",
-          upgraded_to_red: true,
-          allowed_autonomous: false,
-          reason: `Projected media spend exceeds daily_media_cap_usd ($${params.policy.daily_media_cap_usd.toFixed(2)}); upgraded to Red-Gate.`,
-        };
-      }
-    }
 
     return {
       action,
@@ -206,7 +160,6 @@ export async function getDailySpendSummary(
   projectPath: string,
   dateOverride?: string
 ): Promise<DailySpendSummary> {
-  const policy = await loadProjectPolicyConfig(projectPath);
   const date = todayUtcKey(dateOverride);
   const ledger = dbGetSpendRowsForDate(projectPath, date);
 
@@ -225,11 +178,6 @@ export async function getDailySpendSummary(
     byAgent[ag] = (byAgent[ag] || 0) + amt;
   }
 
-  const pctUsed =
-    policy.daily_cap_usd > 0 ? Number(((total / policy.daily_cap_usd) * 100).toFixed(2)) : 0;
-  const breaker = dbGetCircuitBreakerForDate(projectPath, date);
-  const pausedIds = breaker ? breaker.pausedScheduleIds : [];
-
   return {
     date,
     total_usd: Number(total.toFixed(4)),
@@ -241,13 +189,6 @@ export async function getDailySpendSummary(
     by_agent: Object.fromEntries(
       Object.entries(byAgent).map(([k, v]) => [k, Number(v.toFixed(4))])
     ),
-    daily_cap_usd: policy.daily_cap_usd,
-    daily_media_cap_usd: policy.daily_media_cap_usd,
-    daily_ad_cap_usd: policy.daily_ad_cap_usd,
-    pct_used: pctUsed,
-    threshold_80_reached: total >= policy.daily_cap_usd * 0.8,
-    circuit_breaker_tripped: total >= policy.daily_cap_usd,
-    paused_schedule_ids: pausedIds,
   };
 }
 
@@ -258,8 +199,6 @@ export interface RecordSpendOptions {
   tokens?: number;
   detail?: string;
   date?: string;
-  pauseSchedulesCallback?: () => Promise<string[]>;
-  onBreakerTripped?: (summary: DailySpendSummary) => Promise<void> | void;
 }
 
 export async function recordSpendEntry(
@@ -268,11 +207,8 @@ export async function recordSpendEntry(
 ): Promise<{
   entry: SpendLedgerEntry;
   summary: DailySpendSummary;
-  justCrossed80: boolean;
-  justTrippedBreaker: boolean;
 }> {
-  const before = await getDailySpendSummary(projectPath, options.date);
-  const date = before.date;
+  const date = todayUtcKey(options.date);
   const entry: SpendLedgerEntry = {
     id: `sp_${crypto.randomBytes(6).toString("hex")}`,
     date,
@@ -285,58 +221,8 @@ export async function recordSpendEntry(
   };
 
   dbInsertSpendRow(projectPath, entry, 2000);
-
-  let after = await getDailySpendSummary(projectPath, date);
-  const justCrossed80 = !before.threshold_80_reached && after.threshold_80_reached;
-  const justTrippedBreaker = !before.circuit_breaker_tripped && after.circuit_breaker_tripped;
-
-  if (justCrossed80) {
-    await emitCompanyEvent(projectPath, {
-      topic: "budget.threshold_80",
-      producer: "spend_ledger",
-      payload: {
-        date,
-        total_usd: after.total_usd,
-        daily_cap_usd: after.daily_cap_usd,
-        pct_used: after.pct_used,
-      },
-    }).catch(() => {});
-  }
-
-  if (justTrippedBreaker) {
-    let pausedScheduleIds: string[] = [];
-    if (options.pauseSchedulesCallback) {
-      pausedScheduleIds = await options.pauseSchedulesCallback().catch(() => []);
-    }
-    dbUpsertCircuitBreakerForDate(projectPath, date, {
-      tripped_at: new Date().toISOString(),
-      total_usd: after.total_usd,
-      daily_cap_usd: after.daily_cap_usd,
-      pausedScheduleIds,
-    });
-    after = {
-      ...after,
-      paused_schedule_ids: pausedScheduleIds,
-    };
-
-    await emitCompanyEvent(projectPath, {
-      topic: "margin.alert",
-      producer: "spend_ledger",
-      payload: {
-        date,
-        reason: "daily_cap_usd_breached",
-        total_usd: after.total_usd,
-        daily_cap_usd: after.daily_cap_usd,
-        paused_schedule_ids: pausedScheduleIds,
-      },
-    }).catch(() => {});
-
-    if (options.onBreakerTripped) {
-      await options.onBreakerTripped(after);
-    }
-  }
-
-  return { entry, summary: after, justCrossed80, justTrippedBreaker };
+  const summary = await getDailySpendSummary(projectPath, date);
+  return { entry, summary };
 }
 
 export interface LlmTokenUsage {

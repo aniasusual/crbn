@@ -208,13 +208,6 @@ export default function DepartmentOpsPanels({
   const depStatus = truth?.deployment?.status || 'none';
   const liveHref = truth?.live_url || truth?.deployment?.url || '';
   const spend = governance?.spend;
-  const pct = Math.min(100, Math.max(0, Number(spend?.pct_used || 0)));
-  const spendTone = spend?.circuit_breaker_tripped
-    ? 'error'
-    : spend?.threshold_80_reached
-    ? 'warning'
-    : 'success';
-
   /* ========================================================================
      1. HQ Compact Vitals Strip (Deployment + Release + Daily Spend in 1 row)
      ======================================================================== */
@@ -318,23 +311,14 @@ export default function DepartmentOpsPanels({
             {releaseNotice && <span className="dept-vital-tile__note">{releaseNotice}</span>}
           </div>
 
-          {/* Tile 3: Daily Spend Guardrail */}
+          {/* Tile 3: Daily Spend Ledger */}
           {spend && (
             <div className="dept-vital-tile">
               <div className="dept-vital-tile__top">
                 <span className="dept-vital-tile__label">Daily Spend</span>
-                <span className={`dept-badge dept-badge--${spendTone}`}>
-                  {spend.circuit_breaker_tripped
-                    ? 'Cap paused'
-                    : `$${Number(spend.total_usd || 0).toFixed(2)} / $${spend.daily_cap_usd}`}
+                <span className="dept-badge dept-badge--neutral">
+                  ${Number(spend.total_usd || 0).toFixed(2)} today
                 </span>
-              </div>
-
-              <div className="dept-meter">
-                <div
-                  className={`dept-meter__fill dept-meter__fill--${spendTone}`}
-                  style={{ transform: `scaleX(${pct / 100})` }}
-                />
               </div>
 
               <div className="dept-vital-tile__sub">
@@ -381,7 +365,7 @@ export default function DepartmentOpsPanels({
   }
 
   /* ========================================================================
-     2. Finance Hero Spend & Budget Guardrail Card
+     2. Finance Hero Spend & Governance Card
      ======================================================================== */
   if (isFinance) {
     if (!spend) return null;
@@ -393,26 +377,17 @@ export default function DepartmentOpsPanels({
       <section className="dept-card dept-spend-card">
         <div className="dept-spend-card__top">
           <div className="dept-spend-card__heading">
-            <h3 className="dept-card__title">Daily Spend &amp; Budget Cap</h3>
+            <h3 className="dept-card__title">Daily Spend Ledger</h3>
             <p className="dept-spend-card__caption">
-              Automatic circuit breaker pauses paid execution if daily spend reaches 100%.
+              Live AI inference, creative media, and paid ad spend across your company agents.
             </p>
           </div>
           <div className="dept-spend-card__figure-wrap">
             <span className="dept-spend-card__figure">
               ${Number(spend.total_usd || 0).toFixed(2)}
             </span>
-            <span className="dept-spend-card__cap">
-              / ${spend.daily_cap_usd} daily cap
-            </span>
+            <span className="dept-spend-card__period">today (UTC)</span>
           </div>
-        </div>
-
-        <div className="dept-meter dept-meter--lg">
-          <div
-            className={`dept-meter__fill dept-meter__fill--${spendTone}`}
-            style={{ transform: `scaleX(${pct / 100})` }}
-          />
         </div>
 
         <div className="dept-spend-breakdown">
@@ -435,14 +410,8 @@ export default function DepartmentOpsPanels({
             </span>
           </div>
           <div className="dept-spend-stat">
-            <span className="dept-spend-stat__label">Circuit Breaker</span>
-            <span className={`dept-badge dept-badge--${spendTone}`}>
-              {spend.circuit_breaker_tripped
-                ? 'Paused at cap'
-                : spend.threshold_80_reached
-                ? 'Above 80% alert'
-                : 'Protected'}
-            </span>
+            <span className="dept-spend-stat__label">Governance</span>
+            <span className="dept-badge dept-badge--success">Red-Gate Active</span>
           </div>
         </div>
 
@@ -451,7 +420,7 @@ export default function DepartmentOpsPanels({
             <span className="dept-badge dept-badge--error">
               {deadLetterCount} halted loop{deadLetterCount > 1 ? 's' : ''}
             </span>
-            <span>Loop-breaker halted repeated agent event dispatch to protect spend.</span>
+            <span>Loop-breaker halted repeated agent event dispatch.</span>
           </div>
         )}
       </section>

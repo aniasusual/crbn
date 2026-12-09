@@ -79,7 +79,7 @@ export const CAPABILITY_SLOT_SPECS: CapabilitySlotSpec[] = [
     agents: ["sales"],
     providers: ["hubspot", "attio", "apollo"],
     localNative: true,
-    zeroAccountDescription: "Built-in .tools/bin/crbn-leads + .80degrees_company_state.json",
+    zeroAccountDescription: "Built-in crbn_leads tool + .80degrees/company.sqlite",
   },
   {
     slot: "social_publishing",

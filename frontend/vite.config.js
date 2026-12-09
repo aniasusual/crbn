@@ -30,7 +30,10 @@ export default defineConfig(({ mode }) => {
             if (!id.includes('node_modules')) return undefined;
             if (id.includes('three') || id.includes('@react-three')) return 'vendor-three';
             if (id.includes('framer-motion') || id.includes('gsap')) return 'vendor-motion';
-            if (id.includes('marked') || id.includes('prismjs')) return 'vendor-markdown';
+            if (id.includes('@codemirror') || id.includes('@lezer') || id.includes('/codemirror/')) {
+              return 'vendor-codemirror';
+            }
+            if (id.includes('marked')) return 'vendor-markdown';
             if (id.includes('react-dom') || id.includes('/react/') || id.includes('@headlessui')) {
               return 'vendor-react';
             }

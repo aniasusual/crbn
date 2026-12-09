@@ -7,4 +7,4 @@ Payload:
 {{payloadJson}}
 ```
 
-Act on this event for your department. If you emit a follow-up event via `.tools/bin/blackboard event-emit`, pass hop_count={{nextHop}} and correlation_id="{{correlationId}}".
+Act on this event for your department. If you emit a follow-up event via `blackboard({ action: "event_emit", topic, payload, hopCount: {{nextHop}}, correlationId: "{{correlationId}}" })`, pass `hopCount: {{nextHop}}` and `correlationId: "{{correlationId}}"`.

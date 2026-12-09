@@ -785,37 +785,49 @@
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 6px 10px;
-  border-radius: 6px;
+  padding: 7px 10px;
+  border-radius: 8px;
   border: none;
   background: var(--app-surface);
-  color: var(--ln-fg);
+  color: var(--ink);
   font-size: 12.5px;
   font-family: inherit;
   text-align: left;
   cursor: pointer;
+  transition: background 0.12s ease, box-shadow 0.12s ease;
 }
 
 .ag-elicit-option:hover {
   background: var(--app-surface-hover);
 }
 
-.ag-elicit-option.is-selected {
-  background: var(--app-surface-active);
+.ag-elicit-option.is-selected,
+.ag-elicit-option.is-selected:hover {
+  background: var(--red-subtle);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 34%, transparent);
 }
 
 .ag-elicit-keycap {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
+  width: 19px;
+  height: 19px;
+  border-radius: 5px;
   background: var(--app-surface-card);
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 10.5px;
-  color: var(--ln-fg-muted);
+  font-weight: 550;
+  color: var(--ink-2);
   flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.ag-elicit-option.is-selected .ag-elicit-keycap {
+  background: var(--user-bubble-bg);
+  color: var(--user-bubble-fg);
+  font-weight: 600;
 }
 
 .ag-dock-input {

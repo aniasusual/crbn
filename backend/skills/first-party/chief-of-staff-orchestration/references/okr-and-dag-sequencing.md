@@ -12,5 +12,5 @@
 Keep KPI values `<= 16` chars, strictly factual (never invented estimates), and source-labeled:
 - **Stage**: `Idea` / `Building` / `Live`
 - **North Star**: Verified primary metric matched to product model (or `Unconnected` until telemetry is wired)
-- **Daily Burn**: `spend_ledger` vs `daily_cap_usd`
+- **Daily Burn**: Verified `spend_ledger` total (`AI`, `Media`, `Ads`)
 - **Open Red Gates**: Pending founder approvals requiring 1-click sign-off

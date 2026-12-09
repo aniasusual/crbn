@@ -412,24 +412,20 @@ describe("Task 7 — Full 11-Agent Lifecycle Eval Suite (idea_only -> building -
       expect(health.pausedTotal).toBe(1);
       expect(dispatchedLog.sort()).toEqual(["finance", "ops"]);
 
-      // Finance / Spend Ledger: 80% threshold wakes ops & finance; 100% trips circuit breaker; 409 checkout lock holds
+      // Finance / Spend Ledger + Margin Alert event + 409 checkout lock
       dispatchedLog.length = 0;
-      const spend80 = await companyService.recordCompanySpend(tempDir, "chairpulse", {
+      const recordedSpend = await companyService.recordCompanySpend(tempDir, "chairpulse", {
         agentId: "growth",
         category: "llm",
-        amountUsd: 16.5, // 82.5% of default $20 daily cap
+        amountUsd: 16.5,
       });
-      expect(spend80.justCrossed80).toBe(true);
-      expect(spend80.summary.circuit_breaker_tripped).toBe(false);
+      expect(recordedSpend.summary.total_usd).toBe(16.5);
+      await companyService.emitProjectCompanyEvent(tempDir, "chairpulse", {
+        topic: "margin.alert",
+        producer: "finance",
+        payload: { gross_margin_pct: 42 },
+      });
       expect(dispatchedLog.sort()).toEqual(["finance", "ops"]);
-
-      const spend100 = await companyService.recordCompanySpend(tempDir, "chairpulse", {
-        agentId: "growth",
-        category: "llm",
-        amountUsd: 5.0, // $21.50 > $20 cap -> trips breaker!
-      });
-      expect(spend100.summary.circuit_breaker_tripped).toBe(true);
-
       const lock1 = await companyService.proxyBlackboardRequest(
         tempDir,
         "/tasks/task-final-check/checkout",
@@ -453,7 +449,6 @@ describe("Task 7 — Full 11-Agent Lifecycle Eval Suite (idea_only -> building -
       expect(emittedTopics.has("release_notes.published")).toBe(true);
       expect(emittedTopics.has("campaign.assets_ready")).toBe(true);
       expect(emittedTopics.has("ad.kill_switch_triggered")).toBe(true);
-      expect(emittedTopics.has("budget.threshold_80")).toBe(true);
       expect(emittedTopics.has("margin.alert")).toBe(true);
     } finally {
       agentaProvisioner.dispatchAgentTurn = origDispatch;

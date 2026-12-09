@@ -25,7 +25,6 @@ import {
 export type { AgentaSessionHint, AgentTurnDispatchResult };
 import { logCompany } from "./logger";
 import {
-  buildBlackboardCliScript,
   buildProjectContextBundle,
   COMPANY_CONTEXT_END_MARKER,
   COMPANY_CONTEXT_START_MARKER,
@@ -1721,9 +1720,13 @@ export class CompanyService {
       ? company.templateAgents
       : [];
     const seededLowerSet = new Set(existingSeededIds.map((id) => id.toLowerCase()));
+    const hasAnyProvisionedWorkflow =
+      Array.isArray(company.agents) &&
+      company.agents.some((a) => a && !a.isEngineering && a.id !== "engineering" && Boolean(a.workflowId));
     const hasUnseededNewBaseline =
-      Boolean(company.seeded) &&
-      BASELINE_COMPANY_AGENTS.some((b) => !seededLowerSet.has(b.id.toLowerCase()));
+      !hasAnyProvisionedWorkflow ||
+      (Boolean(company.seeded) &&
+        BASELINE_COMPANY_AGENTS.some((b) => !seededLowerSet.has(b.id.toLowerCase())));
 
     // If already active in the currently logged in user's organization (and all baseline IDs were seeded once), reuse it
     if (
@@ -1822,8 +1825,8 @@ export class CompanyService {
         sessionHint,
         contextBundle,
         {
-          alreadySeeded: Boolean(company.seeded),
-          previouslySeededIds: existingSeededIds,
+          alreadySeeded: Boolean(company.seeded) && hasAnyProvisionedWorkflow,
+          previouslySeededIds: hasAnyProvisionedWorkflow ? existingSeededIds : [],
         }
       );
       logCompany("Service", `ensureCompanyProvisioned outcome:`, provisionResult);
@@ -2400,43 +2403,6 @@ export class CompanyService {
     });
   }
 
-  async pauseNonCriticalAgentSchedules(
-    projectPath: string,
-    projectName: string
-  ): Promise<string[]> {
-    const paused: string[] = [];
-    try {
-      const listRes = await this.proxyTriggersRequest(
-        projectPath,
-        projectName,
-        "/schedules/query",
-        "POST",
-        {}
-      );
-      const rawSchedules =
-        isPlainRecord(listRes.data) && Array.isArray(listRes.data.schedules)
-          ? listRes.data.schedules
-          : [];
-      for (const sched of rawSchedules) {
-        if (!isPlainRecord(sched)) continue;
-        const id = typeof sched.id === "string" ? sched.id : "";
-        const status = typeof sched.status === "string" ? sched.status.toLowerCase() : "";
-        if (!id || status === "stopped" || status === "paused") continue;
-        const stopRes = await this.proxyTriggersRequest(
-          projectPath,
-          projectName,
-          `/schedules/${encodeURIComponent(id)}/stop`,
-          "POST",
-          {}
-        );
-        if (stopRes.status >= 200 && stopRes.status < 300) {
-          paused.push(id);
-        }
-      }
-    } catch {}
-    return paused;
-  }
-
   async recordCompanySpend(
     projectPath: string,
     projectName: string,
@@ -2449,45 +2415,7 @@ export class CompanyService {
       date?: string;
     }
   ) {
-    const res = await recordSpendEntry(projectPath, {
-      ...params,
-      pauseSchedulesCallback: () =>
-        this.pauseNonCriticalAgentSchedules(projectPath, projectName),
-      onBreakerTripped: (summary) => {
-        this.emitUiEvent({
-          type: "company_budget_circuit_breaker",
-          project: projectName,
-          summary,
-          timestamp: Date.now(),
-        });
-      },
-    });
-    if (res.justCrossed80 && !res.justTrippedBreaker && !res.summary.circuit_breaker_tripped) {
-      const companyFilePath = path.join(projectPath, ".80degrees_company.json");
-      if (fsSync.existsSync(companyFilePath)) {
-        try {
-          const company = JSON.parse(await fs.readFile(companyFilePath, "utf-8")) as Partial<CompanyInfo>;
-          if (this.shouldAutoTrigger(company) && company.agentaProjectId) {
-            const alertPrompt = renderPromptTemplate("runtime/budget-alert.md", {
-              totalUsd: res.summary.total_usd.toFixed(2),
-              dailyCapUsd: res.summary.daily_cap_usd.toFixed(2),
-              pctUsed: res.summary.pct_used,
-            });
-            await Promise.allSettled(
-              ["ops", "finance"].map((sub) =>
-                agentaProvisioner
-                  .dispatchAgentTurn(company.agentaProjectId!, sub, alertPrompt, {
-                    companyAgents: company.agents,
-                    authContext: { userId: company.agentaUserId, apiKey: company.agentaApiKey },
-                  })
-                  .catch(() => {})
-              )
-            );
-          }
-        } catch {}
-      }
-    }
-    return res;
+    return await recordSpendEntry(projectPath, params);
   }
 
   async getCompanyGovernanceStatus(projectPath: string) {
@@ -2527,8 +2455,6 @@ export class CompanyService {
           return;
         }
         if (!this.shouldAutoTrigger(company) || !company.agentaProjectId) return;
-        const spendSummary = await getDailySpendSummary(projectPath).catch(() => null);
-        if (spendSummary?.circuit_breaker_tripped) return;
 
         const nextHop = evt.hop_count + 1;
         const prompt = renderPromptTemplate("runtime/event-wakeup.md", {

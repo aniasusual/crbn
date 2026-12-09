@@ -141,6 +141,72 @@ ${(agent?.starterPrompts || []).map((p) => `- ${p}`).join('\n')}`;
    Main Component: AgentSpecPanel
    ========================================================================== */
 
+
+const DEFAULT_WORKSPACE_TOOLS_CATALOG = [
+  {
+    id: 'blackboard',
+    label: 'Blackboard & Events',
+    description: 'Kanban tasks, checkouts, deliverables, Red-Gate approvals, daily spend, readiness, and event bus',
+    alwaysOn: true,
+  },
+  {
+    id: 'crbn_research',
+    label: 'Market & Competitor Research',
+    description: '21-channel competitor teardowns, [E#] evidence, Reddit/HN/YouTube/ProductHunt, ad library, and SERP',
+  },
+  {
+    id: 'crbn_leads',
+    label: 'Sales Pipeline & Lead Enrichment',
+    description: 'Deduplicated ICP lead discovery, website contact/stack enrichment, and Sales Pipeline table CRUD',
+  },
+  {
+    id: 'crbn_demo',
+    label: 'Live App Demo & Inspector',
+    description: 'Inspect live DOM routes, capture Retina screenshots, and record 16:9 / 9:16 demo videos',
+  },
+  {
+    id: 'crbn_media',
+    label: 'Media & Video Studio',
+    description: 'Branded social cards, 4:5 PNG/PDF carousels, Gemini TTS/music/visuals, and story videos',
+  },
+  {
+    id: 'crbn_engineering',
+    label: 'Engineering Handoff',
+    description: 'Dispatch scoped coding and bug-fix tasks to the local Engineering Agent',
+  },
+];
+
+const ROLE_DEFAULT_WORKSPACE_TOOLS = {
+  ops: ['blackboard', 'crbn_engineering', 'crbn_research'],
+  product: ['blackboard', 'crbn_engineering', 'crbn_research'],
+  growth: [
+    'blackboard',
+    'crbn_engineering',
+    'crbn_demo',
+    'crbn_media',
+    'crbn_research',
+    'crbn_leads',
+  ],
+  sales: ['blackboard', 'crbn_research', 'crbn_leads'],
+  support: ['blackboard', 'crbn_engineering', 'crbn_research', 'crbn_demo'],
+  finance: ['blackboard'],
+  qa: ['blackboard', 'crbn_engineering', 'crbn_demo'],
+  copywriter: ['blackboard', 'crbn_research'],
+  creative: ['blackboard', 'crbn_demo', 'crbn_media'],
+  changelog: ['blackboard'],
+};
+function resolveFallbackWorkspaceTools(agentId) {
+  const key = String(agentId || 'ops').trim().toLowerCase();
+  return ROLE_DEFAULT_WORKSPACE_TOOLS[key] || ['blackboard'];
+}
+
+function TerminalBoxIcon({ size = 16 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 256 256" fill="currentColor">
+      <path d="M216,40H40A16,16,0,0,0,24,56V200a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A16,16,0,0,0,216,40Zm0,160H40V56H216V200ZM80,128,117.66,90.34a8,8,0,0,0-11.32-11.31l-43.31,43.31a8,8,0,0,0,0,11.32l43.31,43.31a8,8,0,0,0,11.32-11.31ZM192,160a8,8,0,0,1-8,8H136a8,8,0,0,1,0-16h48A8,8,0,0,1,192,160Z" />
+    </svg>
+  );
+}
 export default function AgentSpecPanel({
   agent,
   companyName,
@@ -199,8 +265,9 @@ export default function AgentSpecPanel({
       subagents: null,
       mcpServers: [],
       skills: [],
+      workspaceTools: resolveFallbackWorkspaceTools(agentId),
+      workspaceToolsCatalog: DEFAULT_WORKSPACE_TOOLS_CATALOG,
       permissionPolicy: 'allow',
-      sandboxKind: 'local',
       customSecrets: [],
       automations: [],
       files: [],
@@ -265,8 +332,13 @@ export default function AgentSpecPanel({
               ? remote.mcpServers
               : current.mcpServers || [],
             skills: Array.isArray(remote.skills) ? remote.skills : current.skills || [],
+            workspaceTools: Array.isArray(remote.workspaceTools)
+              ? remote.workspaceTools
+              : current.workspaceTools || resolveFallbackWorkspaceTools(agentId),
+            workspaceToolsCatalog: Array.isArray(remote.workspaceToolsCatalog)
+              ? remote.workspaceToolsCatalog
+              : current.workspaceToolsCatalog || DEFAULT_WORKSPACE_TOOLS_CATALOG,
             permissionPolicy: remote.permissionPolicy || current.permissionPolicy,
-            runner: remote.runner || current.runner,
             sandboxKind: remote.sandboxKind || current.sandboxKind || 'inprocess',
             customSecrets: Array.isArray(remote.customSecrets)
               ? remote.customSecrets
@@ -413,6 +485,7 @@ export default function AgentSpecPanel({
   const [openSections, setOpenSections] = useState({
     model: true,
     instructions: true,
+    workspaceTools: true,
     integrations: true,
     subagents: true,
     mcp: true,
@@ -525,8 +598,9 @@ export default function AgentSpecPanel({
     subagents: [],
     mcpServers: [],
     skills: [],
+    workspaceTools: resolveFallbackWorkspaceTools(agentId),
+    workspaceToolsCatalog: DEFAULT_WORKSPACE_TOOLS_CATALOG,
     permissionPolicy: 'allow',
-    sandboxKind: 'local',
     customSecrets: [],
     automations: [],
     files: [],
@@ -889,6 +963,119 @@ export default function AgentSpecPanel({
               </div>
             )}
           </div>
+
+          {/* 2.5 Workspace Tools Section (Built-in 80degrees Capabilities) */}
+          {(() => {
+            const catalog =
+              Array.isArray(currentSpec.workspaceToolsCatalog) &&
+              currentSpec.workspaceToolsCatalog.length > 0
+                ? currentSpec.workspaceToolsCatalog
+                : DEFAULT_WORKSPACE_TOOLS_CATALOG;
+            const enabledList = Array.isArray(currentSpec.workspaceTools)
+              ? currentSpec.workspaceTools
+              : resolveFallbackWorkspaceTools(agentId);
+            const enabledSet = new Set(['blackboard', ...enabledList]);
+            const enabledCount = catalog.filter((entry) => enabledSet.has(entry.id)).length;
+            const handleToggleWorkspaceTool = (toolId, alwaysOn) => {
+              if (alwaysOn || toolId === 'blackboard') return;
+              const nextSet = new Set(enabledSet);
+              if (nextSet.has(toolId)) {
+                nextSet.delete(toolId);
+              } else {
+                nextSet.add(toolId);
+              }
+              nextSet.add('blackboard');
+              const orderedNext = catalog
+                .map((item) => item.id)
+                .filter((id) => nextSet.has(id));
+              updateSpec({ workspaceTools: orderedNext });
+            };
+            return (
+              <div
+                className={`ag-spec-section ${openSections.workspaceTools ? 'is-open' : ''}`}
+                data-testid="agent-spec-workspace-tools-section"
+              >
+                <div className="ag-spec-section__header-row">
+                  <button
+                    type="button"
+                    className="ag-spec-section__header-main"
+                    onClick={() => toggleSection('workspaceTools')}
+                  >
+                    <span className="ag-spec-section__left">
+                      <span className="ag-spec-section__icon">
+                        <TerminalBoxIcon size={16} />
+                      </span>
+                      <span className="ag-spec-section__title">Workspace tools</span>
+                    </span>
+                  </button>
+                  <div className="ag-spec-section__right">
+                    <span className="ag-spec-section__summary">
+                      {enabledCount} of {catalog.length} enabled
+                    </span>
+                    <button
+                      type="button"
+                      className="ag-spec-section__caret-btn"
+                      onClick={() => toggleSection('workspaceTools')}
+                      aria-label="Toggle Workspace tools"
+                    >
+                      <span
+                        className={`ag-spec-section__caret ${
+                          openSections.workspaceTools ? 'is-open' : ''
+                        }`}
+                      >
+                        <CaretDownIcon size={13} />
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {openSections.workspaceTools && (
+                  <div className="ag-spec-section__body">
+                    <div className="ag-ws-tools-list">
+                      {catalog.map((item) => {
+                        const isOn = Boolean(item.alwaysOn) || enabledSet.has(item.id);
+                        const isLocked = Boolean(item.alwaysOn) || item.id === 'blackboard';
+                        return (
+                          <div
+                            key={item.id}
+                            className={`ag-ws-tool-row ${isOn ? 'is-enabled' : ''}`}
+                            data-tool-id={item.id}
+                          >
+                            <div className="ag-ws-tool-row__info">
+                              <div className="ag-ws-tool-row__title-line">
+                                <span className="ag-ws-tool-row__label">{item.label}</span>
+                                <code className="ag-ws-tool-row__slug">{item.id}</code>
+                              </div>
+                              <span className="ag-ws-tool-row__desc">{item.description}</span>
+                            </div>
+                            {isLocked ? (
+                              <span
+                                className="ag-ws-tool-row__always-on"
+                                title="Required for task coordination, deliverables, and Red-Gate approvals"
+                              >
+                                Core
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={isOn}
+                                aria-label={`Toggle ${item.label}`}
+                                className={`ag-ws-tool-switch ${isOn ? 'is-on' : ''}`}
+                                onClick={() => handleToggleWorkspaceTool(item.id, isLocked)}
+                              >
+                                <span className="ag-ws-tool-switch__thumb" />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* 3. Integrations Section */}
           <div className={`ag-spec-section ${openSections.integrations ? 'is-open' : ''}`}>

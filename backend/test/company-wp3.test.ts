@@ -247,15 +247,14 @@ describe("WP3: Binary Media Streaming, Demo Video Recorder & Branded Creative En
     expect(failedStepDemo.asset).toBeNull();
     expect(failedStepDemo.error).toContain("#nonexistent-btn");
     expect(failedStepDemo.availableElements).toEqual(['[data-testid="send-sms-btn"] (Send SMS)']);
-    // Verify `.tools/bin/crbn-demo` and `.tools/bin/crbn-media` mount and appear in creative's AGENTS.md
+    // Verify `crbn_demo` and `crbn_media` appear in creative's AGENTS.md without legacy .tools/bin scripts
     const bundle = await buildProjectContextBundle(tempDir, "chairpulse", "ChairPulse");
-    expect(bundle.mountFiles.some((f) => f.path === ".tools/bin/crbn-demo")).toBe(true);
-    expect(bundle.mountFiles.some((f) => f.path === ".tools/bin/crbn-media")).toBe(true);
+    expect(bundle.mountFiles.some((f) => f.path.startsWith(".tools/bin/"))).toBe(false);
 
     const creativeTpl = BASELINE_COMPANY_AGENTS.find((a) => a.id === "creative")!;
     const creativeMd = mergeCompanyContextIntoAgentsMd(creativeTpl, bundle);
-    expect(creativeMd).toContain(".tools/bin/crbn-demo");
-    expect(creativeMd).toContain(".tools/bin/crbn-media");
+    expect(creativeMd).toContain("crbn_demo");
+    expect(creativeMd).toContain("crbn_media");
   });
 
   test("streams binary media bytes directly from local workspace company/artifacts/ with byte-range support", async () => {

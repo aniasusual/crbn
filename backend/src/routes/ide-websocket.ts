@@ -43,7 +43,18 @@ export function createIdeWebSocketHandler(ctx: BackendRouteContext): WebSocketHa
         }
         set.add(ws);
       }
-      const bridge = new SessionBridge(send, modelsService, devServerManager);
+      const broadcastAll = (payload: Record<string, unknown>) => {
+        for (const s of activeSockets) {
+          s(payload);
+        }
+      };
+      const bridge = new SessionBridge(
+        send,
+        modelsService,
+        devServerManager,
+        projectManager,
+        broadcastAll
+      );
       ws.data.bridge = bridge;
       liveSessionBridges.add(bridge);
 
@@ -144,6 +155,29 @@ export function createIdeWebSocketHandler(ctx: BackendRouteContext): WebSocketHa
         const feedback = (data.feedback || data.reason || data.comment) as string | undefined;
         if (requestId) {
           bridge.resolvePlanProposal(requestId, approved, feedback);
+        }
+        return;
+      }
+      if (action === "deploy_credential_response") {
+        const requestId = (data.request_id || data.id) as string;
+        const cancelled = Boolean(data.cancelled);
+        const scope = data.scope === "project" ? ("project" as const) : ("global" as const);
+        const rawValues =
+          data.values && typeof data.values === "object" && !Array.isArray(data.values)
+            ? (data.values as Record<string, unknown>)
+            : {};
+        const values: Record<string, string> = {};
+        for (const [k, v] of Object.entries(rawValues)) {
+          if (typeof v === "string" && v.trim()) {
+            values[k] = v.trim();
+          }
+        }
+        if (requestId) {
+          bridge.resolveDeployCredentialRequest(requestId, {
+            cancelled,
+            scope,
+            values,
+          });
         }
         return;
       }
@@ -717,6 +751,54 @@ export function createIdeWebSocketHandler(ctx: BackendRouteContext): WebSocketHa
             }
             return;
           }
+          if (action === "deploy_project") {
+            const modeRaw = typeof data.mode === "string" ? data.mode.trim().toLowerCase() : "initial";
+            const customDomain =
+              typeof data.custom_domain === "string"
+                ? data.custom_domain.trim()
+                : typeof data.customDomain === "string"
+                ? data.customDomain.trim()
+                : "";
+            const modelName = data.model as string | undefined;
+            if (modelName) {
+              await bridge.setModel(modelName);
+            }
+            const explicitEffort =
+              typeof data.reasoning_effort === "string" && data.reasoning_effort.trim()
+                ? data.reasoning_effort.trim()
+                : undefined;
+            const effectiveEffort = await modelsService.resolveEffectiveReasoningEffort(
+              modelName || bridge.getActiveModel(),
+              explicitEffort
+            );
+            if (effectiveEffort) {
+              await bridge.setReasoningEffort(effectiveEffort);
+            }
+
+            let slashCmd = "/deploy";
+            let displayLabel = "Deploy application";
+            if (modeRaw === "redeploy") {
+              slashCmd = "/deploy redeploy";
+              displayLabel = "Redeploy latest changes";
+            } else if (modeRaw === "reconfigure") {
+              slashCmd = "/deploy reconfigure";
+              displayLabel = "Configure deployment platform";
+            } else if (modeRaw === "custom_domain" && customDomain) {
+              slashCmd = `/deploy domain ${customDomain}`;
+              displayLabel = `Connect custom domain ${customDomain}`;
+            } else if (modeRaw === "verify_domain") {
+              slashCmd = customDomain
+                ? `/deploy verify-domain ${customDomain}`
+                : "/deploy verify-domain current";
+              displayLabel = customDomain
+                ? `Verify custom domain ${customDomain}`
+                : "Verify custom domain DNS & SSL";
+            }
+
+            await bridge.prompt(slashCmd, { displayText: displayLabel });
+            return;
+          }
+
 
           const promptText = (data.prompt as string)?.trim() || "";
           const rawImages = Array.isArray(data.images) ? (data.images as unknown[]) : [];

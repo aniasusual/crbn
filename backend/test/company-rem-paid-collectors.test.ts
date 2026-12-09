@@ -2,7 +2,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { getDailySpendSummary, recordSpendEntry } from "../src/company/governance-service";
+import { getDailySpendSummary } from "../src/company/governance-service";
 import type { RemCollectorContext } from "../src/company/rem/collectors-free";
 import {
   appStoreLinkStats,
@@ -28,7 +28,7 @@ describe("REM Phase 2.3 — Hybrid ScrapeCreators Key Resolver, Atomic Credit Ca
     await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
   });
 
-  test("resolves Vault key ahead of Platform key, falls back to 0-key mode, and blocks Platform key when spend circuit breaker is tripped", async () => {
+  test("resolves Vault key ahead of Platform key and falls back to 0-key mode", async () => {
     // 1. Neither key -> 0-key free mode
     const none = await resolveScrapeCreatorsCredentials({
       projectPath: tempDir,
@@ -57,19 +57,6 @@ describe("REM Phase 2.3 — Hybrid ScrapeCreators Key Resolver, Atomic Credit Ca
     });
     expect(vault).toEqual({ apiKey: "vault_sc_key_999", source: "vault" });
 
-    // 4. Platform key is blocked if daily spend circuit breaker is tripped
-    await fs.unlink(path.join(vaultDir, "SECRETS.env"));
-    await recordSpendEntry(tempDir, {
-      agentId: "growth",
-      category: "llm",
-      amountUsd: 25,
-      detail: "trip cap",
-    });
-    const blocked = await resolveScrapeCreatorsCredentials({
-      projectPath: tempDir,
-      env: { CRBN_SCRAPECREATORS_API_KEY: "plat_sc_key" },
-    });
-    expect(blocked).toEqual({ apiKey: null, source: "none", blockedBySpendCap: true });
   });
 
   test("enforces atomic credit ceiling under concurrent Promise.all calls, caches for 24h, and records platform spend", async () => {

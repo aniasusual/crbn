@@ -8,6 +8,10 @@ import { forwardAgentaJson, type AgentaServiceAuth } from "./company-agenta-prox
 import type { CompanyAgentSummary } from "./company-service";
 import { mergeDefaultAgentSkills } from "./company-skills";
 import {
+  resolveAgentAllowedDomainTools,
+  WORKSPACE_TOOLS_CATALOG,
+} from "./company-tools-domain";
+import {
   canonicalizeCrbnGatewayModelId,
   composeCrbnGatewayLlmConfig,
   ensureProjectCrbnGatewaySynced,
@@ -399,6 +403,11 @@ export async function getCompanyAgentSpec(params: {
           BASELINE_COMPANY_AGENTS.find((b) => b.id === (agentEntry?.id || agentId).toLowerCase())
             ?.defaultSkills
         ),
+    workspaceTools: resolveAgentAllowedDomainTools(
+      agentEntry?.id || agentId,
+      savedSpec.workspaceTools
+    ),
+    workspaceToolsCatalog: WORKSPACE_TOOLS_CATALOG,
     permissionPolicy: resolvedPolicy,
     runner:
       savedSpec.runner && typeof savedSpec.runner === "object"
@@ -528,6 +537,12 @@ export async function updateCompanyAgentSpec(params: {
         return null;
       })
       .filter(Boolean);
+  }
+  if ("workspaceTools" in cleanPatch) {
+    cleanPatch.workspaceTools = resolveAgentAllowedDomainTools(
+      agentId,
+      cleanPatch.workspaceTools
+    );
   }
   const existingSpec = company.agentSpecs[agentId] || {};
   const nextSpec: Record<string, unknown> = {
@@ -727,10 +742,30 @@ export async function updateCompanyAgentSpec(params: {
               : {};
           const prevAgentsMd =
             typeof prevInstructionsObj.agents_md === "string" ? prevInstructionsObj.agents_md : "";
+          const effectiveWorkspaceTools = resolveAgentAllowedDomainTools(
+            agentEntry?.id || agentId,
+            nextSpec.workspaceTools
+          );
           let committedAgentsMd: string | undefined;
-          if (typeof nextSpec.agentsMd === "string") {
-            if (nextSpec.agentsMd.includes(COMPANY_CONTEXT_START_MARKER)) {
-              committedAgentsMd = nextSpec.agentsMd;
+          if (typeof nextSpec.agentsMd === "string" || "workspaceTools" in cleanPatch) {
+            const baseSourceMd =
+              typeof nextSpec.agentsMd === "string"
+                ? nextSpec.agentsMd
+                : (() => {
+                    const sIdx = prevAgentsMd.indexOf(COMPANY_CONTEXT_START_MARKER);
+                    const eIdx = prevAgentsMd.indexOf(COMPANY_CONTEXT_END_MARKER);
+                    if (sIdx >= 0 && eIdx >= sIdx) {
+                      return (
+                        prevAgentsMd.slice(0, sIdx) +
+                        prevAgentsMd.slice(eIdx + COMPANY_CONTEXT_END_MARKER.length)
+                      )
+                        .replace(/^(?:\s*---\s*)+/, "")
+                        .trim();
+                    }
+                    return prevAgentsMd.trim();
+                  })();
+            if (baseSourceMd.includes(COMPANY_CONTEXT_START_MARKER)) {
+              committedAgentsMd = baseSourceMd;
             } else {
               const ctxBundle = await buildProjectContextBundle(
                 projectPath,
@@ -749,22 +784,20 @@ export async function updateCompanyAgentSpec(params: {
                     description: agentEntry?.role,
                   },
                   ctxBundle,
-                  nextSpec.agentsMd
+                  baseSourceMd,
+                  undefined,
+                  effectiveWorkspaceTools
                 );
               } else {
-                const sIdx = prevAgentsMd.indexOf(COMPANY_CONTEXT_START_MARKER);
-                const eIdx = prevAgentsMd.indexOf(COMPANY_CONTEXT_END_MARKER);
-                const prevCtxBlock =
-                  sIdx >= 0 && eIdx >= sIdx
-                    ? prevAgentsMd.slice(sIdx, eIdx + COMPANY_CONTEXT_END_MARKER.length).trim()
-                    : `${COMPANY_CONTEXT_START_MARKER}\n<!-- CRBN_AGENT_IDENTITY: ${JSON.stringify({
-                        project: projectName,
-                        role: agentEntry?.id || agentId,
-                        workflowId,
-                        name: agentEntry?.name || agentId,
-                      })} -->\n${COMPANY_CONTEXT_END_MARKER}`;
-                committedAgentsMd = nextSpec.agentsMd.trim()
-                  ? `${nextSpec.agentsMd.trim()}\n\n---\n\n${prevCtxBlock}`
+                const prevCtxBlock = `${COMPANY_CONTEXT_START_MARKER}\n<!-- CRBN_AGENT_IDENTITY: ${JSON.stringify({
+                  project: projectName,
+                  role: agentEntry?.id || agentId,
+                  workflowId,
+                  name: agentEntry?.name || agentId,
+                  tools: effectiveWorkspaceTools,
+                })} -->\n${COMPANY_CONTEXT_END_MARKER}`;
+                committedAgentsMd = baseSourceMd
+                  ? `${baseSourceMd}\n\n---\n\n${prevCtxBlock}`
                   : prevCtxBlock;
               }
             }

@@ -3,20 +3,11 @@ import * as path from "node:path";
 
 const rootCache = new Map<string, string>();
 const rawPromptCache = new Map<string, string>();
-const rawCliScriptCache = new Map<string, string>();
-
-export function resolveBackendResourceRoot(subdir: "prompts" | "skills" | "cli-bin"): string {
+export function resolveBackendResourceRoot(subdir: "prompts" | "skills"): string {
   const cached = rootCache.get(subdir);
   if (cached) return cached;
 
   const candidates = [
-    ...(subdir === "cli-bin"
-      ? [
-          path.resolve(import.meta.dir, "../company/cli-bin"),
-          path.resolve(process.cwd(), "src/company/cli-bin"),
-          path.resolve(process.cwd(), "backend/src/company/cli-bin"),
-        ]
-      : []),
     path.resolve(import.meta.dir, "..", subdir),
     path.resolve(import.meta.dir, "../..", subdir),
     path.resolve(import.meta.dir, "../../..", subdir),
@@ -98,49 +89,4 @@ export function renderCustomAgentInstructions(params: {
     agentRole: params.role,
     projectName: params.projectName,
   });
-}
-
-export function readCliScriptAsset(fileName: string): string {
-  const normalized = path.posix.basename(fileName.replace(/\\/g, "/"));
-  const cached = rawCliScriptCache.get(normalized);
-  if (cached !== undefined) return cached;
-
-  const root = resolveBackendResourceRoot("cli-bin");
-  const absPath = path.resolve(root, normalized);
-  if (!absPath.startsWith(root + path.sep)) {
-    throw new Error(`CLI script path escapes cli-bin root: ${fileName}`);
-  }
-  const content = fs.readFileSync(absPath, "utf-8");
-  rawCliScriptCache.set(normalized, content);
-  return content;
-}
-
-export function renderCliExecutable(
-  scriptFileName: string,
-  headerComment: string,
-  config: Record<string, unknown>
-): string {
-  const jsSource = readCliScriptAsset(scriptFileName).trimEnd();
-  const escapedConfig = JSON.stringify(config).replace(/'/g, "'\\''");
-  return [
-    "#!/bin/sh",
-    `# ${headerComment}`,
-    'export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.bun/bin:$PATH"',
-    `export CRBN_CLI_CONFIG_JSON='${escapedConfig}'`,
-    'NODE_BIN="$(command -v node || true)"',
-    'if [ -n "$NODE_BIN" ]; then',
-    "  exec \"$NODE_BIN\" --input-type=module - -- \"$@\" <<'EOF_CRBN_CLI'",
-    jsSource,
-    "EOF_CRBN_CLI",
-    "fi",
-    'BUN_BIN="$(command -v bun || true)"',
-    'if [ -n "$BUN_BIN" ]; then',
-    "  exec \"$BUN_BIN\" - -- \"$@\" <<'EOF_CRBN_CLI'",
-    jsSource,
-    "EOF_CRBN_CLI",
-    "fi",
-    `echo "Error: node or bun runtime required for ${scriptFileName}" >&2`,
-    "exit 1",
-    "",
-  ].join("\n");
 }

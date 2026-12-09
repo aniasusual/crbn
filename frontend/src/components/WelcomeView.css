@@ -581,9 +581,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  width: 30px;
   height: 30px;
-  padding: 0 10px;
+  padding: 0;
   background: var(--app-surface);
   border: none;
   border-radius: 9999px;
@@ -683,7 +683,7 @@
 .degrees-composer__toolbar-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
   margin-left: auto;
 }
 

@@ -2305,7 +2305,7 @@ export class AgentaProvisioner {
         agentName: agentMeta.name,
         agentInitials: agentMeta.initials,
         workflowId,
-        sessionId: sessionId || `sess_${workflowId.slice(0, 8)}`,
+        sessionId: sessionId || `auto_${agentMeta.id}_${workflowId.slice(0, 8)}`,
         turnId: `turn_${Date.now()}`,
       };
     }
@@ -2395,57 +2395,16 @@ export class AgentaProvisioner {
         error: `No model selected for ${agentMeta.name}. Choose a model in agent configuration first.`,
       };
     }
-    // 2. Resolve most recent session_id for this agent workflow if not explicitly provided
+    // 2. Session isolation: NEVER hijack the user's active human chat thread for automated background
+    // dispatches (events, milestones, blackboard auto-triggers). Only continue an existing session when
+    // the caller explicitly passes `options.sessionId` (e.g. an in-session approval continuation).
     if (!sessionId) {
-      try {
-        const sessRes = await fetch(
-          `${this.apiUrl}/sessions/query?project_id=${encodeURIComponent(agentaProjectId)}`,
-          {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-              turn_references: [{ key: "workflow", id: workflowId }],
-              include_ended: true,
-              windowing: { limit: 1, order: "descending" },
-            }),
-            signal: AbortSignal.timeout(3000),
-          }
-        );
-        if (sessRes.ok) {
-          const sessData = (await sessRes.json()) as {
-            sessions?: Array<{ session_id?: string }>;
-          };
-          const latestSessId = sessData.sessions?.[0]?.session_id;
-          if (latestSessId && validSessionRe.test(latestSessId)) {
-            sessionId = latestSessId;
-          }
-        }
-      } catch {}
-
-      // Fallback to Postgres session_streams lookup (captures private web UI sessions hidden from ApiKey queries)
-      if (!sessionId && isPostgresConfigured()) {
-        try {
-          const dbCore = getCoreDb();
-          const refFilter = JSON.stringify([{ key: "workflow", id: workflowId }]);
-          const streamRows = (await dbCore`
-            SELECT session_id
-            FROM session_streams
-            WHERE project_id = ${agentaProjectId}
-              AND deleted_at IS NULL
-              AND archived_at IS NULL
-              AND "references" @> ${refFilter}::jsonb
-            ORDER BY turn_started_at DESC NULLS LAST, updated_at DESC NULLS LAST, created_at DESC
-            LIMIT 1
-          `) as unknown as Array<{ session_id?: string }>;
-          const dbSessId = streamRows?.[0]?.session_id;
-          if (dbSessId && validSessionRe.test(dbSessId)) {
-            sessionId = dbSessId;
-          }
-        } catch {}
-      }
-    }
-
-    if (sessionId && isPostgresConfigured() && authHeader.startsWith("ApiKey ")) {
+      const safeRoleSlug = (agentMeta.id || "agent")
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, "")
+        .slice(0, 24) || "agent";
+      sessionId = `auto_${safeRoleSlug}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    } else if (isPostgresConfigured() && authHeader.startsWith("ApiKey ")) {
       try {
         const dbCore = getCoreDb();
         await dbCore`
@@ -2457,11 +2416,6 @@ export class AgentaProvisioner {
         `;
       } catch {}
     }
-
-    if (!sessionId) {
-      sessionId = crypto.randomUUID();
-    }
-
     // 3. Dispatch background turn via /services/agent/v0/invoke
     // IMPORTANT: Agenta's apply_invoke_prelude forbids passing both `application` and `workflow` in references
     // ("Competing execution target references are not allowed"). Send strictly `workflow*` references.
@@ -2497,26 +2451,19 @@ export class AgentaProvisioner {
     for (const baseInvokeUrl of invokeCandidates) {
       const url = `${baseInvokeUrl}?project_id=${encodeURIComponent(agentaProjectId)}`;
       try {
-        let invokeRes = await fetch(url, {
-          method: "POST",
-          headers: {
-            Authorization: authHeader,
-            "Content-Type": "application/json",
-            Accept: "text/event-stream",
-            "Idempotency-Key": `crbn-turn-${crypto.randomUUID()}`,
-          },
-          body: JSON.stringify(buildInvokeBody(sessionId)),
-          signal: AbortSignal.timeout(6000),
-        });
+        const connectCtrl = new AbortController();
+        let connectTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+          connectCtrl.abort(new Error("Agenta invoke admission timed out after 8000ms"));
+        }, 8000);
+        const clearConnectTimer = () => {
+          if (connectTimer !== null) {
+            clearTimeout(connectTimer);
+            connectTimer = null;
+          }
+        };
 
-        // If the session was cached in Redis as private for a browser-only owner, retry with a fresh project-visible sessionId
-        if (invokeRes.status === 404 && authHeader.startsWith("ApiKey ")) {
-          const fallbackSessionId = crypto.randomUUID();
-          logCompany(
-            "Provisioner",
-            `Session ${sessionId} returned 404 under ApiKey auth; retrying dispatch on fresh session ${fallbackSessionId}`
-          );
-          sessionId = fallbackSessionId;
+        let invokeRes: Response;
+        try {
           invokeRes = await fetch(url, {
             method: "POST",
             headers: {
@@ -2526,11 +2473,50 @@ export class AgentaProvisioner {
               "Idempotency-Key": `crbn-turn-${crypto.randomUUID()}`,
             },
             body: JSON.stringify(buildInvokeBody(sessionId)),
-            signal: AbortSignal.timeout(6000),
+            signal: connectCtrl.signal,
           });
+        } catch (fetchErr) {
+          clearConnectTimer();
+          throw fetchErr;
+        }
+
+        // If an explicit session was cached in Redis as private for a browser-only owner, retry with a fresh automation sessionId
+        if (invokeRes.status === 404 && authHeader.startsWith("ApiKey ")) {
+          clearConnectTimer();
+          const safeRoleSlug = (agentMeta.id || "agent")
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]/g, "")
+            .slice(0, 24) || "agent";
+          const fallbackSessionId = `auto_${safeRoleSlug}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+          logCompany(
+            "Provisioner",
+            `Session ${sessionId} returned 404 under ApiKey auth; retrying dispatch on fresh session ${fallbackSessionId}`
+          );
+          sessionId = fallbackSessionId;
+          const retryCtrl = new AbortController();
+          connectTimer = setTimeout(() => {
+            retryCtrl.abort(new Error("Agenta invoke retry timed out after 8000ms"));
+          }, 8000);
+          try {
+            invokeRes = await fetch(url, {
+              method: "POST",
+              headers: {
+                Authorization: authHeader,
+                "Content-Type": "application/json",
+                Accept: "text/event-stream",
+                "Idempotency-Key": `crbn-turn-${crypto.randomUUID()}`,
+              },
+              body: JSON.stringify(buildInvokeBody(sessionId)),
+              signal: retryCtrl.signal,
+            });
+          } catch (retryErr) {
+            clearConnectTimer();
+            throw retryErr;
+          }
         }
 
         if (invokeRes.status === 202) {
+          clearConnectTimer();
           logCompany(
             "Provisioner",
             `Queued turn for agent ${agentMeta.name} (${workflowId}) on busy session ${sessionId}`
@@ -2553,21 +2539,47 @@ export class AgentaProvisioner {
             const reader = invokeRes.body.getReader();
             const decoder = new TextDecoder();
             let buffer = "";
+            let releaseBackgroundDrain = false;
             try {
-              const readDeadline = Date.now() + 3000;
+              const readDeadline = Date.now() + 4000;
               while (Date.now() < readDeadline) {
                 const { done, value } = await reader.read();
-                if (done) break;
+                if (done) {
+                  clearConnectTimer();
+                  break;
+                }
                 buffer += decoder.decode(value, { stream: true });
                 if (buffer.includes("data:")) {
+                  clearConnectTimer();
                   const match = buffer.match(/"turnId"\s*:\s*"([^"]+)"/);
                   if (match?.[1]) turnId = match[1];
+                  releaseBackgroundDrain = true;
                   break;
                 }
               }
             } catch {} finally {
-              reader.cancel().catch(() => {});
+              clearConnectTimer();
+              if (releaseBackgroundDrain) {
+                // Drain remaining SSE bytes quietly in background instead of cancelling mid-turn,
+                // so Agenta's runner never sees `clientDisconnected = true` (`no-park:end_turn`)!
+                void (async () => {
+                  try {
+                    while (true) {
+                      const { done } = await reader.read();
+                      if (done) break;
+                    }
+                  } catch {} finally {
+                    try {
+                      reader.releaseLock();
+                    } catch {}
+                  }
+                })();
+              } else {
+                reader.cancel().catch(() => {});
+              }
             }
+          } else {
+            clearConnectTimer();
           }
           logCompany(
             "Provisioner",

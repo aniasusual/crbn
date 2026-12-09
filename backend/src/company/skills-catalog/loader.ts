@@ -8,7 +8,7 @@ import {
   type InlineAgentSkill,
   type InlineAgentSkillFile,
   type InlineSkillValidationResult,
-} from "../company-skills";
+} from "./skill-validator";
 import { getSkillsRoot } from "../../prompts/loader";
 
 const LOCAL_DESCRIPTION_MAX = 1024;

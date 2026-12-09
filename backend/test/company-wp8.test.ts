@@ -53,7 +53,7 @@ describe("WP8 Polish (Phases A-D): LLM Metering, Persisted Mount Cache, Event Au
     expect(responsesApiUsage?.totalTokens).toBe(60_000);
   });
 
-  test("materializes local workspace context and CLI tools directly into company/ and .80degrees/tools/bin/", async () => {
+  test("materializes local workspace context into company/ without legacy .80degrees/tools/bin scripts", async () => {
     await fs.writeFile(path.join(tempDir, "index.html"), "<html><title>ChairPulse</title></html>", "utf-8");
     await companyService.ensureLocalWorkspaceReady(tempDir, "chairpulse");
 
@@ -61,9 +61,7 @@ describe("WP8 Polish (Phases A-D): LLM Metering, Persisted Mount Cache, Event Au
     expect(fsSync.existsSync(path.join(tempDir, "company", "COMPANY.md"))).toBe(true);
     expect(fsSync.existsSync(path.join(tempDir, "company", "CODEBASE_MAP.md"))).toBe(false);
     expect(fsSync.existsSync(path.join(tempDir, "company", "GIT_HISTORY.md"))).toBe(false);
-    expect(fsSync.existsSync(path.join(tempDir, ".80degrees", "tools", "bin", "blackboard"))).toBe(true);
-    expect(fsSync.existsSync(path.join(tempDir, ".80degrees", "tools", "bin", "crbn-release"))).toBe(true);
-    expect(fsSync.existsSync(path.join(tempDir, ".80degrees", "tools", "bin", "crbn-project"))).toBe(false);
+    expect(fsSync.existsSync(path.join(tempDir, ".80degrees", "tools"))).toBe(false);
   });
 
   test("Phase 1 Explore (inspectLiveAppRoute) -> Phase 2 Direct & Record (Hook+Playwright+CTA) -> Phase 3 Keyframes", async () => {
@@ -151,9 +149,6 @@ describe("WP8 Polish (Phases A-D): LLM Metering, Persisted Mount Cache, Event Au
       "full-director-demo-keyframe-end.png",
     ]);
 
-    // Verify `.tools/bin/blackboard` includes `event-emit` and `.tools/bin/crbn-demo` includes `inspect`
-    const bbCli = String(bundle.mountFiles.find((f) => f.path === ".tools/bin/crbn-demo")?.content || "");
-    expect(bbCli).toContain('if (op === "inspect")');
   });
 
   test("event-bus auto-dispatches subscribed agents and scheduled ad health check emits ad.kill_switch_triggered", async () => {
@@ -193,7 +188,7 @@ describe("WP8 Polish (Phases A-D): LLM Metering, Persisted Mount Cache, Event Au
       // ad.kill_switch_triggered subscribers (`ops`, `finance`) were automatically woken!
       expect(dispatchedAgents.sort()).toEqual(["finance", "ops"]);
 
-      // Verify circuit breaker prevents auto-dispatch once daily_cap_usd is reached
+      // Verify spend_ledger records LLM spend and event-bus continues dispatching subscribers
       dispatchedAgents.length = 0;
       await companyService.recordCompanySpend(tempDir, "chairpulse", {
         agentId: "growth",
@@ -201,14 +196,14 @@ describe("WP8 Polish (Phases A-D): LLM Metering, Persisted Mount Cache, Event Au
         amountUsd: 25,
       });
       const summary = await getDailySpendSummary(tempDir);
-      expect(summary.circuit_breaker_tripped).toBe(true);
+      expect(summary.total_usd).toBe(25);
 
       await companyService.emitProjectCompanyEvent(tempDir, "chairpulse", {
         topic: "campaign.assets_ready",
         producer: "creative",
         payload: { path: "demo.mp4" },
       });
-      expect(dispatchedAgents).toEqual([]);
+      expect(dispatchedAgents.sort()).toEqual(["copywriter", "growth"]);
     } finally {
       agentaProvisioner.dispatchAgentTurn = origDispatch;
       if (origAuto !== undefined) process.env.CRBN_AUTO_TRIGGER_AGENTS = origAuto;

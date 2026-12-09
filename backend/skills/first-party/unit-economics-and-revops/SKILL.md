@@ -14,5 +14,5 @@ Protect runway and unit margins by joining verified revenue/pricing rules agains
 2. **Audit Per-Unit Gross Margin & Cost Risk (`references/saas-margins-and-dunning.md`)**:
    - When pricing tiers and variable AI/media/API calls exist in code, flag any uncapped tier where heavy usage can push gross margin negative, and propose concrete quota/cap guardrails for `product` / `engineering`.
 3. **Audit Payment Security & Recovery Controls**:
-   - Verify webhook signature checks, idempotency on payment events, refund/dunning handling (where applicable to the billing model), and `daily_cap_usd` guardrails.
+   - Verify webhook signature checks, idempotency on payment events, and refund/dunning handling (where applicable to the billing model).
    - Save factual deliverables under `company/artifacts/finance/`, update `company/dashboards/finance.json` only with verified data, and queue any `refund` or `billing_mutation` via `blackboard` `approval_request`.

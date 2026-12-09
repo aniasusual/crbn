@@ -133,6 +133,85 @@ function clampLimit(limit?: number, fallback = 10): number {
   return Math.min(25, Math.floor(n));
 }
 
+function buildPullPushSubQueries(rawQuery: string): string[] {
+  const cleaned = rawQuery.replace(/[()"]/g, " ").replace(/\s+/g, " ").trim();
+  if (!cleaned) return [];
+  const orParts = cleaned
+    .split(/\s+OR\s+/i)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (orParts.length > 1) return orParts.slice(0, 3);
+  const words = cleaned.split(" ").filter((w) => w.length >= 2);
+  if (words.length <= 2) return [cleaned];
+  return [cleaned, words.slice(0, 2).join(" "), `${words[0]} ${words[words.length - 1]}`];
+}
+
+async function searchRedditViaPullPush(
+  query: string,
+  limit: number,
+  fetchFn: typeof fetch
+): Promise<ResearchResultItem[]> {
+  const subQueries = buildPullPushSubQueries(query);
+  const items: ResearchResultItem[] = [];
+  const seen = new Set<string>();
+
+  const batches = await Promise.all(
+    subQueries.map(async (sq) => {
+      const ppUrl = `https://api.pullpush.io/reddit/search/submission/?q=${encodeURIComponent(
+        sq
+      )}&size=${limit}&sort=desc&sort_type=created_utc`;
+      const ppRes = await fetchFn(ppUrl, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(25_000),
+      }).catch(() => null);
+      if (!ppRes || !ppRes.ok) return [];
+      const ppJson = (await ppRes.json().catch(() => null)) as {
+        data?: Array<{
+          title?: string;
+          permalink?: string;
+          url?: string;
+          selftext?: string;
+          subreddit?: string;
+          author?: string;
+          score?: number;
+          num_comments?: number;
+          created_utc?: number;
+        }>;
+      } | null;
+      return ppJson?.data ?? [];
+    })
+  );
+
+  for (const batch of batches) {
+    for (const d of batch) {
+      if (!d?.title) continue;
+      const permalink = d.permalink
+        ? d.permalink.startsWith("http")
+          ? d.permalink
+          : `https://www.reddit.com${d.permalink}`
+        : d.url || "";
+      if (!permalink || seen.has(permalink)) continue;
+      seen.add(permalink);
+      items.push({
+        source: "reddit",
+        title: d.title.trim(),
+        url: permalink,
+        snippet: (d.selftext || "").replace(/\s+/g, " ").trim().slice(0, 320),
+        author: d.author,
+        subreddit: d.subreddit ? `r/${d.subreddit}` : undefined,
+        score: typeof d.score === "number" ? d.score : undefined,
+        comment_count: typeof d.num_comments === "number" ? d.num_comments : undefined,
+        published_at:
+          typeof d.created_utc === "number"
+            ? new Date(d.created_utc * 1000).toISOString()
+            : undefined,
+      });
+      if (items.length >= limit) return items;
+    }
+  }
+  return items;
+}
+
 export async function searchReddit(
   query: string,
   options?: { limit?: number; includeComments?: boolean; fetchImpl?: typeof fetch }
@@ -141,15 +220,45 @@ export async function searchReddit(
   const limit = clampLimit(options?.limit, 10);
   const url = `https://www.reddit.com/search.json?q=${encodeURIComponent(query)}&sort=relevance&t=year&limit=${limit}`;
 
-  const res = await fetchFn(url, {
-    headers: {
-      "User-Agent": DEFAULT_USER_AGENT,
-      Accept: "application/json",
-    },
-    signal: AbortSignal.timeout(8000),
-  });
-  if (!res.ok) {
-    throw new Error(`Reddit research query failed (HTTP ${res.status}).`);
+  let res: Response | null = null;
+  try {
+    res = await fetchFn(url, {
+      headers: {
+        "User-Agent": DEFAULT_USER_AGENT,
+        Accept: "application/json",
+      },
+      signal: AbortSignal.timeout(6000),
+    });
+  } catch {
+    res = null;
+  }
+
+  if (!res || !res.ok) {
+    if (options?.fetchImpl) {
+      throw new Error(`Reddit research query failed (HTTP ${res?.status ?? 0}).`);
+    }
+    const ppItems: ResearchResultItem[] = await searchRedditViaPullPush(
+      query,
+      limit,
+      fetchFn
+    ).catch(() => []);
+    if (ppItems.length >= Math.min(3, limit)) {
+      return ppItems.slice(0, limit);
+    }
+    const serpFallback = await searchSerp(`site:reddit.com ${query}`, { limit }).catch(() => []);
+    const seen = new Set(ppItems.map((i) => i.url));
+    for (const s of serpFallback) {
+      if (!/reddit\.com\//i.test(s.url) || seen.has(s.url)) continue;
+      seen.add(s.url);
+      const subMatch = s.url.match(/reddit\.com\/r\/([^/]+)/i);
+      ppItems.push({
+        ...s,
+        source: "reddit",
+        ...(subMatch?.[1] ? { subreddit: `r/${subMatch[1]}` } : {}),
+      });
+      if (ppItems.length >= limit) break;
+    }
+    return ppItems;
   }
 
   const json = (await res.json()) as {
@@ -324,6 +433,56 @@ export async function searchYouTube(
   return items;
 }
 
+function decodeXmlEntities(raw: string): string {
+  return raw
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .trim();
+}
+
+async function searchSerpViaBingRss(
+  query: string,
+  limit: number,
+  fetchFn: typeof fetch
+): Promise<ResearchResultItem[]> {
+  const rssUrl = `https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss&setlang=en-US&cc=US&count=${limit}`;
+  const rssRes = await fetchFn(rssUrl, {
+    headers: {
+      "User-Agent": "Mozilla/5.0",
+      Accept: "application/rss+xml,application/xml,text/xml",
+    },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!rssRes.ok) return [];
+  const xml = await rssRes.text();
+  const items: ResearchResultItem[] = [];
+  const seen = new Set<string>();
+  for (const m of xml.matchAll(/<item>([\s\S]*?)<\/item>/gi)) {
+    const block = m[1] || "";
+    const title = stripHtmlTags(decodeXmlEntities(block.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || ""));
+    const link = decodeXmlEntities(block.match(/<link>([\s\S]*?)<\/link>/i)?.[1] || "");
+    const desc = stripHtmlTags(
+      decodeXmlEntities(block.match(/<description>([\s\S]*?)<\/description>/i)?.[1] || "")
+    );
+    const pubDate = decodeXmlEntities(block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i)?.[1] || "");
+    if (!title || !/^https?:\/\//i.test(link) || seen.has(link)) continue;
+    seen.add(link);
+    items.push({
+      source: "serp",
+      title,
+      url: link,
+      snippet: desc.slice(0, 320),
+      ...(pubDate ? { published_at: pubDate } : {}),
+    });
+    if (items.length >= limit) break;
+  }
+  return items;
+}
+
 export async function searchSerp(
   query: string,
   options?: { limit?: number; fetchImpl?: typeof fetch }
@@ -340,7 +499,10 @@ export async function searchSerp(
     signal: AbortSignal.timeout(8000),
   });
   if (!res.ok) {
-    throw new Error(`SERP research query failed (HTTP ${res.status}).`);
+    if (options?.fetchImpl) {
+      throw new Error(`SERP research query failed (HTTP ${res.status}).`);
+    }
+    return await searchSerpViaBingRss(query, limit, fetchFn);
   }
   const html = await res.text();
 
@@ -373,6 +535,10 @@ export async function searchSerp(
       url: href,
       snippet: stripHtmlTags(rawSnippet).slice(0, 320),
     });
+  }
+
+  if (items.length === 0 && !options?.fetchImpl) {
+    return await searchSerpViaBingRss(query, limit, fetchFn);
   }
 
   return items;

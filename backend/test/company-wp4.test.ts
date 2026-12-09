@@ -295,33 +295,16 @@ describe("WP4: Social/Ad-Library Research CLI & Deduplicated ICP Leads Store", (
     }
   });
 
-  test("mounts .tools/bin/crbn-research + crbn-leads, syncs leads.json snapshot, and executes seo-audit CLI offline", async () => {
+  test("syncs leads.json snapshot and documents structured crbn_research + crbn_leads in AGENTS.md", async () => {
     await upsertLeads(tempDir, [{ company: "Oakridge Dental", domain: "oakridgedental.io", icp_score: 82 }]);
     const bundle = await buildProjectContextBundle(tempDir, "chairpulse", "ChairPulse");
 
-    expect(bundle.mountFiles.some((f) => f.path === ".tools/bin/crbn-research")).toBe(true);
-    expect(bundle.mountFiles.some((f) => f.path === ".tools/bin/crbn-leads")).toBe(true);
+    expect(bundle.mountFiles.some((f) => f.path.startsWith(".tools/bin/"))).toBe(false);
     expect(bundle.mountFiles.some((f) => f.path === "company/artifacts/sales/leads.json")).toBe(true);
 
     const growthTpl = BASELINE_COMPANY_AGENTS.find((a) => a.id === "growth")!;
     const salesTpl = BASELINE_COMPANY_AGENTS.find((a) => a.id === "sales")!;
-    expect(mergeCompanyContextIntoAgentsMd(growthTpl, bundle)).toContain(".tools/bin/crbn-research");
-    expect(mergeCompanyContextIntoAgentsMd(salesTpl, bundle)).toContain(".tools/bin/crbn-leads");
-
-    // Run `.tools/bin/crbn-research seo-audit` directly in a subprocess against company/PRODUCT_TRUTH.json
-    const sandboxDir = path.join(tempDir, ".sandbox");
-    await fs.mkdir(path.join(sandboxDir, "company"), { recursive: true });
-    const truthFile = bundle.mountFiles.find((f) => f.path === "company/PRODUCT_TRUTH.json")!;
-    const researchCli = bundle.mountFiles.find((f) => f.path === ".tools/bin/crbn-research")!;
-    await fs.writeFile(path.join(sandboxDir, "company", "PRODUCT_TRUTH.json"), String(truthFile.content), "utf-8");
-    const cliPath = path.join(sandboxDir, "crbn-research");
-    await fs.writeFile(cliPath, String(researchCli.content), "utf-8");
-
-    const proc = Bun.spawn(["sh", cliPath, "seo-audit"], { cwd: sandboxDir, stdout: "pipe", stderr: "pipe" });
-    const stdout = await new Response(proc.stdout).text();
-    expect(await proc.exited).toBe(0);
-    const parsed = JSON.parse(stdout);
-    expect(parsed.source).toBe("seo-audit");
-    expect(Array.isArray(parsed.checks)).toBe(true);
+    expect(mergeCompanyContextIntoAgentsMd(growthTpl, bundle)).toContain("crbn_research");
+    expect(mergeCompanyContextIntoAgentsMd(salesTpl, bundle)).toContain("crbn_leads");
   });
 });

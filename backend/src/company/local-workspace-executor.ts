@@ -5,27 +5,21 @@ import * as path from "node:path";
 import { getAugmentedEnv } from "../runtime-env";
 import { renderPromptTemplate } from "../prompts/loader";
 import { checkVaultWritePermission, ensureLocalCompanyVaultSeeded } from "./company-vault";
-import { getLocalProxyBearerToken } from "./crbn-gateway-sync";
 import { DASHBOARD_DEPARTMENTS, type DashboardDepartment } from "./dashboard-schema";
 import {
-  ALL_MANAGED_CLI_TOOL_PATHS,
-  buildBlackboardCliScript,
   buildProjectContextBundle,
-  getAllowedCliToolPathsForRole,
-  isCliToolAllowedForRole,
   type BuildProjectContextOptions,
 } from "./project-context";
 import {
   BASELINE_COMPANY_AGENTS,
   buildAgentPackageFiles,
-  buildLiveAgentLookupMap,
   resolveAgentMetadata,
   ROLE_ALIASES,
   type ResolvedAgentMeta,
 } from "./templates";
 import {
-  getCliReferenceDoc,
   isCompanyDomainToolName,
+  isCompanyToolAllowedForRole,
   type CompanyDomainToolName,
 } from "./company-tools-domain";
 import {
@@ -121,7 +115,6 @@ const DEFAULT_FIND_LIMIT = 1000;
 const DEFAULT_GREP_LIMIT = 200;
 const DEFAULT_BASH_TIMEOUT_SECONDS = 60;
 const MAX_BASH_TIMEOUT_SECONDS = 180;
-const MEDIA_CLI_BASH_TIMEOUT_SECONDS = 600;
 const CONTEXT_MATERIALIZE_TTL_MS = 2500;
 
 const ASYNC_JOB_CAPABLE_TOOLS: Record<string, true> = {
@@ -131,23 +124,11 @@ const ASYNC_JOB_CAPABLE_TOOLS: Record<string, true> = {
   bash: true,
 };
 
-export function resolveBashTimeoutSeconds(
-  requestedTimeout: unknown,
-  invokedClis: readonly string[] = []
-): number {
-  const invokesMediaCli = invokedClis.some(
-    (c) => c === "crbn-demo" || c === "crbn-media" || c === "crbn-research"
-  );
-  const defaultSec = invokesMediaCli
-    ? MEDIA_CLI_BASH_TIMEOUT_SECONDS
-    : DEFAULT_BASH_TIMEOUT_SECONDS;
-  const maxSec = invokesMediaCli
-    ? MEDIA_CLI_BASH_TIMEOUT_SECONDS
-    : MAX_BASH_TIMEOUT_SECONDS;
+export function resolveBashTimeoutSeconds(requestedTimeout: unknown): number {
   if (typeof requestedTimeout === "number" && requestedTimeout > 0) {
-    return Math.min(Math.ceil(requestedTimeout), maxSec);
+    return Math.min(Math.ceil(requestedTimeout), MAX_BASH_TIMEOUT_SECONDS);
   }
-  return defaultSec;
+  return DEFAULT_BASH_TIMEOUT_SECONDS;
 }
 
 const ALLOWED_ENV_TEMPLATES: Record<string, true> = {
@@ -574,7 +555,7 @@ export function checkWorkspaceWriteScope(
         allowed: false,
         reason:
           `Write denied: dashboard '${clean}' is owned by '${ownerRole}' (current actor: '${actor}'). ` +
-          `Save your deliverables under 'company/artifacts/' or coordinate via '.tools/bin/blackboard'.`,
+          `Save your deliverables under 'company/artifacts/' or coordinate via the 'blackboard' tool.`,
         dashboardDept: null,
       };
     }
@@ -589,10 +570,10 @@ export function checkWorkspaceWriteScope(
     return { allowed: true, dashboardDept: null };
   }
 
-  const canCallEngBridge = isCliToolAllowedForRole("crbn-engineering", actor);
+  const canCallEngBridge = isCompanyToolAllowedForRole("crbn_engineering", actor);
   const handoffHint = canCallEngBridge
-    ? `'crbn-engineering "<task>"' or '.tools/bin/blackboard task-create'`
-    : `'.tools/bin/blackboard task-create "<title>" "<scope>" medium engineering'`;
+    ? `'crbn_engineering({ prompt })' or 'blackboard({ action: "task_create", assignee: "engineering", ... })'`
+    : `'blackboard({ action: "task_create", title, description, priority: "medium", assignee: "engineering" })'`;
   return {
     allowed: false,
     reason:
@@ -759,10 +740,8 @@ export async function materializeLocalWorkspaceContext(params: {
   if (!fsSync.existsSync(rootAbs)) return;
 
   const lastAt = contextMaterializeCache.get(rootAbs) ?? 0;
-  const bbBinExists = fsSync.existsSync(
-    path.join(rootAbs, ".80degrees", "tools", "bin", "blackboard")
-  );
-  if (!params.force && bbBinExists && Date.now() - lastAt < CONTEXT_MATERIALIZE_TTL_MS) {
+  const truthExists = fsSync.existsSync(path.join(rootAbs, "company", "PRODUCT_TRUTH.json"));
+  if (!params.force && truthExists && Date.now() - lastAt < CONTEXT_MATERIALIZE_TTL_MS) {
     return;
   }
   const inflight = inFlightMaterializations.get(rootAbs);
@@ -774,12 +753,12 @@ export async function materializeLocalWorkspaceContext(params: {
   const task = (async () => {
     const projectName = params.projectName || path.basename(rootAbs);
     const companyDir = path.join(rootAbs, "company");
-    const toolsBinDir = path.join(rootAbs, ".80degrees", "tools", "bin");
+    const legacyToolsDir = path.join(rootAbs, ".80degrees", "tools");
     await Promise.all([
       fs.mkdir(companyDir, { recursive: true }),
       fs.mkdir(path.join(companyDir, "dashboards"), { recursive: true }),
       fs.mkdir(path.join(companyDir, "artifacts"), { recursive: true }),
-      fs.mkdir(toolsBinDir, { recursive: true }),
+      fs.rm(legacyToolsDir, { recursive: true, force: true }).catch(() => {}),
       ensureGitInfoExclude(rootAbs),
     ]);
 
@@ -789,9 +768,8 @@ export async function materializeLocalWorkspaceContext(params: {
       undefined,
       undefined,
       undefined,
-      { ...params.contextOptions, embedCliSecrets: false }
+      params.contextOptions
     );
-
     await ensureLocalCompanyVaultSeeded({
       projectPath: rootAbs,
       companyName: bundle.companyName,
@@ -814,50 +792,10 @@ export async function materializeLocalWorkspaceContext(params: {
       fs.writeFile(path.join(companyDir, "COMPANY.md"), bundle.companyMd, "utf-8"),
       fs.unlink(path.join(companyDir, "CODEBASE_MAP.md")).catch(() => {}),
       fs.unlink(path.join(companyDir, "GIT_HISTORY.md")).catch(() => {}),
-      fs.unlink(path.join(toolsBinDir, "crbn-project")).catch(() => {}),
     ]);
-    // Write executable CLI tools inside `.80degrees/tools/bin/`
-    const activePort = Number(process.env.BACKEND_PORT || process.env.PORT || 8000);
-    let resolvedProjId = params.agentaProjectId || "";
-    let resolvedAuthHeader = params.agentaAuthHeader || "";
-    let roleUuidMap: Record<string, string> = {};
-    const companySidecarPath = path.join(rootAbs, ".80degrees_company.json");
-    if (fsSync.existsSync(companySidecarPath)) {
-      try {
-        const rawComp = JSON.parse(await fs.readFile(companySidecarPath, "utf-8")) as {
-          agentaProjectId?: string;
-          agentaApiKey?: string;
-          agents?: Array<Partial<ResolvedAgentMeta>>;
-        };
-        if (!resolvedProjId && typeof rawComp.agentaProjectId === "string") {
-          resolvedProjId = rawComp.agentaProjectId.trim();
-        }
-        if (!resolvedAuthHeader && typeof rawComp.agentaApiKey === "string" && rawComp.agentaApiKey.trim()) {
-          resolvedAuthHeader = `ApiKey ${rawComp.agentaApiKey.trim()}`;
-        }
-        if (Array.isArray(rawComp.agents)) {
-          roleUuidMap = buildLiveAgentLookupMap(rawComp.agents);
-        }
-      } catch {}
-    }
-    const bbCli = buildBlackboardCliScript(
-      projectName,
-      activePort,
-      resolvedProjId,
-      resolvedAuthHeader,
-      { roleUuidMap, embedSecrets: false }
-    );
-    await fs.writeFile(path.join(toolsBinDir, "blackboard"), bbCli.content, {
-      encoding: "utf-8",
-      mode: 0o755,
-    });
 
     for (const mf of bundle.mountFiles) {
-      if (mf.path.startsWith(".tools/bin/") && typeof mf.content === "string") {
-        const binName = path.posix.basename(mf.path);
-        const destPath = path.join(toolsBinDir, binName);
-        await fs.writeFile(destPath, mf.content, { encoding: "utf-8", mode: 0o755 });
-      } else if (mf.path.startsWith("company/screenshots/") && mf.content instanceof Uint8Array) {
+      if (mf.path.startsWith("company/screenshots/") && mf.content instanceof Uint8Array) {
         const destPath = path.join(rootAbs, mf.path);
         await fs.mkdir(path.dirname(destPath), { recursive: true });
         await fs.writeFile(destPath, mf.content);
@@ -1030,9 +968,12 @@ function commandReferencesProtectedSecret(command: string): string | null {
   if (
     lower.includes(".80degrees/github.json") ||
     lower.includes(".80degrees/auth") ||
-    lower.includes(".80degrees/blackboard-cache.json")
+    lower.includes(".80degrees/blackboard-cache.json") ||
+    lower.includes("company.sqlite")
   ) {
-    return ".80degrees/github.json";
+    return lower.includes("company.sqlite")
+      ? ".80degrees/company.sqlite"
+      : ".80degrees/github.json";
   }
   for (const protectedName of PROTECTED_ROOT_FILE_LIST) {
     if (lower.includes(protectedName)) {
@@ -1126,115 +1067,6 @@ function splitUnquotedShellSegments(command: string): string[] {
   return segments;
 }
 
-function isManagedCliName(name: string): boolean {
-  return (ALL_MANAGED_CLI_TOOL_PATHS as readonly string[]).includes(`.tools/bin/${name}`);
-}
-
-const METADATA_ONLY_SHELL_BINS: Record<string, true> = {
-  ls: true,
-  which: true,
-  type: true,
-  command: true,
-  test: true,
-  "[": true,
-  "[[": true,
-  stat: true,
-};
-
-function extractManagedCliTargetFromArg(rawToken: string, rootAbs: string): string | null {
-  let tok = rawToken.trim().replace(/^[<>]+/, "");
-  if (!tok) return null;
-  const eqIdx = tok.indexOf("=");
-  if (eqIdx > 0 && tok.startsWith("-")) {
-    tok = tok.slice(eqIdx + 1);
-  }
-  let norm = tok.replace(/\\/g, "/");
-  const normRoot = rootAbs.replace(/\\/g, "/").replace(/\/+$/, "");
-  if (norm.startsWith(normRoot + "/")) {
-    norm = norm.slice(normRoot.length + 1);
-  }
-  norm = norm.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
-  if (norm === ".80degrees/tools" || norm.startsWith(".80degrees/tools/")) {
-    const base = path.posix.basename(norm);
-    return isManagedCliName(base) ? base : "blackboard";
-  }
-  if (norm.startsWith(".tools/bin/")) {
-    const base = path.posix.basename(norm);
-    if (isManagedCliName(base)) return base;
-  }
-  return null;
-}
-
-function inspectManagedCliUsageInShellCommand(
-  rawCommand: string,
-  rootAbs: string
-): { readBlockedCliName: string | null; invokedClis: string[] } {
-  const redirMatch = rawCommand.match(
-    /<\s*['"]?(?:\.\/)?(?:\.tools\/bin\/([a-zA-Z0-9_-]+)|\.80degrees\/tools(?:\/bin\/([a-zA-Z0-9_-]+))?)/
-  );
-  if (redirMatch) {
-    const cli = redirMatch[1] || redirMatch[2] || "blackboard";
-    if (isManagedCliName(cli) || redirMatch[0].includes(".80degrees/tools")) {
-      return { readBlockedCliName: isManagedCliName(cli) ? cli : "blackboard", invokedClis: [] };
-    }
-  }
-
-  const invokedClis: string[] = [];
-  const segments = splitUnquotedShellSegments(rawCommand);
-  for (const seg of segments) {
-    const words = tokenizeShellWords(seg);
-    if (words.length === 0) continue;
-    let idx = 0;
-    while (idx < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[idx]!)) {
-      const rhs = words[idx]!.slice(words[idx]!.indexOf("=") + 1);
-      const rhsTarget = extractManagedCliTargetFromArg(rhs, rootAbs);
-      if (rhsTarget) {
-        return { readBlockedCliName: rhsTarget, invokedClis };
-      }
-      idx++;
-    }
-    if (idx >= words.length) continue;
-
-    const cmdRaw = words[idx]!;
-    const cmdNorm = cmdRaw.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
-    const cmdBase = path.posix.basename(cmdNorm);
-    const cmdLower = cmdBase.toLowerCase();
-
-    if (
-      (cmdLower === "sh" || cmdLower === "bash" || cmdLower === "zsh") &&
-      idx + 2 < words.length &&
-      (words[idx + 1] === "-c" || words[idx + 1] === "-lc")
-    ) {
-      const nested = inspectManagedCliUsageInShellCommand(words[idx + 2]!, rootAbs);
-      if (nested.readBlockedCliName) return nested;
-      invokedClis.push(...nested.invokedClis);
-      continue;
-    }
-
-    const isDirectManagedCli =
-      isManagedCliName(cmdBase) &&
-      (cmdNorm === cmdBase ||
-        cmdNorm === `.tools/bin/${cmdBase}` ||
-        cmdNorm === `.80degrees/tools/bin/${cmdBase}` ||
-        cmdNorm.endsWith(`/.80degrees/tools/bin/${cmdBase}`));
-    if (isDirectManagedCli) {
-      invokedClis.push(cmdBase);
-    }
-
-    const isMetadataOnly = Boolean(METADATA_ONLY_SHELL_BINS[cmdLower]);
-    for (const arg of words.slice(idx + 1)) {
-      if (isMetadataOnly && !arg.includes(".80degrees/tools")) {
-        continue;
-      }
-      const blockedCli = extractManagedCliTargetFromArg(arg, rootAbs);
-      if (blockedCli) {
-        return { readBlockedCliName: blockedCli, invokedClis };
-      }
-    }
-  }
-
-  return { readBlockedCliName: null, invokedClis };
-}
 
 export function validateGitCommandForRole(
   rawCommand: string,
@@ -1374,7 +1206,7 @@ export function validateGitCommandForRole(
     if (!READONLY_GIT_SUBCOMMANDS[subcmd]) {
       return {
         allowed: false,
-        reason: `Git command refused: 'git ${subcmd}' is not permitted for company agent '${role}'. Allowed read-only Git commands: status, log, show, diff, tag -l, branch --list, rev-parse, describe, shortlog, ls-files, blame. Delegate repository mutations to the Engineering Agent via '.tools/bin/blackboard task-create'.`,
+        reason: `Git command refused: 'git ${subcmd}' is not permitted for company agent '${role}'. Allowed read-only Git commands: status, log, show, diff, tag -l, branch --list, rev-parse, describe, shortlog, ls-files, blame. Delegate repository mutations to the Engineering Agent via 'blackboard({ action: "task_create", assignee: "engineering", ... })'.`,
       };
     }
   }
@@ -1565,16 +1397,6 @@ export class LocalWorkspaceExecutor {
     const { relPath, absPath } = normalizeWorkspaceRelPath(this.rootAbs, rawPath);
     if (!relPath) {
       return this.fail("Path points to workspace root directory; use ls to list directory contents.");
-    }
-    if (
-      relPath.startsWith(".tools/bin/") ||
-      relPath.startsWith(".80degrees/tools/bin/")
-    ) {
-      const cliName = path.posix.basename(relPath);
-      const refDoc = getCliReferenceDoc(cliName);
-      if (refDoc) {
-        return this.okText(refDoc, { path: relPath, kind: "cli_reference" });
-      }
     }
     if (isProtectedWorkspaceRelPath(relPath)) {
       return this.fail(`Access denied: '${relPath}' is a protected secret or state file.`);
@@ -1798,18 +1620,6 @@ export class LocalWorkspaceExecutor {
         : DEFAULT_LS_LIMIT;
 
     const { relPath, absPath } = normalizeWorkspaceRelPath(this.rootAbs, rawPath);
-    if (relPath === ".tools") {
-      return this.okText("bin/", { entryCount: 1 });
-    }
-    if (relPath === ".tools/bin") {
-      const allowedBins = getAllowedCliToolPathsForRole(actorAgentId)
-        .map((p) => path.posix.basename(p))
-        .sort((a, b) => a.localeCompare(b));
-      return this.okText(
-        allowedBins.length > 0 ? allowedBins.join("\n") : "(empty directory)",
-        { entryCount: allowedBins.length }
-      );
-    }
     if (relPath && isProtectedWorkspaceRelPath(relPath)) {
       return this.fail(`Access denied: '${relPath}' is protected.`);
     }
@@ -2025,49 +1835,17 @@ export class LocalWorkspaceExecutor {
         "Command refused: overriding CRBN_* identity or auth variables in shell commands is not allowed."
       );
     }
-    const cliUsage = inspectManagedCliUsageInShellCommand(rawCommand, this.rootAbs);
-    if (cliUsage.readBlockedCliName) {
-      return this.fail(
-        `Access denied: CLI tool '${cliUsage.readBlockedCliName}' is a pre-installed executable on PATH (not a readable source file). Invoke '${cliUsage.readBlockedCliName} --help' via bash to inspect usage.`
-      );
-    }
-
-    const requestedTimeout = resolveBashTimeoutSeconds(
-      input.timeout,
-      cliUsage.invokedClis
-    );
-    const toolsBinDir = path.join(this.rootAbs, ".80degrees", "tools", "bin");
+    const requestedTimeout = resolveBashTimeoutSeconds(input.timeout);
     const activePort = String(process.env.BACKEND_PORT || process.env.PORT || 8000);
 
-    // Rewrite `.tools/bin/<tool>` and directory `.tools/bin` references cleanly to `.80degrees/tools/bin`
-    const escapedToolsBinDir = toolsBinDir.replace(/(["\\$`])/g, "\\$1");
-    const normalizedCommand = rawCommand
-      .replace(
-        /(^|[\s;|&("'`=])(?:\.\/)?\.tools\/bin\/([a-zA-Z0-9_-]+)/g,
-        `$1"${escapedToolsBinDir}/$2"`
-      )
-      .replace(
-        /(^|[\s;|&("'`=])(?:\.\/)?\.tools\/bin(\/?)(?=$|[\s;|&)"'`])/g,
-        `$1"${escapedToolsBinDir}$2"`
-      );
-
     let companyAgents: Array<Partial<ResolvedAgentMeta>> | undefined;
-    let resolvedAgentaAuthHeader = this.options.agentaAuthHeader || "";
     const companySidecarPath = path.join(this.rootAbs, ".80degrees_company.json");
     if (fsSync.existsSync(companySidecarPath)) {
       try {
         const parsed = JSON.parse(await fs.readFile(companySidecarPath, "utf-8")) as {
-          agentaApiKey?: string;
           agents?: Array<Partial<ResolvedAgentMeta>>;
         };
         if (Array.isArray(parsed.agents)) companyAgents = parsed.agents;
-        if (
-          !resolvedAgentaAuthHeader &&
-          typeof parsed.agentaApiKey === "string" &&
-          parsed.agentaApiKey.trim()
-        ) {
-          resolvedAgentaAuthHeader = `ApiKey ${parsed.agentaApiKey.trim()}`;
-        }
       } catch {}
     }
     const resolvedActorMeta = resolveAgentMetadata(actorAgentId, companyAgents);
@@ -2100,17 +1878,10 @@ export class LocalWorkspaceExecutor {
     for (const secretKey of SCRUBBED_HOST_ENV_KEYS) {
       delete baseEnv[secretKey];
     }
-    if (cliUsage.invokedClis.length > 0) {
-      baseEnv.CRBN_LOCAL_PROXY_TOKEN = getLocalProxyBearerToken();
-      if (resolvedAgentaAuthHeader) {
-        baseEnv.CRBN_AGENTA_AUTH_HEADER = resolvedAgentaAuthHeader;
-      }
-    }
-    baseEnv.PATH = `${toolsBinDir}${path.delimiter}${baseEnv.PATH || ""}`;
     const shellCmd =
       process.platform === "win32"
-        ? ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", normalizedCommand]
-        : ["/bin/bash", "-c", normalizedCommand];
+        ? ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", rawCommand]
+        : ["/bin/bash", "-c", rawCommand];
 
     const proc = Bun.spawn(shellCmd, {
       cwd: this.rootAbs,

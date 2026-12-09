@@ -7,6 +7,72 @@ const CheckIcon = () => (
   </svg>
 );
 
+function openExternalHref(href) {
+  if (!href) return;
+  if (typeof window !== 'undefined' && window.require) {
+    try {
+      const { shell } = window.require('electron');
+      if (shell && shell.openExternal) {
+        shell.openExternal(href);
+        return;
+      }
+    } catch {}
+  }
+  window.open(href, '_blank', 'noopener,noreferrer');
+}
+
+const INLINE_LINK_RE = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s)<>"']+)/g;
+
+function renderLinkedText(text) {
+  if (!text || typeof text !== 'string') return text;
+  if (!text.includes('http://') && !text.includes('https://')) return text;
+
+  const nodes = [];
+  let lastIndex = 0;
+  let match;
+  INLINE_LINK_RE.lastIndex = 0;
+
+  while ((match = INLINE_LINK_RE.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(text.slice(lastIndex, match.index));
+    }
+    let href = match[2] || match[3] || '';
+    let label = match[1] || href;
+    let trailing = '';
+    if (!match[2]) {
+      while (/[.,;:!?]$/.test(href)) {
+        trailing = href.slice(-1) + trailing;
+        href = href.slice(0, -1);
+      }
+      label = href;
+    }
+    const cleanHref = href;
+    nodes.push(
+      <a
+        key={`lnk-${match.index}`}
+        href={cleanHref}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="ask-card__inline-link"
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openExternalHref(cleanHref);
+        }}
+      >
+        {label} ↗
+      </a>
+    );
+    if (trailing) nodes.push(trailing);
+    lastIndex = INLINE_LINK_RE.lastIndex;
+  }
+
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex));
+  }
+  return nodes.length > 0 ? nodes : text;
+}
+
 function normalizeQuestions(request) {
   if (!request) return [];
   if (Array.isArray(request.questions) && request.questions.length > 0) {
@@ -198,7 +264,7 @@ export default function AskQuestionCard({ request, onSubmit, onChatInstead }) {
                 {questions.length > 1 && (
                   <span className="ask-card__qindex">{qIdx + 1}.</span>
                 )}
-                <span className="ask-card__question-text">{q.question}</span>
+                <span className="ask-card__question-text">{renderLinkedText(q.question)}</span>
                 {q.header && <span className="ask-card__chip">{q.header}</span>}
               </div>
 
@@ -230,7 +296,7 @@ export default function AskQuestionCard({ request, onSubmit, onChatInstead }) {
                             )}
                           </span>
                           {opt.description && (
-                            <span className="ask-card__option-desc">{opt.description}</span>
+                            <span className="ask-card__option-desc">{renderLinkedText(opt.description)}</span>
                           )}
                         </span>
                       </button>

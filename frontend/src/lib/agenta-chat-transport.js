@@ -152,16 +152,20 @@ export function buildAgentRequest({
       ...(typeof spec?.agentsMd === 'string' && spec.agentsMd.trim()
         ? { instructions: { agents_md: spec.agentsMd } }
         : {}),
-      tools: Array.isArray(spec?.tools) ? spec.tools : [],
-      mcps: Array.isArray(spec?.mcpServers) ? spec.mcpServers : [],
-      skills: Array.isArray(spec?.skills) ? spec.skills : [],
+      ...(Array.isArray(spec?.tools) ? { tools: spec.tools } : {}),
+      ...(Array.isArray(spec?.mcpServers) ? { mcps: spec.mcpServers } : {}),
+      ...(Array.isArray(spec?.skills) ? { skills: spec.skills } : {}),
       ...(isPlainObject(spec?.buildKit) ? { build_kit: spec.buildKit } : {}),
-      runner: isPlainObject(spec?.runner)
-        ? spec.runner
-        : {
-            kind: 'sidecar',
-            permissions: { default: spec?.permissionPolicy || 'allow' },
-          },
+      ...(isPlainObject(spec?.runner)
+        ? { runner: spec.runner }
+        : typeof spec?.permissionPolicy === 'string' && spec.permissionPolicy.trim()
+        ? {
+            runner: {
+              kind: 'sidecar',
+              permissions: { default: spec.permissionPolicy },
+            },
+          }
+        : {}),
       sandbox: {
         kind: spec?.sandboxKind || 'local',
         ...(Array.isArray(spec?.customSecrets) && spec.customSecrets.length > 0
@@ -769,6 +773,7 @@ export const agentaSessionsApi = {
       includeEnded = true,
       includeArchived = false,
       excludeTriggerOrigin = false,
+      expandLastMessage = true,
       search = '',
       limit = 60,
     } = {}
@@ -778,6 +783,7 @@ export const agentaSessionsApi = {
       include_ended: includeEnded,
       include_archived: includeArchived,
       ...(excludeTriggerOrigin ? { exclude: { origins: ['trigger'] } } : {}),
+      ...(expandLastMessage ? { expand: ['last_message'] } : {}),
       ...(search ? { search } : {}),
       windowing: { limit, order: 'descending' },
     };
@@ -792,37 +798,88 @@ export const agentaSessionsApi = {
   },
   async fetchSnapshot(projectName, sessionId) {
     const encoded = encodeURIComponent(sessionId);
-    const streamRes = await fetch(
-      `${sessionsBaseUrl(projectName)}/streams?session_id=${encoded}`
-    ).catch(() => null);
-    if (streamRes?.ok) {
-      const data = await streamRes.json().catch(() => null);
-      if (data) {
+    // Canonical snapshot endpoint: returns `session`, `execution`, `execution_state`,
+    // `pending: { inputs, interactions }`, and `read: { latest_sequence, history_complete }`.
+    const res = await fetch(`${sessionsBaseUrl(projectName)}/${encoded}`).catch(() => null);
+    if (res?.ok) {
+      const data = await res.json().catch(() => null);
+      if (
+        isPlainObject(data) &&
+        (data.session !== undefined ||
+          data.stream !== undefined ||
+          data.execution_state !== undefined ||
+          data.read !== undefined)
+      ) {
         return {
           ...data,
-          session: data.stream || data.session || null,
+          session: data.session || data.stream || null,
         };
       }
     }
-    const res = await fetch(`${sessionsBaseUrl(projectName)}/${encoded}`);
-    if (!res.ok) return null;
-    const fallbackData = await res.json().catch(() => null);
+    const streamRes = await fetch(
+      `${sessionsBaseUrl(projectName)}/streams?session_id=${encoded}`
+    ).catch(() => null);
+    if (!streamRes?.ok) return null;
+    const fallbackData = await streamRes.json().catch(() => null);
     return fallbackData
       ? { ...fallbackData, session: fallbackData.stream || fallbackData.session || null }
       : null;
   },
 
-  async queryRecords(projectName, sessionId) {
+  async queryRecords(projectName, sessionId, { throughSequence = null } = {}) {
+    const body =
+      typeof throughSequence === 'number' && throughSequence > 0
+        ? {
+            session_id: sessionId,
+            windowing: { offset: 0, limit: 200, through_sequence: throughSequence },
+          }
+        : { session_id: sessionId };
     const res = await fetch(`${sessionsBaseUrl(projectName)}/records/query`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: sessionId }),
+      body: JSON.stringify(body),
     });
-    if (!res.ok) return { records: [], watermark: 0 };
+    if (!res.ok) return { records: [], watermark: 0, recordsIncomplete: false };
     const data = await res.json().catch(() => null);
+    let allRecords = Array.isArray(data?.records) ? [...data.records] : [];
+    let nextWindowing = data?.windowing;
+    // Paginate remaining pages if bounded windowing was requested (>200 records)
+    while (
+      nextWindowing &&
+      typeof nextWindowing.offset === 'number' &&
+      nextWindowing.offset > 0
+    ) {
+      const pageRes = await fetch(`${sessionsBaseUrl(projectName)}/records/query`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          session_id: sessionId,
+          windowing: {
+            offset: nextWindowing.offset,
+            limit: nextWindowing.limit || 200,
+            ...(typeof nextWindowing.through_sequence === 'number'
+              ? { through_sequence: nextWindowing.through_sequence }
+              : {}),
+          },
+        }),
+      });
+      if (!pageRes.ok) break;
+      const pageData = await pageRes.json().catch(() => null);
+      const more = Array.isArray(pageData?.records) ? pageData.records : [];
+      if (more.length === 0) break;
+      allRecords = allRecords.concat(more);
+      nextWindowing = pageData?.windowing || null;
+    }
+    let maxSeq = typeof data?.watermark === 'number' ? data.watermark : 0;
+    for (const r of allRecords) {
+      if (typeof r?.sequence === 'number' && r.sequence > maxSeq) {
+        maxSeq = r.sequence;
+      }
+    }
     return {
-      records: Array.isArray(data?.records) ? data.records : [],
-      watermark: typeof data?.watermark === 'number' ? data.watermark : 0,
+      records: allRecords,
+      watermark: maxSeq,
+      recordsIncomplete: data?.records_incomplete === true,
     };
   },
 
@@ -902,20 +959,21 @@ export const agentaSessionsApi = {
 
   async setSessionHeader(
     projectName,
-    { sessionId, name, description, pinned, agentId, workflowId }
+    { sessionId, name, description, nameSource = 'manual', visibility }
   ) {
-    const res = await fetch(`${sessionsBaseUrl(projectName)}/streams/header`, {
+    const qs = new URLSearchParams({
+      session_id: sessionId,
+      ...(nameSource ? { name_source: nameSource } : {}),
+      ...(visibility ? { visibility } : {}),
+    });
+    const body = {
+      ...(name !== undefined ? { name } : {}),
+      ...(description !== undefined ? { description } : {}),
+    };
+    const res = await fetch(`${sessionsBaseUrl(projectName)}/streams/header?${qs.toString()}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        session_id: sessionId,
-        ...(name !== undefined ? { name } : {}),
-        ...(description !== undefined ? { description } : {}),
-        ...(pinned !== undefined ? { pinned } : {}),
-        ...(agentId ? { agent_id: agentId } : {}),
-        ...(workflowId ? { workflow_id: workflowId } : {}),
-        name_source: 'manual',
-      }),
+      body: JSON.stringify(body),
     });
     if (!res.ok) return null;
     const data = await res.json().catch(() => null);
@@ -924,17 +982,15 @@ export const agentaSessionsApi = {
 
   async archiveSession(projectName, sessionId, archived = true) {
     const endpoint = archived ? 'archive' : 'unarchive';
-    const res = await fetch(`${sessionsBaseUrl(projectName)}/${endpoint}`, {
+    const qs = new URLSearchParams({ session_id: sessionId });
+    const res = await fetch(`${sessionsBaseUrl(projectName)}/${endpoint}?${qs.toString()}`, {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
         'Idempotency-Key': `${endpoint}:${sessionId}`,
       },
-      body: JSON.stringify({ session_id: sessionId }),
     });
     return res.ok;
   },
-
   async deleteSession(projectName, sessionId) {
     const res = await fetch(
       `${sessionsBaseUrl(projectName)}/?session_id=${encodeURIComponent(sessionId)}`,
@@ -1055,6 +1111,39 @@ export const agentaSessionsApi = {
       }
     });
   },
+  connectSessionLiveEvents(projectName, sessionId, { after = 0, onReady, onFrame, onEvent, onRelayClose } = {}) {
+    if (typeof fetch === 'undefined' || !projectName || !sessionId) {
+      return { close: () => {} };
+    }
+    const safeAfter = Number.isFinite(after) && after >= 0 ? Math.floor(after) : 0;
+    const url = `${sessionsBaseUrl(projectName)}/${encodeURIComponent(
+      sessionId
+    )}/events?after=${safeAfter}`;
+    const safeParse = (raw) => {
+      try {
+        return JSON.parse(raw);
+      } catch {
+        return null;
+      }
+    };
+    return openAuthenticatedEventStream(url, (eventType, rawData) => {
+      if (eventType === 'ready') {
+        onReady?.(safeParse(rawData) || {});
+        return;
+      }
+      if (eventType === 'relay-close') {
+        onRelayClose?.(safeParse(rawData) || {});
+        return;
+      }
+      const parsed = safeParse(rawData);
+      if (!parsed || typeof parsed !== 'object') return;
+      if (parsed.kind === 'frame' && typeof parsed.type === 'string') {
+        onFrame?.(parsed);
+      } else if (parsed.kind === 'event' && typeof parsed.type === 'string') {
+        onEvent?.(parsed);
+      }
+    });
+  },
 
   connectProjectWatch(projectName, handlers = {}) {
     if (typeof fetch === 'undefined' || !projectName) {
@@ -1062,6 +1151,8 @@ export const agentaSessionsApi = {
     }
     const url = `${sessionsBaseUrl(projectName)}/watch`;
     const watchedEvents = new Set([
+      'session-changed',
+      'workflow-changed',
       'stream_changed',
       'turn_changed',
       'records_changed',
@@ -1070,6 +1161,7 @@ export const agentaSessionsApi = {
       'interaction',
       'session_deleted',
       'agent_changed',
+      'blackboard_event',
     ]);
     return openAuthenticatedEventStream(url, (eventType, rawData) => {
       if (!watchedEvents.has(eventType)) return;

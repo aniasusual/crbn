@@ -92,6 +92,14 @@ export default function ComposerAdvancedMenu({
   const currentEffortMeta = activeEffort ? formatEffortMeta(activeEffort) : null;
   const totalExtensions = (mcpCount || 0) + (pluginsCount || 0);
 
+  const tooltipLabel = [
+    'Additional settings',
+    currentEffortMeta ? `Thinking: ${currentEffortMeta.title}` : null,
+    totalExtensions > 0 ? `${totalExtensions} active` : null,
+  ]
+    .filter(Boolean)
+    .join(' • ');
+
   const handleToggle = (e) => {
     e.stopPropagation();
     if (!open && btnRef.current) {
@@ -99,8 +107,16 @@ export default function ComposerAdvancedMenu({
       const menuWidth = 276;
       const estimatedHeight = efforts.length > 0 ? 210 : 190;
       const spaceBelow = window.innerHeight - rect.bottom;
-      const placeAbove = variant !== 'welcome' && spaceBelow < estimatedHeight + 12 && rect.top > estimatedHeight + 16;
-      const clampedLeft = Math.max(10, Math.min(rect.left, window.innerWidth - menuWidth - 10));
+      const placeAbove =
+        variant !== 'welcome' &&
+        spaceBelow < estimatedHeight + 12 &&
+        rect.top > estimatedHeight + 16;
+      const rightAligned = rect.right - menuWidth;
+      const preferredLeft = rightAligned >= 10 ? rightAligned : rect.left;
+      const clampedLeft = Math.max(
+        10,
+        Math.min(preferredLeft, window.innerWidth - menuWidth - 10)
+      );
       setMenuPos({
         top: placeAbove ? rect.top - 8 : rect.bottom + 8,
         left: clampedLeft,
@@ -120,20 +136,21 @@ export default function ComposerAdvancedMenu({
         type="button"
         className={`crbn-adv-menu__trigger ${open ? 'is-open' : ''}`}
         onClick={handleToggle}
-        title="Advanced options: thinking level, MCP & plugins"
-        aria-label="Advanced options"
+        title={tooltipLabel}
+        aria-label="Additional settings"
         aria-expanded={open}
       >
         <svg
           className="crbn-adv-menu__trigger-icon"
-          width="13"
-          height="13"
+          width="13.5"
+          height="13.5"
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
-          strokeWidth="2"
+          strokeWidth="1.9"
           strokeLinecap="round"
           strokeLinejoin="round"
+          aria-hidden="true"
         >
           <line x1="4" y1="21" x2="4" y2="14" />
           <line x1="4" y1="10" x2="4" y2="3" />
@@ -144,34 +161,6 @@ export default function ComposerAdvancedMenu({
           <line x1="1" y1="14" x2="7" y2="14" />
           <line x1="9" y1="8" x2="15" y2="8" />
           <line x1="17" y1="16" x2="23" y2="16" />
-        </svg>
-
-        <span className="crbn-adv-menu__trigger-label">Options</span>
-
-        {currentEffortMeta && (
-          <span className="crbn-adv-menu__trigger-tag">
-            {currentEffortMeta.short}
-          </span>
-        )}
-
-        {totalExtensions > 0 && (
-          <span className="crbn-adv-menu__trigger-badge">
-            {totalExtensions}
-          </span>
-        )}
-
-        <svg
-          className="crbn-adv-menu__trigger-caret"
-          width="9"
-          height="9"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        >
-          <polyline points="6 9 12 15 18 9" />
         </svg>
       </button>
 

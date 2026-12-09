@@ -750,12 +750,12 @@ omp-tool-view .tv-diff,
 }
 
 .chat-msg__box--ask_human {
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--app-surface);
   border: none;
   border-radius: 14px;
   padding: 12px 15px;
   font-family: inherit;
-  color: rgba(255, 255, 255, 0.92);
+  color: var(--ink);
   box-shadow: none;
   backdrop-filter: blur(24px) saturate(180%);
   -webkit-backdrop-filter: blur(24px) saturate(180%);
@@ -780,12 +780,12 @@ omp-tool-view .tv-diff,
 }
 
 .ask-human__chip {
-  background: rgba(255, 255, 255, 0.05);
-  color: rgba(255, 255, 255, 0.6);
+  background: var(--app-surface-card);
+  color: var(--ink-2);
   border: none;
   font-size: 10px;
   font-family: var(--font-mono, monospace);
-  font-weight: 500;
+  font-weight: 550;
   padding: 1px 6px;
   border-radius: 4px;
   text-transform: uppercase;
@@ -795,9 +795,15 @@ omp-tool-view .tv-diff,
 .ask-human__question-title {
   font-size: 13.5px;
   font-weight: 550;
-  color: #ffffff;
+  color: var(--ink);
   line-height: 1.45;
   letter-spacing: -0.01em;
+}
+
+.ask-human__answer-value {
+  color: var(--status-green-fg);
+  font-size: 12.5px;
+  font-weight: 560;
 }
 
 .ask-human__options-grid {
@@ -808,28 +814,33 @@ omp-tool-view .tv-diff,
 }
 
 .ask-human__option-card {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--app-surface);
   border: none;
   border-radius: 8px;
   padding: 9px 12px;
   text-align: left;
   cursor: pointer;
-  transition: all 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background 0.14s ease, box-shadow 0.14s ease;
   display: flex;
   flex-direction: column;
   gap: 3px;
-  color: inherit;
+  color: var(--ink);
   font-family: inherit;
   width: 100%;
 }
 
 .ask-human__option-card:hover {
-  background: rgba(255, 255, 255, 0.08);
-  transform: translateY(-1px);
+  background: var(--app-surface-hover);
 }
 
 .ask-human__option-card--recommended {
-  background: rgba(255, 255, 255, 0.065);
+  background: var(--app-surface-card);
+}
+
+.ask-human__option-card--selected,
+.ask-human__option-card--selected:hover {
+  background: var(--red-subtle);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 34%, transparent);
 }
 
 .ask-human__option-top {
@@ -841,15 +852,15 @@ omp-tool-view .tv-diff,
 
 .ask-human__option-label {
   font-size: 12.5px;
-  font-weight: 500;
-  color: rgba(255, 255, 255, 0.95);
+  font-weight: 550;
+  color: var(--ink);
   display: flex;
   align-items: center;
 }
 
 .ask-human__badge-recommended {
-  background: rgba(255, 255, 255, 0.1);
-  color: #ffffff;
+  background: var(--app-surface-card);
+  color: var(--ink-2);
   border: none;
   font-size: 9.5px;
   font-weight: 600;
@@ -860,15 +871,15 @@ omp-tool-view .tv-diff,
 
 .ask-human__option-desc {
   font-size: 11.5px;
-  color: rgba(255, 255, 255, 0.5);
+  color: var(--ink-2);
   line-height: 1.4;
 }
 
 .ask-human__submit-btn {
   align-self: flex-start;
   margin-top: 4px;
-  background: #ffffff;
-  color: #0c0c0e;
+  background: var(--app-cta-bg);
+  color: var(--app-cta-fg);
   border: none;
   border-radius: 7px;
   padding: 6px 14px;
@@ -876,39 +887,35 @@ omp-tool-view .tv-diff,
   font-weight: 600;
   letter-spacing: -0.01em;
   cursor: pointer;
-  transition: all 0.14s cubic-bezier(0.16, 1, 0.3, 1);
-  box-shadow: none;
+  transition: background 0.14s ease;
 }
 
 .ask-human__submit-btn:hover:not(:disabled) {
-  background: #f4f4f7;
-  transform: translateY(-1px);
-  box-shadow: none;
+  background: var(--app-cta-hover);
 }
 
 .ask-human__submit-btn:disabled {
-  background: rgba(255, 255, 255, 0.07);
-  color: rgba(255, 255, 255, 0.28);
+  background: var(--app-surface-card);
+  color: var(--ink-soft);
   cursor: not-allowed;
-  box-shadow: none;
 }
 
 .ask-human__other-btn {
   align-self: flex-start;
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--app-surface);
   border: none;
   border-radius: 6px;
-  color: rgba(255, 255, 255, 0.65);
+  color: var(--ink-2);
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: 550;
   padding: 4px 10px;
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: background 0.12s ease, color 0.12s ease;
 }
 
 .ask-human__other-btn:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: #ffffff;
+  background: var(--app-surface-hover);
+  color: var(--ink);
 }
 
 .ask-human__custom-form {
@@ -920,34 +927,36 @@ omp-tool-view .tv-diff,
 
 .ask-human__custom-input {
   flex: 1;
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 14%, transparent);
   border: none;
   border-radius: 7px;
   padding: 7px 11px;
   font-family: inherit;
   font-size: 12.5px;
-  color: #ffffff;
+  color: var(--ink);
   outline: none;
-  transition: background 0.12s ease;
+  transition: box-shadow 0.12s ease;
 }
 
 .ask-human__custom-input:focus {
-  background: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 0 0 1.5px var(--red);
 }
 
 .ask-human__cancel-btn {
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--app-surface);
   border: none;
-  color: rgba(255, 255, 255, 0.5);
+  border-radius: 6px;
+  color: var(--ink-2);
   font-size: 11.5px;
   padding: 6px 10px;
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: background 0.12s ease, color 0.12s ease;
 }
 
 .ask-human__cancel-btn:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: #ffffff;
+  background: var(--app-surface-hover);
+  color: var(--ink);
 }
 
 

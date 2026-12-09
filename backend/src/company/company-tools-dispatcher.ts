@@ -1,18 +1,21 @@
 import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { getAugmentedEnv } from "../runtime-env";
+import { validateCompanyDeliverable } from "./artifact-validator";
+import { listCompanyEvents } from "./company-events";
 import {
   BlackboardArtifactSpec,
   BlackboardTaskStatusSpec,
   canonicalizeCompanyRole,
-  isCompanyToolAllowedForRole,
+  isCompanyToolAllowedForAgent,
+  isReadOnlyDomainToolCall,
   type CompanyDomainToolName,
 } from "./company-tools-domain";
 import { getLocalProxyBearerToken } from "./crbn-gateway-sync";
+import { getDailySpendSummary } from "./governance-service";
+import type { ProductTruth } from "./product-truth";
+import { computeCompanyReadiness } from "./readiness-service";
 import { resolveAgentMetadata, type ResolvedAgentMeta } from "./templates";
-import { validateCompanyDeliverable } from "./artifact-validator";
-
 export interface DomainToolExecutionContext {
   rootAbs: string;
   projectName: string;
@@ -24,17 +27,145 @@ export interface DomainToolExecutionContext {
   ) => Promise<{ allowed: boolean; absPath: string; reason?: string }>;
 }
 
+export type DomainToolContentBlock =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string };
+
 export interface DomainToolResult {
   ok: boolean;
   isError?: boolean;
-  content: Array<{ type: "text"; text: string }>;
+  content: DomainToolContentBlock[];
   details?: Record<string, unknown>;
 }
 
+const PREVIEW_IMAGE_MIMES: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+};
+
+const MAX_INLINE_PREVIEW_BYTES = 2.5 * 1024 * 1024;
+const MAX_INLINE_PREVIEW_COUNT = 3;
+
+function defaultArtifactsSubdirForRole(canonicalRole: string): string {
+  switch (canonicalRole) {
+    case "qa":
+    case "engineering":
+      return "engineering";
+    case "product":
+      return "product";
+    case "sales":
+      return "sales";
+    case "support":
+      return "support";
+    case "finance":
+      return "finance";
+    case "ops":
+      return "hq";
+    case "growth":
+    case "creative":
+    case "copywriter":
+    case "changelog":
+      return "growth";
+    default:
+      return "custom";
+  }
+}
+
+function collectImageCandidatePathsFromPayload(
+  parsed: unknown,
+  acc: string[]
+): void {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+  const rec = parsed as Record<string, unknown>;
+  const pushIfImg = (val: unknown) => {
+    if (typeof val !== "string" || !val.trim()) return;
+    const clean = val.trim().replace(/^\/+/, "");
+    const ext = path.extname(clean).toLowerCase();
+    if (Object.hasOwn(PREVIEW_IMAGE_MIMES, ext) && !acc.includes(clean)) {
+      acc.push(clean);
+    }
+  };
+  pushIfImg(rec.screenshotPath);
+  pushIfImg(rec.keyframePath);
+  pushIfImg(rec.path);
+  if (rec.asset && typeof rec.asset === "object") {
+    pushIfImg((rec.asset as Record<string, unknown>).path);
+  }
+  if (Array.isArray(rec.keyframes)) {
+    for (const kf of rec.keyframes) {
+      if (typeof kf === "string") pushIfImg(kf);
+      else if (kf && typeof kf === "object") {
+        pushIfImg((kf as Record<string, unknown>).path);
+      }
+    }
+  }
+  if (Array.isArray(rec.slidePngPaths)) {
+    for (const slide of rec.slidePngPaths.slice(0, 2)) {
+      pushIfImg(slide);
+    }
+  }
+}
+
+async function attachInlineImagePreviews(
+  rootAbs: string,
+  baseResult: DomainToolResult,
+  extraCandidatePaths: readonly string[] = []
+): Promise<DomainToolResult> {
+  if (!baseResult.ok) return baseResult;
+  const candidates: string[] = [];
+  for (const extra of extraCandidatePaths) {
+    if (typeof extra === "string" && extra.trim()) {
+      const clean = extra.trim().replace(/^\/+/, "");
+      const ext = path.extname(clean).toLowerCase();
+      if (Object.hasOwn(PREVIEW_IMAGE_MIMES, ext) && !candidates.includes(clean)) {
+        candidates.push(clean);
+      }
+    }
+  }
+  const firstBlock = baseResult.content[0];
+  if (firstBlock?.type === "text" && firstBlock.text.trim()) {
+    try {
+      collectImageCandidatePathsFromPayload(JSON.parse(firstBlock.text), candidates);
+    } catch {}
+  }
+  if (candidates.length === 0) return baseResult;
+
+  const realRoot = await fs.realpath(rootAbs).catch(() => path.resolve(rootAbs));
+  const imageBlocks: DomainToolContentBlock[] = [];
+  for (const rel of candidates) {
+    if (imageBlocks.length >= MAX_INLINE_PREVIEW_COUNT) break;
+    if (rel.includes("..")) continue;
+    const abs = path.resolve(realRoot, rel);
+    if (!abs.startsWith(realRoot + path.sep)) continue;
+    try {
+      const realTarget = await fs.realpath(abs);
+      if (!realTarget.startsWith(realRoot + path.sep)) continue;
+      const st = await fs.stat(realTarget);
+      if (!st.isFile() || st.size <= 0 || st.size > MAX_INLINE_PREVIEW_BYTES) continue;
+      const mimeType = PREVIEW_IMAGE_MIMES[path.extname(realTarget).toLowerCase()];
+      if (!mimeType) continue;
+      const buf = await fs.readFile(realTarget);
+      imageBlocks.push({
+        type: "image",
+        data: buf.toString("base64"),
+        mimeType,
+      });
+    } catch {}
+  }
+  if (imageBlocks.length === 0) return baseResult;
+  return {
+    ...baseResult,
+    content: [...baseResult.content, ...imageBlocks],
+  };
+}
 interface ResolvedCallerIdentity {
   canonicalRole: string;
   workflowId?: string;
   agentName?: string;
+  workspaceTools?: unknown;
+  permissionPolicy?: string;
 }
 
 function okJson(payload: unknown, details?: Record<string, unknown>): DomainToolResult {
@@ -61,7 +192,11 @@ function extractHttpErrorDetail(status: number, rawBody: string): string {
   try {
     const parsed = JSON.parse(trimmed) as Record<string, unknown>;
     if (typeof parsed.detail === "string" && parsed.detail.trim()) {
-      return `HTTP ${status}: ${parsed.detail.trim()}`;
+      const codePrefix =
+        typeof parsed.error === "string" && parsed.error.trim()
+          ? `(${parsed.error.trim()}) `
+          : "";
+      return `HTTP ${status}: ${codePrefix}${parsed.detail.trim()}`;
     }
     if (typeof parsed.error === "string" && parsed.error.trim()) {
       const extra =
@@ -77,24 +212,40 @@ async function resolveCallerIdentity(
   actorAgentId: string
 ): Promise<ResolvedCallerIdentity> {
   let companyAgents: Array<Partial<ResolvedAgentMeta>> | undefined;
+  let agentSpecs: Record<string, Record<string, unknown>> | undefined;
   const sidecarPath = path.join(rootAbs, ".80degrees_company.json");
   if (fsSync.existsSync(sidecarPath)) {
     try {
       const parsed = JSON.parse(await fs.readFile(sidecarPath, "utf-8")) as {
         agents?: Array<Partial<ResolvedAgentMeta>>;
+        agentSpecs?: Record<string, Record<string, unknown>>;
       };
       if (Array.isArray(parsed.agents)) {
         companyAgents = parsed.agents;
+      }
+      if (parsed.agentSpecs && typeof parsed.agentSpecs === "object" && !Array.isArray(parsed.agentSpecs)) {
+        agentSpecs = parsed.agentSpecs;
       }
     } catch {}
   }
 
   const meta = resolveAgentMetadata(actorAgentId, companyAgents);
   const canonicalRole = canonicalizeCompanyRole(meta?.id || actorAgentId);
+  const specRecord =
+    (meta?.id && agentSpecs?.[meta.id]) ||
+    agentSpecs?.[canonicalRole] ||
+    agentSpecs?.[actorAgentId] ||
+    (meta?.workflowId ? agentSpecs?.[meta.workflowId] : undefined);
+  const rawPolicy =
+    typeof specRecord?.permissionPolicy === "string"
+      ? specRecord.permissionPolicy.trim().toLowerCase()
+      : undefined;
   return {
     canonicalRole,
     workflowId: meta?.workflowId,
     agentName: meta?.name,
+    workspaceTools: specRecord?.workspaceTools,
+    permissionPolicy: rawPolicy,
   };
 }
 
@@ -132,10 +283,31 @@ export class CompanyDomainToolDispatcher {
     signal?: AbortSignal
   ): Promise<DomainToolResult> {
     const caller = await resolveCallerIdentity(this.ctx.rootAbs, this.ctx.actorAgentId);
+    const isPrivilegedLocalCaller =
+      caller.canonicalRole === "founder" ||
+      caller.canonicalRole === "human" ||
+      caller.canonicalRole === "admin" ||
+      caller.canonicalRole === "engineering";
 
-    if (!isCompanyToolAllowedForRole(tool, caller.canonicalRole)) {
+    if (!isPrivilegedLocalCaller) {
+      if (caller.permissionPolicy === "deny") {
+        return failResult(
+          `Permission denied: agent permissions policy is set to 'Deny'; '${tool}' is blocked.`
+        );
+      }
+      if (
+        caller.permissionPolicy === "allow_reads" &&
+        !isReadOnlyDomainToolCall(tool, input)
+      ) {
+        return failResult(
+          `Permission denied: agent permissions policy is set to 'Allow reads' (read-only); mutating action on '${tool}' is blocked.`
+        );
+      }
+    }
+
+    if (!isCompanyToolAllowedForAgent(tool, caller.canonicalRole, caller.workspaceTools)) {
       return failResult(
-        `Permission denied: role '${caller.canonicalRole}' is not permitted to invoke '${tool}'.`
+        `Permission denied: role '${caller.canonicalRole}' is not permitted to invoke '${tool}' (enable it under Workspace tools in Agent Settings if needed).`
       );
     }
 
@@ -150,8 +322,6 @@ export class CompanyDomainToolDispatcher {
         return await this.execResearch(input, caller, signal);
       case "crbn_leads":
         return await this.execLeads(input, caller);
-      case "crbn_release":
-        return await this.execRelease(caller);
       case "crbn_engineering":
         return await this.execEngineering(input, caller);
     }
@@ -190,7 +360,28 @@ export class CompanyDomainToolDispatcher {
     };
 
     if (action === "briefing") {
-      return await callBb("/briefing");
+      const dailySpend = await getDailySpendSummary(this.ctx.rootAbs).catch(() => null);
+      try {
+        const res = await fetch(`${bbBase}/briefing`, {
+          headers,
+          signal: AbortSignal.timeout(20_000),
+        });
+        const text = await res.text();
+        if (!res.ok) {
+          return failResult(`[blackboard] ${extractHttpErrorDetail(res.status, text)}`);
+        }
+        try {
+          const parsed = JSON.parse(text) as Record<string, unknown>;
+          if (dailySpend && !parsed.daily_spend) {
+            parsed.daily_spend = dailySpend;
+          }
+          return okJson(parsed);
+        } catch {
+          return okJson(text);
+        }
+      } catch {
+        return okJson({ daily_spend: dailySpend });
+      }
     }
     if (action === "agents") {
       const res = await fetch(`${bbBase}/briefing`, {
@@ -362,9 +553,70 @@ export class CompanyDomainToolDispatcher {
       if (!res.ok) return failResult(`[blackboard] ${extractHttpErrorDetail(res.status, text)}`);
       return okJson(text);
     }
+    if (action === "events" || action === "event_list") {
+      const topic = typeof input.topic === "string" && input.topic.trim() ? input.topic.trim() : undefined;
+      const limit =
+        typeof input.limit === "number" && Number.isFinite(input.limit)
+          ? Math.max(1, Math.min(200, Math.floor(input.limit)))
+          : 30;
+      const result = await listCompanyEvents(this.ctx.rootAbs, { topic, limit });
+      return okJson(result);
+    }
+    if (action === "readiness") {
+      try {
+        const res = await fetch(`${this.projectApiBase}/readiness`, {
+          headers,
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (res.ok) {
+          return okJson(await res.text());
+        }
+      } catch {}
+      const truth = (await readProductTruthFromWorkspace(this.ctx.rootAbs)) as ProductTruth | null;
+      return okJson(
+        computeCompanyReadiness({
+          connectedIntegrations: [],
+          productTruth: truth,
+        })
+      );
+    }
+    if (action === "task_checkout") {
+      const taskId =
+        (typeof input.taskId === "string" && input.taskId.trim()) ||
+        (typeof input.task_id === "string" && input.task_id.trim()) ||
+        "";
+      if (!taskId) return failResult("[blackboard] task_checkout requires 'taskId'.");
+      const runId =
+        (typeof input.runId === "string" && input.runId.trim()) ||
+        (typeof input.execution_run_id === "string" && input.execution_run_id.trim()) ||
+        `${caller.canonicalRole}_${Date.now()}`;
+      const ttlMs =
+        typeof input.ttlMs === "number" && Number.isFinite(input.ttlMs) && input.ttlMs > 0
+          ? Math.floor(input.ttlMs)
+          : undefined;
+      return await callBb(`/tasks/${encodeURIComponent(taskId)}/checkout`, "POST", {
+        execution_run_id: runId,
+        agent_id: caller.workflowId || caller.canonicalRole,
+        ...(ttlMs ? { ttl_ms: ttlMs } : {}),
+      });
+    }
+    if (action === "task_release") {
+      const taskId =
+        (typeof input.taskId === "string" && input.taskId.trim()) ||
+        (typeof input.task_id === "string" && input.task_id.trim()) ||
+        "";
+      if (!taskId) return failResult("[blackboard] task_release requires 'taskId'.");
+      const runId =
+        (typeof input.runId === "string" && input.runId.trim()) ||
+        (typeof input.execution_run_id === "string" && input.execution_run_id.trim()) ||
+        undefined;
+      return await callBb(`/tasks/${encodeURIComponent(taskId)}/release`, "POST", {
+        ...(runId ? { execution_run_id: runId } : {}),
+      });
+    }
 
     return failResult(
-      `[blackboard] Unknown action '${rawAction}'. Valid actions: briefing, agents, tasks, task_create, task_update, artifacts, artifact_create, approvals, approval_request, event_emit.`
+      `[blackboard] Unknown action '${rawAction}'. Valid actions: briefing, agents, tasks, task_create, task_update, task_checkout, task_release, artifacts, artifact_create, approvals, approval_request, events, event_emit, readiness.`
     );
   }
 
@@ -409,7 +661,7 @@ export class CompanyDomainToolDispatcher {
       if (!res.ok) {
         return failResult(`[crbn_demo inspect] ${extractHttpErrorDetail(res.status, text)}`);
       }
-      return okJson(text);
+      return await attachInlineImagePreviews(this.ctx.rootAbs, okJson(text));
     }
 
     if (op !== "screenshot" && op !== "record") {
@@ -418,14 +670,14 @@ export class CompanyDomainToolDispatcher {
       );
     }
 
+    const deptSubdir = defaultArtifactsSubdirForRole(caller.canonicalRole);
     const defaultExt = op === "screenshot" ? ".png" : ".mp4";
     const defaultPrefix = op === "screenshot" ? "screenshot-" : "demo-";
     const outRelPath = (
       typeof input.out === "string" && input.out.trim()
         ? input.out.trim()
-        : `company/artifacts/growth/${defaultPrefix}${aspect.replace(":", "x")}${defaultExt}`
+        : `company/artifacts/${deptSubdir}/${defaultPrefix}${aspect.replace(":", "x")}${defaultExt}`
     ).replace(/^agent-files\/+/, "");
-
     const demoTimeout = AbortSignal.timeout(600_000);
     const demoSignal = signal ? AbortSignal.any([signal, demoTimeout]) : demoTimeout;
 
@@ -452,7 +704,7 @@ export class CompanyDomainToolDispatcher {
     if (!res.ok) {
       return failResult(`[crbn_demo ${op}] ${extractHttpErrorDetail(res.status, text)}`);
     }
-    return okJson(text);
+    return await attachInlineImagePreviews(this.ctx.rootAbs, okJson(text), [outRelPath]);
   }
 
   private async execMedia(
@@ -520,20 +772,21 @@ export class CompanyDomainToolDispatcher {
       rawSpec.referenceImageRelPath = input.image.trim();
     }
     const spec = rawSpec;
+    const deptSubdir = defaultArtifactsSubdirForRole(caller.canonicalRole);
     const defaultOut =
       mode === "carousel"
-        ? "company/artifacts/growth/carousel"
+        ? `company/artifacts/${deptSubdir}/carousel`
         : mode === "tts"
-        ? "company/artifacts/growth/voiceover.mp3"
+        ? `company/artifacts/${deptSubdir}/voiceover.mp3`
         : mode === "music"
-        ? "company/artifacts/growth/music.mp3"
+        ? `company/artifacts/${deptSubdir}/music.mp3`
         : mode === "ai-clip"
-        ? "company/artifacts/growth/clips/ai-scene.mp4"
+        ? `company/artifacts/${deptSubdir}/clips/ai-scene.mp4`
         : mode === "compose"
-        ? "company/artifacts/growth/story-video.mp4"
+        ? `company/artifacts/${deptSubdir}/story-video.mp4`
         : mode === "bg-image"
-        ? "company/artifacts/growth/bg.png"
-        : "company/artifacts/growth/card.png";
+        ? `company/artifacts/${deptSubdir}/bg.png`
+        : `company/artifacts/${deptSubdir}/card.png`;
 
     const canonicalOut = (
       typeof input.out === "string" && input.out.trim() ? input.out.trim() : defaultOut
@@ -586,13 +839,12 @@ export class CompanyDomainToolDispatcher {
       const buf = Buffer.from(await res.arrayBuffer());
       await fs.mkdir(path.dirname(writeGuard.absPath), { recursive: true });
       await fs.writeFile(writeGuard.absPath, buf);
-      return okJson({
+      const keyframeHeader = res.headers.get("x-crbn-keyframe-path");
+      const jsonRes = okJson({
         success: true,
         mode,
         path: canonicalOut,
-        ...(res.headers.get("x-crbn-keyframe-path")
-          ? { keyframePath: res.headers.get("x-crbn-keyframe-path") }
-          : {}),
+        ...(keyframeHeader ? { keyframePath: keyframeHeader } : {}),
         ...(res.headers.get("x-crbn-media-model")
           ? { modelUsed: res.headers.get("x-crbn-media-model") }
           : {}),
@@ -602,9 +854,15 @@ export class CompanyDomainToolDispatcher {
         mimeType: res.headers.get("content-type") || "application/octet-stream",
         size: buf.byteLength,
       });
+      return await attachInlineImagePreviews(this.ctx.rootAbs, jsonRes, [
+        canonicalOut,
+        ...(keyframeHeader ? [keyframeHeader] : []),
+      ]);
     }
 
-    return okJson(await res.text());
+    return await attachInlineImagePreviews(this.ctx.rootAbs, okJson(await res.text()), [
+      canonicalOut,
+    ]);
   }
 
   private async execResearch(
@@ -643,35 +901,6 @@ export class CompanyDomainToolDispatcher {
       typeof input.minDaysActive === "number" && input.minDaysActive > 0
         ? Math.floor(input.minDaysActive)
         : 30;
-    if (source === "seo-audit") {
-      const truth = await readProductTruthFromWorkspace(this.ctx.rootAbs);
-      if (truth) {
-        const sdks =
-          truth.installed_sdks && typeof truth.installed_sdks === "object"
-            ? (truth.installed_sdks as Record<string, unknown>)
-            : {};
-        const checks = [
-          { id: "og_tags", label: "Open Graph tags", passed: Boolean(sdks.has_og_tags) },
-          { id: "llms_txt", label: "public/llms.txt", passed: Boolean(sdks.has_llms_txt) },
-          { id: "sitemap_xml", label: "public/sitemap.xml", passed: Boolean(sdks.has_sitemap) },
-          { id: "analytics", label: "Analytics SDK", passed: Boolean(sdks.analytics) },
-          {
-            id: "ad_pixels",
-            label: "Conversion Ad Pixels",
-            passed: Array.isArray(sdks.ad_pixels) && sdks.ad_pixels.length > 0,
-          },
-        ];
-        const passed = checks.filter((c) => c.passed).length;
-        return okJson({
-          source: "seo-audit",
-          stage: truth.stage,
-          live_url: truth.live_url,
-          score: Math.round((passed / checks.length) * 100),
-          checks,
-        });
-      }
-    }
-
     const researchTimeout = AbortSignal.timeout(300_000);
     const researchSignal = signal
       ? AbortSignal.any([signal, researchTimeout])
@@ -711,8 +940,12 @@ export class CompanyDomainToolDispatcher {
     caller: ResolvedCallerIdentity
   ): Promise<DomainToolResult> {
     const rawAction = typeof input.action === "string" ? input.action.trim().toLowerCase() : "list";
-    const normAction = rawAction.replace(/_/g, "-");
-    const action = normAction === "sync" ? "sync-crm" : normAction;
+    const action = rawAction.replace(/_/g, "-");
+    if (action === "sync" || action === "sync-crm") {
+      return failResult(
+        "[crbn_leads] External CRM sync uses native Agenta Integrations (connect HubSpot or Attio in Agent Settings -> Integrations)."
+      );
+    }
     const payload: Record<string, unknown> = { action };
     if (typeof input.query === "string" && input.query.trim()) payload.query = input.query.trim();
     if (typeof input.target === "string" && input.target.trim()) payload.target = input.target.trim();
@@ -720,9 +953,6 @@ export class CompanyDomainToolDispatcher {
     if (typeof input.limit === "number" && Number.isFinite(input.limit)) payload.limit = input.limit;
     if (typeof input.minScore === "number" && Number.isFinite(input.minScore)) {
       payload.minScore = input.minScore;
-    }
-    if (input.provider === "hubspot" || input.provider === "attio") {
-      payload.provider = input.provider;
     }
     if (input.lead && typeof input.lead === "object") payload.lead = input.lead;
     if (Array.isArray(input.leads)) payload.leads = input.leads;
@@ -740,79 +970,6 @@ export class CompanyDomainToolDispatcher {
       return failResult(`[crbn_leads ${action}] ${extractHttpErrorDetail(res.status, text)}`);
     }
     return okJson(text);
-  }
-
-  private async execRelease(caller: ResolvedCallerIdentity): Promise<DomainToolResult> {
-    const truth = await readProductTruthFromWorkspace(this.ctx.rootAbs);
-    const releaseState =
-      truth?.release_state && typeof truth.release_state === "object"
-        ? (truth.release_state as Record<string, unknown>)
-        : null;
-
-    let localTags: string[] = [];
-    let unreleasedLog = "";
-    if (fsSync.existsSync(path.join(this.ctx.rootAbs, ".git"))) {
-      try {
-        const tagProc = Bun.spawn(["git", "tag", "-l", "--sort=-creatordate"], {
-          cwd: this.ctx.rootAbs,
-          stdout: "pipe",
-          stderr: "pipe",
-          env: getAugmentedEnv({ GIT_TERMINAL_PROMPT: "0" }),
-        });
-        const tagOut = await new Response(tagProc.stdout).text();
-        if ((await tagProc.exited) === 0) {
-          localTags = tagOut
-            .split(/\r?\n/)
-            .map((s) => s.trim())
-            .filter(Boolean)
-            .slice(0, 15);
-        }
-
-        const suggestedRange =
-          typeof releaseState?.suggested_git_range === "string"
-            ? releaseState.suggested_git_range
-            : null;
-        const logArgs =
-          suggestedRange && suggestedRange !== "HEAD"
-            ? ["log", "--stat", "--date=short", "--pretty=format:%h | %ad | %s%n%b", suggestedRange]
-            : ["log", "-n", "20", "--stat", "--date=short", "--pretty=format:%h | %ad | %s%n%b"];
-        const logProc = Bun.spawn(["git", ...logArgs], {
-          cwd: this.ctx.rootAbs,
-          stdout: "pipe",
-          stderr: "pipe",
-          env: getAugmentedEnv({ GIT_TERMINAL_PROMPT: "0" }),
-        });
-        const logOut = await new Response(logProc.stdout).text();
-        if ((await logProc.exited) === 0) {
-          unreleasedLog = logOut.trim().slice(0, 30_000);
-        }
-      } catch {}
-    }
-
-    let github: Record<string, unknown> = {
-      connected: false,
-      github_repo: null,
-      github_url: null,
-      latest_releases: [],
-      recent_merged_prs: [],
-    };
-    try {
-      const res = await fetch(`${this.projectApiBase}/releases`, {
-        headers: buildBackendHeaders(caller.canonicalRole),
-        signal: AbortSignal.timeout(6_000),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { github?: Record<string, unknown> };
-        if (data?.github) github = data.github;
-      }
-    } catch {}
-
-    return okJson({
-      release_state: releaseState,
-      local_git_tags: localTags,
-      github,
-      unreleased_git_log: unreleasedLog,
-    });
   }
 
   private async execEngineering(
@@ -844,4 +1001,5 @@ export class CompanyDomainToolDispatcher {
     }
     return okJson(text);
   }
+
 }

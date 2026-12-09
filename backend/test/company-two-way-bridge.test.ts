@@ -208,18 +208,12 @@ describe("Phase 3: CompanyChatPanel @Mention Router & Two-Way COS <-> Engineerin
     );
   });
 
-  test("mounts .tools/bin/crbn-engineering and documents it in Chief of Staff AGENTS.md", async () => {
+  test("documents structured crbn_engineering tool in Chief of Staff AGENTS.md", async () => {
     const bundle = await buildProjectContextBundle(tempDir, "orbit-crm", "Orbit CRM");
-    const engCli = bundle.mountFiles.find(
-      (f) => f.path === ".tools/bin/crbn-engineering"
-    );
-    expect(engCli).toBeDefined();
-    expect(engCli?.content).toContain("/company/dispatch-engineering");
-
     const cosMd = mergeCompanyContextIntoAgentsMd(
       { id: "ops", name: "Chief of Staff" },
       bundle
     );
-    expect(cosMd).toContain(".tools/bin/crbn-engineering");
+    expect(cosMd).toContain("crbn_engineering");
   });
 });

@@ -560,7 +560,7 @@ describe.skipIf(!liveFullStackUp)("Rigorous Full-Stack Live E2E Jobs (Slices 1, 
         return buildOpenAiSseResponse({
           model,
           toolCalls: [
-            { name: "crbn_research", arguments: { source: "seo_audit" } },
+            { name: "read", arguments: { path: "company/PRODUCT_TRUTH.json" } },
             {
               name: "crbn_leads",
               arguments: {
@@ -662,11 +662,7 @@ describe.skipIf(!liveFullStackUp)("Rigorous Full-Stack Live E2E Jobs (Slices 1, 
         return buildOpenAiSseResponse({
           model,
           toolCalls: [
-            { name: "read", arguments: { path: ".tools/bin/crbn-demo" } },
-            {
-              name: "bash",
-              arguments: { command: ".tools/bin/crbn-demo --help && .tools/bin/crbn-media --help" },
-            },
+            { name: "crbn_demo", arguments: { op: "check_preview" } },
           ],
         });
       }
@@ -723,7 +719,7 @@ describe.skipIf(!liveFullStackUp)("Rigorous Full-Stack Live E2E Jobs (Slices 1, 
     expect(creativeTools).not.toContain("crbn_engineering");
 
     const hop1Json = JSON.stringify(capturedLlmRequests[1] || {});
-    expect(hop1Json).toContain("Usage: .tools/bin/crbn-demo");
+    expect(hop1Json).toContain("live_url");
     expect(hop1Json).not.toContain("Access denied");
     expect(hop1Json).not.toContain("not permitted to invoke");
   }, 60_000);

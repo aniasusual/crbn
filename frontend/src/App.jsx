@@ -269,6 +269,7 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
               agentStatus: newStatus,
               ...(newStatus === 'done' || newStatus === 'error' || newStatus === null
                 ? {
+                    isDeploying: false,
                     messages: (t.messages || []).map((m) =>
                       m.type === 'tool_call' || m.type === 'tool_result' || m.type === 'thinking'
                         ? { ...m, collapsed: true }
@@ -464,6 +465,21 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
 
           if (data.type === 'preview_stopped') {
             updateTab(tabId, { previewData: null });
+            return;
+          }
+          if (data.type === 'deployment_updated') {
+            updateTab(tabId, (t) => {
+              if (data.project && t.projectName && data.project !== t.projectName) {
+                return {};
+              }
+              return {
+                project: {
+                  ...(t.project || { name: t.projectName }),
+                  live_url: data.live_url ?? data.deployment?.live_url ?? null,
+                  deployment: data.deployment ?? null,
+                },
+              };
+            });
             return;
           }
 
@@ -767,6 +783,24 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
             }));
             return;
           }
+          if (data.type === 'deploy_credential_request') {
+            updateTab(tabId, {
+              agentStatus: 'awaiting_human',
+              pendingDeployCredential: data,
+            });
+            return;
+          }
+
+          if (data.type === 'deploy_credential_resolved') {
+            updateTab(tabId, (t) => ({
+              pendingDeployCredential:
+                !data.id || t.pendingDeployCredential?.id === data.id
+                  ? null
+                  : t.pendingDeployCredential,
+            }));
+            return;
+          }
+
 
           if (data.type === 'command_approval_request') {
             updateTab(tabId, { pendingApproval: data });
@@ -918,6 +952,7 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
                   : data.content?.startsWith('Error') || data.content?.startsWith('Harness Error')
                   ? 'error'
                   : null,
+              ...(data.content !== 'AwaitingHuman' ? { isDeploying: false } : {}),
               lastChangeTimestamp: data.content === 'Done' ? Date.now() : t.lastChangeTimestamp,
               messages: t.messages.map((m) =>
                 m.type === 'tool_call' || m.type === 'tool_result' || m.type === 'thinking'
@@ -997,6 +1032,8 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
           pendingApproval: null,
           pendingPlanProposal: t.pendingPlanProposal || null,
           pendingAsk: null,
+          pendingDeployCredential: null,
+          isDeploying: false,
           mode: t.mode || 'build',
           lastChangeTimestamp: 0,
           activeBranch: 'main',
@@ -1094,6 +1131,8 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
         pendingApproval: null,
         pendingPlanProposal: null,
         pendingAsk: null,
+        pendingDeployCredential: null,
+        isDeploying: false,
         mode: initialMode || 'build',
         lastChangeTimestamp: 0,
         activeBranch: 'main',
@@ -1455,6 +1494,17 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
           })
         );
       }
+      if (tab.pendingDeployCredential?.id && ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            action: 'deploy_credential_response',
+            id: tab.pendingDeployCredential.id,
+            cancelled: true,
+          })
+        );
+      }
+      const isManualDeployCmd =
+        typeof prompt === 'string' && /^\/(deploy|redeploy)(?:\s|$)/i.test(prompt.trim());
 
       const isAlreadyGenerating =
         tab.agentStatus === 'generating' ||
@@ -1464,7 +1514,9 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
       if (!isAlreadyGenerating) {
         updateTab(activeTabId, (t) => ({
           agentStatus: 'generating',
+          ...(isManualDeployCmd ? { isDeploying: true } : {}),
           pendingAsk: null,
+          pendingDeployCredential: null,
           queuedMessages: {
             steering: Array.isArray(t.queuedMessages?.steering) ? t.queuedMessages.steering : [],
             followUp: (t.queuedMessages?.followUp || []).filter(
@@ -1577,6 +1629,123 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
     },
     [activeTabId, sendOpenTabSocketOrReport, updateTab]
   );
+  const handleSubmitDeployCredential = useCallback(
+    (id, payload) => {
+      if (!activeTabId) return;
+      if (
+        !sendOpenTabSocketOrReport(
+          activeTabId,
+          {
+            action: 'deploy_credential_response',
+            id,
+            cancelled: Boolean(payload?.cancelled),
+            scope: payload?.scope || 'global',
+            values: payload?.values || {},
+          },
+          'submit deployment credentials'
+        )
+      ) {
+        return;
+      }
+      updateTab(activeTabId, {
+        agentStatus: 'generating',
+        pendingDeployCredential: null,
+      });
+    },
+    [activeTabId, sendOpenTabSocketOrReport, updateTab]
+  );
+
+  const handleCancelDeployCredential = useCallback(
+    (id) => {
+      if (!activeTabId) return;
+      if (
+        !sendOpenTabSocketOrReport(
+          activeTabId,
+          {
+            action: 'deploy_credential_response',
+            id,
+            cancelled: true,
+          },
+          'cancel deployment credentials'
+        )
+      ) {
+        return;
+      }
+      updateTab(activeTabId, {
+        agentStatus: 'generating',
+        pendingDeployCredential: null,
+      });
+    },
+    [activeTabId, sendOpenTabSocketOrReport, updateTab]
+  );
+
+  const handleDeployProject = useCallback(
+    ({ mode = 'initial', customDomain = '' } = {}) => {
+      if (!activeTabId) return;
+      const tab = tabs.find((t) => t.id === activeTabId);
+      if (!tab) return;
+      const isBusy =
+        tab.agentStatus === 'generating' ||
+        tab.agentStatus === 'retrying' ||
+        tab.agentStatus === 'awaiting_human';
+      if (isBusy) return;
+
+      const chosenModel =
+        tab.model || globalDefaultModel || localStorage.getItem('80degrees_selected_model') || null;
+      if (!chosenModel) {
+        updateTab(activeTabId, {
+          activeDepartment: 'engineering',
+          openModelSelectorRequest: Date.now(),
+        });
+        return;
+      }
+
+      let displayLabel = 'Deploy application';
+      if (mode === 'redeploy') {
+        displayLabel = 'Redeploy latest changes';
+      } else if (mode === 'reconfigure') {
+        displayLabel = 'Configure deployment platform';
+      } else if (mode === 'custom_domain' && customDomain) {
+        displayLabel = `Connect custom domain ${customDomain}`;
+      } else if (mode === 'verify_domain') {
+        displayLabel = customDomain
+          ? `Verify custom domain ${customDomain}`
+          : 'Verify custom domain DNS & SSL';
+      }
+
+      const sent = sendOpenTabSocketOrReport(
+        activeTabId,
+        {
+          action: 'deploy_project',
+          mode,
+          ...(customDomain ? { custom_domain: customDomain } : {}),
+          model: chosenModel,
+          reasoning_effort:
+            reasoningEffort || localStorage.getItem('80degrees_reasoning_effort') || undefined,
+        },
+        'start deployment'
+      );
+      if (!sent) return;
+
+      updateTab(activeTabId, (t) => ({
+        activeDepartment: 'engineering',
+        agentStatus: 'generating',
+        isDeploying: true,
+        pendingAsk: null,
+        pendingDeployCredential: null,
+        messages: [
+          ...(t.messages || []),
+          {
+            role: 'user',
+            content: displayLabel,
+            timestamp: new Date().toISOString(),
+          },
+        ],
+      }));
+    },
+    [activeTabId, tabs, globalDefaultModel, reasoningEffort, sendOpenTabSocketOrReport, updateTab]
+  );
+
 
   const persistModelSelectionToBackend = useCallback((modelId, projectName, nextEffort) => {
     fetch(`${API_BASE_URL}/api/system/selected-model`, {
@@ -1694,6 +1863,8 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
       pendingApproval: null,
       pendingPlanProposal: null,
       pendingAsk: null,
+      pendingDeployCredential: null,
+      isDeploying: false,
     });
   }, [activeTabId, updateTab]);
 
@@ -1817,6 +1988,8 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
         pendingApproval: null,
         pendingPlanProposal: null,
         pendingAsk: null,
+        pendingDeployCredential: null,
+        isDeploying: false,
       });
 
       const oldWs = socketsRef.current.get(targetId);
@@ -2050,6 +2223,13 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
           onApproveCommand={handleApproveCommand}
           onDenyCommand={handleDenyCommand}
           pendingAsk={activeTab.pendingAsk}
+          pendingDeployCredential={activeTab.pendingDeployCredential}
+          onSubmitDeployCredential={handleSubmitDeployCredential}
+          onCancelDeployCredential={handleCancelDeployCredential}
+          deployment={activeTab.project?.deployment || null}
+          liveUrl={activeTab.project?.live_url || null}
+          isDeploying={Boolean(activeTab.isDeploying)}
+          onDeployProject={handleDeployProject}
           mode={activeTab.mode || 'build'}
           onToggleMode={handleToggleMode}
           pendingPlanProposal={activeTab.pendingPlanProposal}

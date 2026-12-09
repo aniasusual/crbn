@@ -1171,46 +1171,6 @@ export default function WelcomeView({
                 {/* Bottom Action Ribbon */}
                 <div className="degrees-composer__toolbar">
                   <div className="degrees-composer__toolbar-left">
-                    <button
-                      type="button"
-                      className="degrees-toolbar-btn"
-                      onClick={openFilePicker}
-                      title="Attach media, mockups, or source files"
-                      aria-label="Attach files"
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
-                      </svg>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="degrees-model-pill"
-                      onClick={() => setIsModelSelectorOpen(true)}
-                      title="Select foundation model"
-                    >
-                      <span className="degrees-model-pill__icon">✦</span>
-                      <span className="degrees-model-pill__name">
-                        {currentModelObj?.name || selectedModel || 'Select a model...'}
-                      </span>
-                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                        <polyline points="6 9 12 15 18 9"></polyline>
-                      </svg>
-                    </button>
-
-                    <ComposerAdvancedMenu
-                      variant="welcome"
-                      modelObj={currentModelObj}
-                      models={models}
-                      selectedModel={selectedModel}
-                      selectedEffort={reasoningEffort}
-                      onSelectEffort={onSelectReasoningEffort}
-                      mcpCount={mcpCount}
-                      onOpenMcp={() => setIsMcpModalOpen(true)}
-                      pluginsCount={pluginsCount}
-                      onOpenPlugins={() => setIsPluginsModalOpen(true)}
-                    />
-
                     <div className="degrees-mode-segmented" role="radiogroup" aria-label="Mode">
                       <button
                         type="button"
@@ -1242,9 +1202,49 @@ export default function WelcomeView({
                         <span>Plan</span>
                       </button>
                     </div>
+
+                    <button
+                      type="button"
+                      className="degrees-model-pill"
+                      onClick={() => setIsModelSelectorOpen(true)}
+                      title="Select foundation model"
+                    >
+                      <span className="degrees-model-pill__icon">✦</span>
+                      <span className="degrees-model-pill__name">
+                        {currentModelObj?.name || selectedModel || 'Select a model...'}
+                      </span>
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                        <polyline points="6 9 12 15 18 9"></polyline>
+                      </svg>
+                    </button>
                   </div>
 
                   <div className="degrees-composer__toolbar-right">
+                    <button
+                      type="button"
+                      className="degrees-toolbar-btn"
+                      onClick={openFilePicker}
+                      title="Attach media, mockups, or source files"
+                      aria-label="Attach files"
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
+                      </svg>
+                    </button>
+
+                    <ComposerAdvancedMenu
+                      variant="welcome"
+                      modelObj={currentModelObj}
+                      models={models}
+                      selectedModel={selectedModel}
+                      selectedEffort={reasoningEffort}
+                      onSelectEffort={onSelectReasoningEffort}
+                      mcpCount={mcpCount}
+                      onOpenMcp={() => setIsMcpModalOpen(true)}
+                      pluginsCount={pluginsCount}
+                      onOpenPlugins={() => setIsPluginsModalOpen(true)}
+                    />
+
                     <button
                       type="submit"
                       className="degrees-cta-btn"

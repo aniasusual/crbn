@@ -26,8 +26,8 @@ import {
 } from "./rem/html";
 import { assertSafePublicUrl } from "./rem/http";
 import { detectTags, mergeTags } from "./rem/tracking";
-import { searchHackerNews, searchSerp } from "./research-service";
-
+import { readLocalVaultFile } from "./company-vault";
+import { runCompanyResearch, searchHackerNews } from "./research-service";
 export const COMPANY_STATE_FILENAME = ".80degrees_company_state.json";
 
 export type LeadStage =
@@ -347,7 +347,6 @@ export async function writeCompanyStateSidecar(
     "updated_at",
     "leads",
     "spendLedger",
-    "circuitBreakerByDay",
     "companyEvents",
     "deadLetterEvents",
     "adCampaigns",
@@ -711,6 +710,39 @@ export async function listLeads(
     .sort((a, b) => b.icp_score - a.icp_score || b.updated_at.localeCompare(a.updated_at));
 }
 
+const LOCAL_BRICK_AND_MORTAR_RE =
+  /\b(dental|dentist|orthodont|clinic|medspa|chiropract|plumb|hvac|roofing|electrician|landscap|restaurant|cafe|bakery|salon|barber|gym|fitness|pilates|yoga|realtor|real\s+estate|law\s+firm|attorney|accounting\s+firm|auto\s+repair|veterinar)\b/i;
+
+const TECH_BUYER_SIGNAL_RE =
+  /\b(saas|software|developer|devtools|engineer|startup|ai\b|llm|api\b|cloud|fintech|b2b\s+tech|cybersecurity|devops|data\s+team|product\s+team|cto|vp\s+engineering|founder)\b/i;
+
+function shouldQueryHackerNewsForLeads(query: string, targetBuyer: string | null): boolean {
+  const combined = `${query} ${targetBuyer || ""}`;
+  if (LOCAL_BRICK_AND_MORTAR_RE.test(query) && !TECH_BUYER_SIGNAL_RE.test(query)) {
+    return false;
+  }
+  return TECH_BUYER_SIGNAL_RE.test(combined);
+}
+
+function parseEnvKeyMap(rawEnvText: string | null): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!rawEnvText) return out;
+  for (const line of rawEnvText.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const cleaned = trimmed.startsWith("export ") ? trimmed.slice(7).trim() : trimmed;
+    const eq = cleaned.indexOf("=");
+    if (eq <= 0) continue;
+    const key = cleaned.slice(0, eq).trim();
+    const val = cleaned
+      .slice(eq + 1)
+      .trim()
+      .replace(/^['"]|['"]$/g, "");
+    if (key && val) out[key] = val;
+  }
+  return out;
+}
+
 export async function discoverLeads(
   projectPath: string,
   query: string,
@@ -721,18 +753,49 @@ export async function discoverLeads(
   updated: number;
   skipped_suppressed: number;
   leads: CompanyLeadRecord[];
+  provider_mode?: string;
+  warnings?: string[];
 }> {
   const cleanQuery = String(query || "").trim();
   if (!cleanQuery) {
     return { discovered: 0, created: 0, updated: 0, skipped_suppressed: 0, leads: [] };
   }
   const limit = Math.min(20, Math.max(1, options?.limit || 10));
+  const warnings: string[] = [];
+  const { targetBuyer } = await loadWorkspaceTargetBuyerSpec(projectPath);
+  const includeHn = shouldQueryHackerNewsForLeads(cleanQuery, targetBuyer);
 
+  let providerMode = "public_zero_key";
   const [serpHits, hnHits] = await Promise.all([
-    searchSerp(cleanQuery, { limit: limit * 2, fetchImpl: options?.fetchImpl }).catch(() => []),
-    searchHackerNews(cleanQuery, { limit: Math.min(5, limit), fetchImpl: options?.fetchImpl }).catch(
-      () => []
-    ),
+    runCompanyResearch({
+      source: "serp",
+      query: cleanQuery,
+      limit: limit * 2,
+      projectPath,
+      agentId: "sales",
+      fetchImpl: options?.fetchImpl,
+    })
+      .then((res) => {
+        providerMode = res.provider_mode || providerMode;
+        return res.items;
+      })
+      .catch((err) => {
+        warnings.push(
+          `SERP lead discovery failed: ${err instanceof Error ? err.message : String(err)}`
+        );
+        return [];
+      }),
+    includeHn
+      ? searchHackerNews(cleanQuery, {
+          limit: Math.min(5, limit),
+          fetchImpl: options?.fetchImpl,
+        }).catch((err) => {
+          warnings.push(
+            `Hacker News signal search failed: ${err instanceof Error ? err.message : String(err)}`
+          );
+          return [];
+        })
+      : Promise.resolve([]),
   ]);
 
   const seenDomains = new Set<string>();
@@ -767,6 +830,8 @@ export async function discoverLeads(
     updated: res.updated,
     skipped_suppressed: res.skipped_suppressed,
     leads: res.leads,
+    provider_mode: providerMode,
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
 
@@ -1398,8 +1463,19 @@ export async function syncLeadsToCrm(
   detail: string;
 }> {
   const fetchFn = options?.fetchImpl ?? globalThis.fetch;
-  const hubspotToken = options?.hubspotToken || process.env.HUBSPOT_ACCESS_TOKEN?.trim() || "";
-  const attioKey = options?.attioKey || process.env.ATTIO_API_KEY?.trim() || "";
+  const vaultEnv = parseEnvKeyMap(
+    await readLocalVaultFile(projectPath, "00-charter/SECRETS.env")
+  );
+  const hubspotToken =
+    options?.hubspotToken ||
+    vaultEnv.HUBSPOT_ACCESS_TOKEN ||
+    process.env.HUBSPOT_ACCESS_TOKEN?.trim() ||
+    "";
+  const attioKey =
+    options?.attioKey ||
+    vaultEnv.ATTIO_API_KEY ||
+    process.env.ATTIO_API_KEY?.trim() ||
+    "";
   const leads = await listLeads(projectPath);
   const syncableLeads = leads.filter(
     (l) =>

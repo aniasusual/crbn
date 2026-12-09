@@ -2,19 +2,72 @@ import { API_BASE_URL } from '../config';
 import { getAgentaSessionHeaders } from '../lib/agenta-session';
 import { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense } from 'react';
 import DepartmentDock from './company/DepartmentDock';
+import DeployStatusControl from './DeployStatusControl';
+import './PreviewPanel.css';
 const CodeExplorerView = lazy(() => import('./CodeExplorerView'));
 const DepartmentDashboardView = lazy(() => import('./company/DepartmentDashboardView'));
-import {
-  MagneticDock,
-  DockIconEye,
-  DockIconCode,
-  DockIconDesktop,
-  DockIconTablet,
-  DockIconMobile,
-  DockIconRefresh,
-  DockIconExternal,
-} from '@/components/ui/magnetic-dock';
-import './PreviewPanel.css';
+// Compact 16x16 toolbar icons (rendered at 13px)
+const IconPreview = () => (
+  <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M1.5 8s2.35-4.5 6.5-4.5S14.5 8 14.5 8s-2.35 4.5-6.5 4.5S1.5 8 1.5 8Z" />
+    <circle cx="8" cy="8" r="2" />
+  </svg>
+);
+
+const IconCode = () => (
+  <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <polyline points="10.5 11.5 14 8 10.5 4.5" />
+    <polyline points="5.5 4.5 2 8 5.5 11.5" />
+  </svg>
+);
+
+const IconDesktop = () => (
+  <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="1.75" y="2.5" width="12.5" height="8.5" rx="1.5" />
+    <path d="M5.5 13.5h5" />
+    <path d="M8 11v2.5" />
+  </svg>
+);
+
+const IconTablet = () => (
+  <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="3" y="1.75" width="10" height="12.5" rx="1.7" />
+    <path d="M7.25 12h1.5" />
+  </svg>
+);
+
+const IconMobile = () => (
+  <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="4.5" y="1.75" width="7" height="12.5" rx="1.6" />
+    <circle cx="8" cy="12" r="0.65" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+const IconReload = ({ spinning = false }) => (
+  <svg
+    viewBox="0 0 16 16"
+    width="13"
+    height="13"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.55"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={spinning ? 'preview-sooth__icon-spin' : undefined}
+    aria-hidden="true"
+  >
+    <path d="M13.5 8a5.5 5.5 0 1 1-1.45-3.72" />
+    <path d="M13.5 2.5v2.75h-2.75" />
+  </svg>
+);
+
+const IconExternal = () => (
+  <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M12 8.75v3.5a1.5 1.5 0 0 1-1.5 1.5H3.75a1.5 1.5 0 0 1-1.5-1.5V5.5A1.5 1.5 0 0 1 3.75 4h3.5" />
+    <path d="M9.75 2.25h4v4" />
+    <path d="M7 9l6.75-6.75" />
+  </svg>
+);
 
 const CanvasStudioGlyph = () => (
   <svg viewBox="0 0 48 48" width="44" height="44" stroke="currentColor" strokeWidth="1.3" fill="none" strokeLinecap="round" strokeLinejoin="round">
@@ -25,8 +78,6 @@ const CanvasStudioGlyph = () => (
     <line x1="24" y1="34" x2="24" y2="42" />
   </svg>
 );
-
-const DEVICE_MODES = ['desktop', 'tablet', 'mobile'];
 
 const BASE_PRESETS = [
   { id: 'desktop', label: 'Desktop', width: 1280, height: 800, canRotate: false },
@@ -61,13 +112,17 @@ export default function PreviewPanel({
   agentSpecSyncEvent = null,
   onAgentSpecSynced = null,
   openFileRequest = null,
+  deployment = null,
+  liveUrl = null,
+  latestCheckpointCommit = null,
+  isDeploying = false,
+  onDeployProject = null,
 }) {
   const isMobileApp = template === 'mobile_expo' || template?.includes('mobile');
   const [frameKey, setFrameKey] = useState(0);
   const [isServerReady, setIsServerReady] = useState(false);
   const [isBackendReady, setIsBackendReady] = useState(false);
   const [isReloading, setIsReloading] = useState(false);
-  const [isLandscape, _setIsLandscape] = useState(false);
   const [companyData, setCompanyData] = useState(null);
   const [blackboardMetrics, setBlackboardMetrics] = useState(null);
   const [unreadDepts, setUnreadDepts] = useState({});
@@ -265,22 +320,6 @@ export default function PreviewPanel({
     }
   }, [openFileRequest, activeDepartment, viewMode, handleSelectMode]);
 
-  // Single button toggles between Preview and Code Inspector
-  const handleToggleViewMode = useCallback(() => {
-    handleSelectMode(viewMode === 'preview' ? 'code' : 'preview');
-  }, [viewMode, handleSelectMode]);
-
-  // Single button cycles through all three modes: Desktop -> Tablet -> Mobile
-  const handleCycleViewport = useCallback(() => {
-    const currentIdx = DEVICE_MODES.indexOf(viewportMode);
-    const nextIdx = currentIdx === -1 ? 0 : (currentIdx + 1) % DEVICE_MODES.length;
-    const nextMode = DEVICE_MODES[nextIdx];
-    handleSelectViewport(nextMode);
-    if (viewMode !== 'preview') {
-      handleSelectMode('preview');
-    }
-  }, [viewportMode, viewMode, handleSelectViewport, handleSelectMode]);
-
   // Server-side TCP Port Health Polling (zero browser ERR_CONNECTION_REFUSED or 404 console spam)
   useEffect(() => {
     const frontendUrl = previewData?.url || '';
@@ -378,18 +417,13 @@ export default function PreviewPanel({
       ? IPHONE_PRESET
       : BASE_PRESETS.find((p) => p.id === viewportMode) || BASE_PRESETS[0];
 
-    let w = raw.width;
-    let h = raw.height;
-
-    if (isLandscape && raw.canRotate) {
-      w = raw.height;
-      h = raw.width;
-    }
+    const w = raw.width;
+    const h = raw.height;
 
     let scale = 1;
     if (canvasSize.width > 0 && canvasSize.height > 0) {
-      const availW = Math.max(100, canvasSize.width - (isMobileApp ? 64 : 56));
-      const availH = Math.max(100, canvasSize.height - (isMobileApp ? 120 : 110));
+      const availW = Math.max(100, canvasSize.width - (isMobileApp ? 64 : 48));
+      const availH = Math.max(100, canvasSize.height - (isMobileApp ? 72 : 48));
       const scaleW = availW / w;
       const scaleH = availH / h;
       scale = Math.min(1, scaleW, scaleH);
@@ -403,77 +437,24 @@ export default function PreviewPanel({
       dims: `${w} × ${h}`,
       scale,
     };
-  }, [isMobileApp, viewportMode, isLandscape, canvasSize]);
+  }, [isMobileApp, viewportMode, canvasSize]);
 
-  // Magnetic Dock Action Items: Single View Toggle, Single Device Toggle, Reload, Open
-  const dockItems = useMemo(() => {
-    const items = [
-      {
-        id: 'view-toggle',
-        label: viewMode === 'preview' ? 'Live Preview' : 'Code Inspector',
-        tooltip: viewMode === 'preview'
-          ? 'Live Preview (Click for Code)'
-          : 'Code Inspector (Click for Preview)',
-        icon: viewMode === 'preview' ? <DockIconEye /> : <DockIconCode />,
-        onClick: handleToggleViewMode,
-      },
-    ];
+  const runtimeStatusTitle = useMemo(() => {
+    if (!previewData) return '';
+    const frontStatus = isServerReady
+      ? `Frontend active on :${previewData.port}`
+      : `Starting frontend on :${previewData.port}…`;
+    if (!previewData.backend_port) return frontStatus;
+    const apiStatus = isBackendReady
+      ? `API active on :${previewData.backend_port}`
+      : `Starting API on :${previewData.backend_port}…`;
+    return `${frontStatus} • ${apiStatus}`;
+  }, [previewData, isServerReady, isBackendReady]);
 
-    if (!isMobileApp) {
-      items.push({
-        id: 'device-toggle',
-        label:
-          viewportMode === 'tablet'
-            ? 'Tablet'
-            : viewportMode === 'mobile'
-            ? 'Mobile'
-            : 'Desktop (Full)',
-        tooltip:
-          viewportMode === 'desktop'
-            ? 'Desktop: Full Width (Click for Tablet)'
-            : viewportMode === 'tablet'
-            ? 'Tablet: 768×1024 (Click for Mobile)'
-            : 'Mobile: 393×852 (Click for Desktop Full)',
-        icon:
-          viewportMode === 'tablet' ? (
-            <DockIconTablet />
-          ) : viewportMode === 'mobile' ? (
-            <DockIconMobile />
-          ) : (
-            <DockIconDesktop />
-          ),
-        onClick: handleCycleViewport,
-      });
-    }
-
-    items.push(
-      {
-        id: 'reload',
-        label: 'Reload',
-        tooltip: isReloading ? 'Reloading Preview...' : 'Reload Preview',
-        icon: <DockIconRefresh spinning={isReloading} />,
-        onClick: handleManualReload,
-      },
-      {
-        id: 'external',
-        label: 'Open Browser',
-        tooltip: 'Open in External Browser',
-        icon: <DockIconExternal />,
-        onClick: handleOpenExternal,
-      }
-    );
-
-    return items;
-  }, [
-    isMobileApp,
-    viewMode,
-    viewportMode,
-    isReloading,
-    handleToggleViewMode,
-    handleCycleViewport,
-    handleManualReload,
-    handleOpenExternal,
-  ]);
+  const isRuntimeHealthy =
+    Boolean(previewData) &&
+    isServerReady &&
+    (!previewData?.backend_port || isBackendReady);
 
   // Clean empty state with sanctuary card
   if (!previewData && !projectName) {
@@ -535,68 +516,111 @@ export default function PreviewPanel({
         <>
       <div className="preview-sooth__top-bar">
         <div className="preview-sooth__top-bar-left">
-          {previewData ? (
-            <div
-              className="preview-sooth__badge-pill"
-              title={
-                `${isServerReady ? `Frontend active on :${previewData.port}` : `Connecting frontend on :${previewData.port}...`}` +
-                (previewData.backend_port
-                  ? ` • ${isBackendReady ? `API server active on :${previewData.backend_port}` : `Connecting to API server on :${previewData.backend_port}...`}`
-                  : '')
-              }
+          <div className="preview-sooth__icon-group" role="group" aria-label="View mode">
+            <button
+              type="button"
+              className={`preview-sooth__icon-seg ${viewMode === 'preview' ? 'is-active' : ''}`}
+              onClick={() => handleSelectMode('preview')}
+              aria-pressed={viewMode === 'preview'}
+              aria-label="Live Preview"
+              title="Live Preview"
+            >
+              <IconPreview />
+            </button>
+            <button
+              type="button"
+              className={`preview-sooth__icon-seg ${viewMode === 'code' ? 'is-active' : ''}`}
+              onClick={() => handleSelectMode('code')}
+              aria-pressed={viewMode === 'code'}
+              aria-label="Code Inspector"
+              title="Code Inspector"
+            >
+              <IconCode />
+            </button>
+          </div>
+          {previewData && (
+            <span
+              className="preview-sooth__status-indicator"
+              role="status"
+              aria-label={runtimeStatusTitle}
+              title={runtimeStatusTitle}
             >
               <span
-                className={`preview-sooth__badge-dot ${!isServerReady ? 'preview-sooth__badge-dot--booting' : ''}`}
-                title={isServerReady ? `Frontend running on :${previewData.port}` : `Starting frontend on :${previewData.port}...`}
+                className={`preview-sooth__badge-dot ${!isRuntimeHealthy ? 'preview-sooth__badge-dot--booting' : ''}`}
               />
-              <span className="preview-sooth__badge-port">:{previewData.port}</span>
-              {previewData.backend_port && (
-                <span
-                  className="preview-sooth__badge-port-sub"
-                  title={isBackendReady ? `API Server online on :${previewData.backend_port}` : `API Server connecting on :${previewData.backend_port}...`}
-                >
-                  <span
-                    className={`preview-sooth__badge-dot preview-sooth__badge-dot--sub ${!isBackendReady ? 'preview-sooth__badge-dot--booting' : ''}`}
-                  />
-                  api :{previewData.backend_port}
-                </span>
-              )}
-            </div>
-          ) : (
-            <div className="preview-sooth__badge-pill">
-              <span className="preview-sooth__badge-dot preview-sooth__badge-dot--offline" />
-              <span className="preview-sooth__badge-port">Dev server offline</span>
-            </div>
-          )}
-          <span className="preview-sooth__meta-chip">
-            {viewMode === 'code' ? 'Code Inspector' : 'Live Preview'}
-          </span>
-          {viewMode === 'preview' && (
-            <span className="preview-sooth__meta-chip preview-sooth__meta-chip--dim">
-              {isMobileApp ? 'iPhone 16 Pro' : currentConfig.label}
             </span>
           )}
         </div>
-        {previewData?.url && (
-          <div className="preview-sooth__top-bar-right">
-            <button
-              type="button"
-              className="preview-sooth__top-chip-btn"
-              onClick={handleManualReload}
-              title="Reload Preview"
-            >
-              Reload
-            </button>
-            <button
-              type="button"
-              className="preview-sooth__top-chip-btn"
-              onClick={handleOpenExternal}
-              title="Open in External Browser"
-            >
-              Open ↗
-            </button>
-          </div>
-        )}
+        <div className="preview-sooth__top-bar-right">
+          {viewMode === 'preview' && !isMobileApp && previewData && (
+            <div className="preview-sooth__icon-group" role="group" aria-label="Viewport size">
+              <button
+                type="button"
+                className={`preview-sooth__icon-seg ${viewportMode === 'desktop' ? 'is-active' : ''}`}
+                onClick={() => handleSelectViewport('desktop')}
+                aria-pressed={viewportMode === 'desktop'}
+                aria-label="Desktop viewport"
+                title="Desktop"
+              >
+                <IconDesktop />
+              </button>
+              <button
+                type="button"
+                className={`preview-sooth__icon-seg ${viewportMode === 'tablet' ? 'is-active' : ''}`}
+                onClick={() => handleSelectViewport('tablet')}
+                aria-pressed={viewportMode === 'tablet'}
+                aria-label="Tablet viewport"
+                title="Tablet (768 × 1024)"
+              >
+                <IconTablet />
+              </button>
+              <button
+                type="button"
+                className={`preview-sooth__icon-seg ${viewportMode === 'mobile' ? 'is-active' : ''}`}
+                onClick={() => handleSelectViewport('mobile')}
+                aria-pressed={viewportMode === 'mobile'}
+                aria-label="Mobile viewport"
+                title="Mobile (375 × 667)"
+              >
+                <IconMobile />
+              </button>
+            </div>
+          )}
+          {previewData?.url && (
+            <>
+              {viewMode === 'preview' && (
+                <button
+                  type="button"
+                  className="preview-sooth__icon-btn"
+                  onClick={handleManualReload}
+                  aria-label="Reload preview"
+                  title="Reload preview"
+                >
+                  <IconReload spinning={isReloading} />
+                </button>
+              )}
+              <button
+                type="button"
+                className="preview-sooth__icon-btn"
+                onClick={handleOpenExternal}
+                aria-label="Open in browser"
+                title="Open in browser"
+              >
+                <IconExternal />
+              </button>
+            </>
+          )}
+          {projectName && (
+            <DeployStatusControl
+              deployment={deployment}
+              liveUrl={liveUrl}
+              latestCheckpointCommit={latestCheckpointCommit}
+              isAgentRunning={isAgentRunning}
+              isDeploying={isDeploying}
+              onDeploy={onDeployProject}
+            />
+          )}
+        </div>
       </div>
       {/* Main Sanctuary: Viewport / Code Inspector */}
       <div className="preview-sooth__viewport">
@@ -690,16 +714,6 @@ export default function PreviewPanel({
         )}
       </div>
 
-      {/* Action Items Dock Positioned at Bottom Center */}
-      <div className="preview-sooth__dock-bottom-center">
-        <MagneticDock
-          items={dockItems}
-          iconSize={42}
-          maxScale={1.35}
-          magneticDistance={120}
-          showLabels={true}
-        />
-      </div>
         </>
       )}
       </div>

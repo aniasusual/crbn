@@ -171,6 +171,16 @@ export default function ContextGauge({ telemetry }) {
                 {contextWindow.toLocaleString()} tokens
               </span>
             </div>
+
+            {typeof telemetry?.turn_count === 'number' && telemetry.turn_count > 0 && (
+              <div className="context-gauge__row">
+                <span className="context-gauge__row-key">Turns</span>
+                <span className="context-gauge__row-val">
+                  {telemetry.turn_count}
+                  {telemetry.compacted ? ' · Auto-compacted' : ''}
+                </span>
+              </div>
+            )}
           </div>
         </div>
       )}

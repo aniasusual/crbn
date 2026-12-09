@@ -15,7 +15,6 @@ import {
 import { primaryDashboardForAgentId } from "./dashboard-schema";
 import { BASELINE_COMPANY_AGENTS, ROLE_ALIASES } from "./templates";
 import { mergeDefaultAgentSkills } from "./company-skills";
-import { getDailySpendSummary } from "./governance-service";
 import {
   buildProjectContextBundle,
   mergeCompanyContextIntoAgentsMd,
@@ -29,7 +28,7 @@ import {
   isCompanyTestIsolationEnabled,
   isSyntheticTestId,
 } from "./company-runtime-config";
-
+import { resolveAgentAllowedDomainTools } from "./company-tools-domain";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DEFAULT_AGENTA_AUTH_KEY =
   process.env.AGENTA_AUTH_KEY ||
@@ -69,6 +68,7 @@ interface LiveAgentaProjectContext {
   apiUrl: string;
   webUrl: string;
   agents: CompanyAgentSummary[];
+  agentSpecs?: Record<string, Record<string, unknown>>;
 }
 
 const vaultSyncCache = new Map<
@@ -274,6 +274,7 @@ async function readCompanyContextFromDisk(
       agentaProjectId?: string;
       agentaApiKey?: string;
       agents?: CompanyAgentSummary[];
+      agentSpecs?: Record<string, Record<string, unknown>>;
     };
     const projId = typeof raw.agentaProjectId === "string" ? raw.agentaProjectId.trim() : "";
     const apiKey =
@@ -291,6 +292,10 @@ async function readCompanyContextFromDisk(
       apiUrl,
       webUrl,
       agents: Array.isArray(raw.agents) ? raw.agents : [],
+      agentSpecs:
+        raw.agentSpecs && typeof raw.agentSpecs === "object" && !Array.isArray(raw.agentSpecs)
+          ? raw.agentSpecs
+          : undefined,
     };
   } catch {
     return null;
@@ -996,26 +1001,6 @@ export async function handleAgentaCompanyRoute(params: {
     try {
       const project = await projectManager.getProject(projectName);
       const requestBody = toPlainObject(await req.json().catch(() => ({})));
-      // Enforce daily spend circuit breaker on automated/scheduled invocations unless Founder overrides
-      const isAutomatedInvoke =
-        requestBody.automated === true ||
-        Boolean(req.headers.get("x-agenta-trigger")) ||
-        url.searchParams.get("automated") === "1";
-      if (isAutomatedInvoke && requestBody.override_budget !== true) {
-        const spendSummary = await getDailySpendSummary(project.path).catch(() => null);
-        if (spendSummary?.circuit_breaker_tripped) {
-          return Response.json(
-            {
-              detail: {
-                code: "budget_circuit_breaker_tripped",
-                message: `Daily spend cap ($${spendSummary.daily_cap_usd}/day) reached ($${spendSummary.total_usd.toFixed(2)}). Non-critical automated turns are paused until tomorrow or Founder override.`,
-                spend: spendSummary,
-              },
-            },
-            { status: 429, headers: corsHeaders }
-          );
-        }
-      }
       let liveCtx = await resolveLiveAgentaContext(project.path, project.name);
       if (!liveCtx) {
         return Response.json(
@@ -1130,11 +1115,18 @@ export async function handleAgentaCompanyRoute(params: {
         );
       }
       const committedAgent = resolvedVariantRef.committedAgent;
-      const rawToolsArr = Array.isArray(rawAgentObj.tools)
-        ? rawAgentObj.tools
-        : Array.isArray(committedAgent?.tools)
-        ? committedAgent.tools
-        : [];
+      const clientSentUnloadedSpec =
+        !asPlainObject(rawAgentObj.instructions) &&
+        Array.isArray(rawAgentObj.tools) &&
+        rawAgentObj.tools.length === 0 &&
+        Array.isArray(committedAgent?.tools) &&
+        committedAgent.tools.length > 0;
+      const rawToolsArr =
+        Array.isArray(rawAgentObj.tools) && !clientSentUnloadedSpec
+          ? rawAgentObj.tools
+          : Array.isArray(committedAgent?.tools)
+          ? committedAgent.tools
+          : [];
       const mappedTools = rawToolsArr.flatMap((t) => {
         const rec = asPlainObject(t);
         if (!rec || typeof rec.type !== "string") return [];
@@ -1179,11 +1171,12 @@ export async function handleAgentaCompanyRoute(params: {
           );
         }
       }
-      const sourceMcps = Array.isArray(rawAgentObj.mcps)
-        ? rawAgentObj.mcps
-        : Array.isArray(committedAgent?.mcps)
-        ? committedAgent.mcps
-        : [];
+      const sourceMcps =
+        Array.isArray(rawAgentObj.mcps) && !clientSentUnloadedSpec
+          ? rawAgentObj.mcps
+          : Array.isArray(committedAgent?.mcps)
+          ? committedAgent.mcps
+          : [];
       const mappedMcps = sourceMcps.filter((m) => {
         if (!validMcpSlugs) return true;
         const conn = asPlainObject(asPlainObject(m)?.connection);
@@ -1197,12 +1190,37 @@ export async function handleAgentaCompanyRoute(params: {
       let effectiveInstructions = rawInstructions ? { ...rawInstructions } : undefined;
       const incomingAgentsMd =
         typeof rawInstructions?.agents_md === "string" ? rawInstructions.agents_md : "";
+      const liveSavedSpec =
+        (matchedAgent?.id && liveCtx.agentSpecs?.[matchedAgent.id]) ||
+        liveCtx.agentSpecs?.[activeAgentKey] ||
+        (workflowId ? liveCtx.agentSpecs?.[workflowId] : undefined);
+      const effectiveInvokeTools = resolveAgentAllowedDomainTools(
+        matchedAgent?.id || activeAgentKey,
+        liveSavedSpec?.workspaceTools
+      );
+      const stampIdentityTools = (md: string): string =>
+        md.replace(
+          /<!--\s*CRBN_AGENT_IDENTITY:\s*(\{[\s\S]*?\})\s*-->/,
+          (_full, rawJson: string) => {
+            try {
+              const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+              return `<!-- CRBN_AGENT_IDENTITY: ${JSON.stringify({
+                ...parsed,
+                tools: effectiveInvokeTools,
+              })} -->`;
+            } catch {
+              return _full;
+            }
+          }
+        );
+
       if (!incomingAgentsMd.includes(CONTEXT_START_MARKER)) {
         const committedContextBlock = extractCompanyContextBlock(resolvedVariantRef.agentsMd);
         if (committedContextBlock) {
+          const refreshedBlock = stampIdentityTools(committedContextBlock);
           const mergedMd = incomingAgentsMd.trim()
-            ? `${incomingAgentsMd.trim()}\n\n---\n\n${committedContextBlock}`
-            : resolvedVariantRef.agentsMd || committedContextBlock;
+            ? `${incomingAgentsMd.trim()}\n\n---\n\n${refreshedBlock}`
+            : stampIdentityTools(resolvedVariantRef.agentsMd || refreshedBlock);
           effectiveInstructions = {
             ...(effectiveInstructions || {}),
             agents_md: mergedMd,
@@ -1228,23 +1246,38 @@ export async function handleAgentaCompanyRoute(params: {
                   description: matchedAgent?.role,
                 },
                 liveBundle,
-                baseUserMd
+                baseUserMd,
+                undefined,
+                effectiveInvokeTools
               ),
             };
           } else if (!incomingAgentsMd.trim() && resolvedVariantRef.agentsMd) {
             effectiveInstructions = {
               ...(effectiveInstructions || {}),
-              agents_md: resolvedVariantRef.agentsMd,
+              agents_md: stampIdentityTools(resolvedVariantRef.agentsMd),
             };
           }
         }
+      } else if (effectiveInstructions && typeof effectiveInstructions.agents_md === "string") {
+        effectiveInstructions = {
+          ...effectiveInstructions,
+          agents_md: stampIdentityTools(effectiveInstructions.agents_md),
+        };
       }
 
       const committedRunner = asPlainObject(committedAgent?.runner);
+      const sourceSkills =
+        Array.isArray(rawAgentObj.skills) && !clientSentUnloadedSpec
+          ? rawAgentObj.skills
+          : Array.isArray(committedAgent?.skills)
+          ? committedAgent.skills
+          : undefined;
       const normalizedAgent = applyRealAgentaBuildKitOverlay(
         {
-          ...(committedRunner && !rawAgentObj.runner ? { runner: committedRunner } : {}),
           ...rawAgentObj,
+          ...(committedRunner && (!rawAgentObj.runner || clientSentUnloadedSpec)
+            ? { runner: committedRunner }
+            : {}),
           ...(effectiveInstructions ? { instructions: effectiveInstructions } : {}),
           llm: effectiveOutboundLlm,
           ...(gatewaySync.llm
@@ -1258,7 +1291,7 @@ export async function handleAgentaCompanyRoute(params: {
           tools: mappedTools,
           mcps: mappedMcps,
           skills: mergeDefaultAgentSkills(
-            Array.isArray(rawAgentObj.skills) ? rawAgentObj.skills : undefined,
+            sourceSkills,
             BASELINE_COMPANY_AGENTS.find((b) => b.id === activeAgentKey.toLowerCase())
               ?.defaultSkills
           ),
@@ -1591,23 +1624,32 @@ export async function handleAgentaCompanyRoute(params: {
         return buildSessionsOfflineResponse("Agenta sessions SSE stream is currently offline.");
       }
       let sseUpstream: Response;
+      const connectController = new AbortController();
+      const connectTimer = setTimeout(() => {
+        connectController.abort(new Error("Agenta SSE connect timeout"));
+      }, 5_000);
+      const forwardClientAbort = () => {
+        connectController.abort(req.signal?.reason);
+      };
+      req.signal?.addEventListener("abort", forwardClientAbort, { once: true });
       try {
-        const connectAbort = AbortSignal.timeout(4_000);
-        const sseSig = req.signal
-          ? AbortSignal.any([req.signal, connectAbort])
-          : connectAbort;
         sseUpstream = await fetch(targetSessionsUrl, {
           method: "GET",
           headers: {
             Authorization: `ApiKey ${liveSessionsCtx.apiKey}`,
             Accept: "text/event-stream",
           },
-          signal: sseSig,
+          signal: connectController.signal,
         });
       } catch {
+        clearTimeout(connectTimer);
+        req.signal?.removeEventListener("abort", forwardClientAbort);
         agentaUpstreamCircuitBreaker.recordNetworkFailure(liveSessionsCtx.apiUrl);
         return buildSessionsOfflineResponse("Could not connect to Agenta sessions SSE stream.");
       }
+      // Clear the connect-only timer immediately once response headers arrive so the open SSE
+      // stream is NEVER aborted after 4-5s while still honoring client disconnect via req.signal!
+      clearTimeout(connectTimer);
       agentaUpstreamCircuitBreaker.recordStatus(liveSessionsCtx.apiUrl, sseUpstream.status);
       if (!sseUpstream.ok || !sseUpstream.body) {
         if (isUpstreamGatewayFailureStatus(sseUpstream.status) || sseUpstream.status >= 500) {

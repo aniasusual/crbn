@@ -3,7 +3,7 @@ import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { readLocalVaultFile } from "../company-vault";
-import { getDailySpendSummary, recordSpendEntry } from "../governance-service";
+import { recordSpendEntry } from "../governance-service";
 import type { ScrapeCreatorsClientLike } from "./collectors-free";
 
 const SCRAPECREATORS_BASE_URL = "https://api.scrapecreators.com";
@@ -13,14 +13,12 @@ export const SCRAPECREATORS_USD_PER_CREDIT = 0.002;
 export interface ResolvedScrapeCreatorsKey {
   apiKey: string | null;
   source: "vault" | "platform" | "none";
-  blockedBySpendCap?: boolean;
 }
 
 /**
  * Hybrid key resolution (Locked Decision #1):
  * 1. Founder Vault (`00-charter/SECRETS.env` `SCRAPECREATORS_API_KEY` or explicit key)
- * 2. Platform environment (`CRBN_SCRAPECREATORS_API_KEY` / `SCRAPECREATORS_API_KEY`),
- *    guarded against the project's daily USD spend circuit breaker
+ * 2. Platform environment (`CRBN_SCRAPECREATORS_API_KEY` / `SCRAPECREATORS_API_KEY`)
  * 3. `null` -> graceful 0-key free-collectors mode (never mutates `process.env`)
  */
 export async function resolveScrapeCreatorsCredentials(options?: {
@@ -57,15 +55,8 @@ export async function resolveScrapeCreatorsCredentials(options?: {
     null;
 
   if (platformKey) {
-    if (options?.projectPath) {
-      const summary = await getDailySpendSummary(options.projectPath).catch(() => null);
-      if (summary?.circuit_breaker_tripped) {
-        return { apiKey: null, source: "none", blockedBySpendCap: true };
-      }
-    }
     return { apiKey: platformKey, source: "platform" };
   }
-
   return { apiKey: null, source: "none" };
 }
 

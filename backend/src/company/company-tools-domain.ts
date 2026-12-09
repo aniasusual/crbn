@@ -1,6 +1,4 @@
 import { ROLE_ALIASES } from "./templates";
-import { readPromptAsset } from "../prompts/loader";
-
 export const CANONICAL_BLACKBOARD_ARTIFACT_TYPES = [
   "bug_reproduction",
   "live_url",
@@ -26,16 +24,55 @@ export type CanonicalBlackboardTaskStatus =
 
 export const ALL_COMPANY_DOMAIN_TOOLS = [
   "blackboard",
-  "crbn_release",
-  "crbn_engineering",
-  "crbn_demo",
-  "crbn_media",
   "crbn_research",
   "crbn_leads",
+  "crbn_demo",
+  "crbn_media",
+  "crbn_engineering",
 ] as const;
 
 export type CompanyDomainToolName = (typeof ALL_COMPANY_DOMAIN_TOOLS)[number];
 
+export interface WorkspaceToolCatalogEntry {
+  id: CompanyDomainToolName;
+  label: string;
+  description: string;
+  alwaysOn?: boolean;
+}
+
+export const WORKSPACE_TOOLS_CATALOG: readonly WorkspaceToolCatalogEntry[] = [
+  {
+    id: "blackboard",
+    label: "Blackboard & Events",
+    description: "Kanban tasks, checkouts, deliverables, Red-Gate approvals, daily spend, readiness, and event bus",
+    alwaysOn: true,
+  },
+  {
+    id: "crbn_research",
+    label: "Market & Competitor Research",
+    description: "21-channel competitor teardowns, [E#] evidence, Reddit/HN/YouTube/ProductHunt, ad library, and SERP",
+  },
+  {
+    id: "crbn_leads",
+    label: "Sales Pipeline & Lead Enrichment",
+    description: "Deduplicated ICP lead discovery, website contact/stack enrichment, and Sales Pipeline table CRUD",
+  },
+  {
+    id: "crbn_demo",
+    label: "Live App Demo & Inspector",
+    description: "Inspect live DOM routes, capture Retina screenshots, and record 16:9 / 9:16 demo videos",
+  },
+  {
+    id: "crbn_media",
+    label: "Media & Video Studio",
+    description: "Branded social cards, 4:5 PNG/PDF carousels, Gemini TTS/music/visuals, and story videos",
+  },
+  {
+    id: "crbn_engineering",
+    label: "Engineering Handoff",
+    description: "Dispatch scoped coding and bug-fix tasks to the local Engineering Agent",
+  },
+];
 const STRICT_UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CANONICAL_ARTIFACT_TYPE_MAP: Record<CanonicalBlackboardArtifactType, true> = {
@@ -164,11 +201,10 @@ export class BlackboardTaskStatusSpec {
 }
 
 const ROLE_ALLOWED_DOMAIN_TOOLS: Record<string, readonly CompanyDomainToolName[]> = {
-  ops: ["blackboard", "crbn_release", "crbn_engineering", "crbn_research"],
+  ops: ["blackboard", "crbn_engineering", "crbn_research"],
   product: ["blackboard", "crbn_engineering", "crbn_research"],
   growth: [
     "blackboard",
-    "crbn_release",
     "crbn_engineering",
     "crbn_demo",
     "crbn_media",
@@ -176,12 +212,12 @@ const ROLE_ALLOWED_DOMAIN_TOOLS: Record<string, readonly CompanyDomainToolName[]
     "crbn_leads",
   ],
   sales: ["blackboard", "crbn_research", "crbn_leads"],
-  support: ["blackboard", "crbn_engineering"],
+  support: ["blackboard", "crbn_engineering", "crbn_research", "crbn_demo"],
   finance: ["blackboard"],
   qa: ["blackboard", "crbn_engineering", "crbn_demo"],
-  copywriter: ["blackboard"],
+  copywriter: ["blackboard", "crbn_research"],
   creative: ["blackboard", "crbn_demo", "crbn_media"],
-  changelog: ["blackboard", "crbn_release"],
+  changelog: ["blackboard"],
 };
 
 export function canonicalizeCompanyRole(rawRole?: string | null): string {
@@ -240,17 +276,104 @@ export function isCompanyToolAllowedForRole(
   return getAllowedCompanyToolNamesForRole(agentRole).includes(toolName);
 }
 
-const KNOWN_CLI_DOC_NAMES: Record<string, true> = {
-  blackboard: true,
-  "crbn-demo": true,
-  "crbn-media": true,
-  "crbn-research": true,
-  "crbn-leads": true,
-  "crbn-release": true,
-  "crbn-engineering": true,
+/**
+ * Resolves an agent's active workspace domain tools:
+ * - Explicit `savedWorkspaceTools` array (from `.80degrees_company.json` `agentSpecs[id].workspaceTools`)
+ *   takes precedence so any baseline or custom agent can toggle tools On/Off in Agent Settings.
+ * - `"blackboard"` is always included so coordination, artifact publishing, and Red-Gate approvals work.
+ */
+export function resolveAgentAllowedDomainTools(
+  agentRole?: string | null,
+  savedWorkspaceTools?: unknown
+): CompanyDomainToolName[] {
+  const canonical = canonicalizeCompanyRole(agentRole);
+  if (
+    canonical === "founder" ||
+    canonical === "human" ||
+    canonical === "admin" ||
+    canonical === "engineering"
+  ) {
+    return [...ALL_COMPANY_DOMAIN_TOOLS];
+  }
+  if (Array.isArray(savedWorkspaceTools)) {
+    const seen = new Set<CompanyDomainToolName>(["blackboard"]);
+    for (const raw of savedWorkspaceTools) {
+      if (typeof raw === "string" && isCompanyDomainToolName(raw.trim())) {
+        seen.add(raw.trim() as CompanyDomainToolName);
+      }
+    }
+    return ALL_COMPANY_DOMAIN_TOOLS.filter((t) => seen.has(t));
+  }
+  return [...getAllowedCompanyToolNamesForRole(agentRole)];
+}
+
+export function isCompanyToolAllowedForAgent(
+  toolName: CompanyDomainToolName,
+  agentRole?: string | null,
+  savedWorkspaceTools?: unknown
+): boolean {
+  return resolveAgentAllowedDomainTools(agentRole, savedWorkspaceTools).includes(toolName);
+}
+
+const READ_ONLY_BLACKBOARD_ACTIONS: Record<string, true> = {
+  briefing: true,
+  agents: true,
+  tasks: true,
+  task_list: true,
+  artifacts: true,
+  artifact_list: true,
+  approvals: true,
+  approval_list: true,
+  events: true,
+  event_list: true,
+  readiness: true,
 };
 
-export function getCliReferenceDoc(cliName: string): string | undefined {
-  if (!Object.hasOwn(KNOWN_CLI_DOC_NAMES, cliName)) return undefined;
-  return readPromptAsset(`cli-docs/${cliName}.md`).trimEnd();
+const READ_ONLY_RESEARCH_SOURCES: Record<string, true> = {
+  diff: true,
+  evidence: true,
+  content: true,
+  reddit: true,
+  hn: true,
+  youtube: true,
+  producthunt: true,
+  ad_library: true,
+  "ad-library": true,
+  serp: true,
+};
+
+/**
+ * Classifies whether a structured CRBN domain tool call is side-effect-free (allowed under
+ * `permissionPolicy === "allow_reads"`) or mutates workspace files, SQLite state, spend, or external systems.
+ */
+export function isReadOnlyDomainToolCall(
+  toolName: CompanyDomainToolName,
+  input: Record<string, unknown>
+): boolean {
+  switch (toolName) {
+    case "blackboard": {
+      const rawAction = typeof input.action === "string" ? input.action : "briefing";
+      const action = rawAction.trim().toLowerCase().replace(/-/g, "_");
+      return Object.hasOwn(READ_ONLY_BLACKBOARD_ACTIONS, action);
+    }
+    case "crbn_research": {
+      const rawSource = typeof input.source === "string" ? input.source.trim().toLowerCase() : "serp";
+      return Object.hasOwn(READ_ONLY_RESEARCH_SOURCES, rawSource);
+    }
+    case "crbn_leads": {
+      const action = typeof input.action === "string" ? input.action.trim().toLowerCase() : "list";
+      return action === "list";
+    }
+    case "crbn_demo": {
+      const rawOp = typeof input.op === "string" ? input.op.trim().toLowerCase() : "screenshot";
+      const op = rawOp.replace(/_/g, "-");
+      return op === "check-preview" || op === "inspect";
+    }
+    case "crbn_media": {
+      const op = typeof input.op === "string" ? input.op.trim().toLowerCase() : "";
+      return op === "models";
+    }
+    case "crbn_engineering":
+      return false;
+  }
 }

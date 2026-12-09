@@ -30,18 +30,50 @@ import {
 import '../BlackboardPanel.css';
 import './DepartmentDashboardView.css';
 
-function formatRelativeTime(iso) {
-  if (!iso) return '';
-  try {
-    const sec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
-    if (sec < 45) return 'Updated just now';
-    if (sec < 3600) return `Updated ${Math.floor(sec / 60)}m ago`;
-    if (sec < 86400) return `Updated ${Math.floor(sec / 3600)}h ago`;
-    return `Updated ${Math.floor(sec / 86400)}d ago`;
-  } catch {
-    return '';
-  }
-}
+// Compact top-bar icons (rendered at 13px, matching PreviewPanel)
+const DeptIconSettings = () => (
+  <svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+    <circle cx="12" cy="12" r="3" />
+  </svg>
+);
+
+const DeptIconReload = ({ spinning = false }) => (
+  <svg
+    viewBox="0 0 16 16"
+    width="13"
+    height="13"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.55"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={spinning ? 'dept-stage__spin' : undefined}
+    aria-hidden="true"
+  >
+    <path d="M13.5 8a5.5 5.5 0 1 1-1.45-3.72" />
+    <path d="M13.5 2.5v2.75h-2.75" />
+  </svg>
+);
+
+const DeptIconCopy = ({ copied = false }) =>
+  copied ? (
+    <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polyline points="3 8.5 6.5 12 13 4.5" />
+    </svg>
+  ) : (
+    <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+      <path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5" />
+    </svg>
+  );
+
+const DeptIconClose = () => (
+  <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <line x1="4" y1="4" x2="12" y2="12" />
+    <line x1="12" y1="4" x2="4" y2="12" />
+  </svg>
+);
 
 function extractInlineArtifactPath(markdownText) {
   if (!markdownText || typeof markdownText !== 'string') return null;
@@ -685,8 +717,6 @@ export default function DepartmentDashboardView({
   department,
   companyData,
   selectedAgentId = null,
-  onSelectAgentId = null,
-  onNavigateToAgent = null,
   dashboardUpdateSignal,
   selectedModel,
   reasoningEffort,
@@ -695,7 +725,6 @@ export default function DepartmentDashboardView({
   providers = [],
   onRefreshModels = null,
   onOpenModelSelector,
-  onSelectDepartment,
   onBlackboardMetricsUpdate,
   onSendTaskToEngineering,
   agentSpecSyncEvent = null,
@@ -729,40 +758,6 @@ export default function DepartmentDashboardView({
     }
     return fallback;
   }, [companyData?.agents]);
-  const handleOpenSpecialistChat = useCallback(
-    (targetAgentObj) => {
-      const agId = String(targetAgentObj?.id || '').trim().toLowerCase();
-      if (!agId || agId === 'engineering') {
-        if (typeof onNavigateToAgent === 'function') {
-          onNavigateToAgent('engineering', 'engineering');
-        } else {
-          onSelectDepartment?.('engineering');
-        }
-        return;
-      }
-      const rosterMatch = companyRoster.find(
-        (a) => String(a?.id || '').toLowerCase() === agId
-      );
-      let targetDept = rosterMatch?.department?.toLowerCase() || '';
-      if (!targetDept) {
-        const dockMatch = DEPARTMENT_DOCK_ITEMS.find(
-          (d) =>
-            d.defaultAgent?.id?.toLowerCase() === agId ||
-            (Array.isArray(d.specialists) &&
-              d.specialists.some((s) => s.id?.toLowerCase() === agId))
-        );
-        targetDept = dockMatch?.id || 'hq';
-      }
-      if (typeof onNavigateToAgent === 'function') {
-        onNavigateToAgent(targetDept, agId);
-      } else {
-        onSelectDepartment?.(targetDept);
-        onSelectAgentId?.(agId);
-      }
-    },
-    [companyRoster, onNavigateToAgent, onSelectDepartment, onSelectAgentId]
-  );
-
   const resolvedLeadAgent = useMemo(() => {
     for (const cand of deptMeta.candidateAgentIds || []) {
       const found = companyRoster.find(
@@ -1146,77 +1141,37 @@ export default function DepartmentDashboardView({
     return raw;
   }, [dashboard?.sections, department]);
 
-  const updatedLabel = formatRelativeTime(dashboard?.updatedAt);
+  const isInspectorOpen = Boolean(inspectorAgentId);
+  const configLabel = `Configure ${activeDepartmentAgent.name || 'agent'}`;
 
   return (
     <div className="dept-stage ag-bb-theme-dark">
-      {/* Top Bar — Clean Identity Pill, Relative Time & Agent Settings (No raw .json path) */}
+      {/* Right-aligned compact icon controls (Refresh + Settings) */}
       <div className="dept-stage__top-bar">
-        <div className="dept-stage__top-bar-left">
-          <span className="dept-stage__status-pill">
-            <span className="dept-stage__status-dot" />
-            <span>{deptMeta.label}</span>
-          </span>
-          {updatedLabel && (
-            <span className="dept-stage__updated-pill">{updatedLabel}</span>
-          )}
-        </div>
-
         <div className="dept-stage__toolbar">
           <button
             type="button"
-            className="dept-stage__btn dept-stage__btn--icon"
+            className="dept-stage__icon-btn"
             onClick={() => fetchDashboard(true)}
             title="Refresh dashboard"
             aria-label="Refresh dashboard"
           >
-            <svg
-              className={refreshing ? 'dept-stage__spin' : ''}
-              width="12"
-              height="12"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.1"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
-            </svg>
+            <DeptIconReload spinning={refreshing} />
           </button>
-
           <button
             type="button"
-            className={`dept-stage__btn ${
-              inspectorAgentId === activeDepartmentAgent.id
-                ? 'dept-stage__btn--active'
-                : ''
-            }`}
-            onClick={() =>
+            className={`dept-stage__icon-btn ${isInspectorOpen ? 'is-active' : ''}`}
+            onClick={() => {
+              setReaderState(null);
               setInspectorAgentId((prev) =>
                 prev === activeDepartmentAgent.id ? null : activeDepartmentAgent.id
-              )
-            }
-            title={`Configure ${activeDepartmentAgent.name || 'agent'}`}
+              );
+            }}
+            aria-pressed={isInspectorOpen}
+            aria-label={configLabel}
+            title={configLabel}
           >
-            <svg
-              width="12"
-              height="12"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <circle cx="12" cy="12" r="3" />
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-            </svg>
-            <span>
-              {selectedAgentId && activeDepartmentAgent.id !== resolvedLeadAgent.id
-                ? `${activeDepartmentAgent.initials || 'Agent'} settings`
-                : 'Agent settings'}
-            </span>
+            <DeptIconSettings />
           </button>
         </div>
       </div>
@@ -1298,7 +1253,7 @@ export default function DepartmentDashboardView({
                     onSendTaskToEngineering={(task) =>
                       onSendTaskToEngineering?.(projectName, task)
                     }
-                    onOpenSpecialistChat={handleOpenSpecialistChat}
+                    onOpenSpecialistChat={null}
                     onOpenDeliverable={handleOpenDeliverable}
                   />
                 </div>
@@ -1428,7 +1383,7 @@ export default function DepartmentDashboardView({
                     readerState.content && (
                       <button
                         type="button"
-                        className="dept-stage__btn"
+                        className="dept-stage__icon-btn"
                         onClick={() => {
                           navigator.clipboard
                             ?.writeText(readerState.content)
@@ -1438,16 +1393,20 @@ export default function DepartmentDashboardView({
                             })
                             .catch(() => {});
                         }}
+                        title={copiedReader ? 'Copied' : 'Copy content'}
+                        aria-label={copiedReader ? 'Copied' : 'Copy content'}
                       >
-                        {copiedReader ? 'Copied' : 'Copy'}
+                        <DeptIconCopy copied={copiedReader} />
                       </button>
                     )}
                   <button
                     type="button"
-                    className="dept-stage__btn"
+                    className="dept-stage__icon-btn"
                     onClick={() => setReaderState(null)}
+                    title="Close"
+                    aria-label="Close"
                   >
-                    Close
+                    <DeptIconClose />
                   </button>
                 </div>
               </div>

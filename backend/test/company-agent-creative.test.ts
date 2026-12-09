@@ -21,11 +21,9 @@ import {
   type PlaywrightWalkthroughAdapter,
 } from "../src/company/media-engine";
 import type { PreviewCaptureAdapter } from "../src/company/preview-capture";
+import { isCompanyToolAllowedForRole } from "../src/company/company-tools-domain";
 import {
-  buildBlackboardCliScript,
   buildProjectContextBundle,
-  filterMountFilesForAgentRole,
-  isCliToolAllowedForRole,
   mergeCompanyContextIntoAgentsMd,
 } from "../src/company/project-context";
 import { computeCompanyReadiness } from "../src/company/readiness-service";
@@ -132,11 +130,11 @@ describe("Agent 2 — creative (Demo Video & Ad Creative Producer) Studio & Hand
 
     expect(md).toContain("# Demo Video & Ad Creative Producer — Chairpulse");
     expect(md).toContain("Tier-2 Creative Producer in Growth (`@Growth`)");
-    expect(md).toContain(".tools/bin/crbn-demo inspect");
-    expect(md).toContain(".tools/bin/crbn-demo record");
-    expect(md).toContain(".tools/bin/crbn-demo screenshot");
-    expect(md).toContain(".tools/bin/crbn-media carousel");
-    expect(md).toContain(".tools/bin/crbn-media card");
+    expect(md).toContain('crbn_demo({ op: "inspect"');
+    expect(md).toContain('crbn_demo({ op: "record"');
+    expect(md).toContain('crbn_demo({ op: "screenshot"');
+    expect(md).toContain('crbn_media({ op: "carousel"');
+    expect(md).toContain('crbn_media({ op: "card"');
 
     // Zero legacy paths, zero misleading dashboard-owner instructions, zero out-of-scope tools/approvals
     expect(md).not.toContain("agent-files/");
@@ -146,11 +144,11 @@ describe("Agent 2 — creative (Demo Video & Ad Creative Producer) Studio & Hand
     expect(md).not.toContain("Live Department Dashboard");
     expect(md).not.toContain("Native Read-Only Git");
     expect(md).not.toContain("Keep `company/dashboards/growth.json`");
-    expect(md).not.toContain(".tools/bin/crbn-research");
-    expect(md).not.toContain(".tools/bin/crbn-leads");
-    expect(md).not.toContain(".tools/bin/crbn-release");
-    expect(md).not.toContain(".tools/bin/crbn-engineering");
-    expect(md).not.toContain("blackboard briefing");
+    expect(md).not.toContain("crbn_research");
+    expect(md).not.toContain("crbn_leads");
+    expect(md).not.toContain("crbn_engineering");
+    expect(md).not.toContain(".tools/bin");
+    expect(md).not.toContain('action: "briefing"');
     expect(md).not.toContain("deploy_prod");
     expect(md).not.toContain("publish_release");
     expect(md).not.toContain("send_campaign");
@@ -161,28 +159,13 @@ describe("Agent 2 — creative (Demo Video & Ad Creative Producer) Studio & Hand
     expect(promptOccurrences).toBe(1);
     expect(md.length).toBeLessThan(3400);
 
-    // Least-privilege `.tools/bin/*` mount filter
-    const bbScript = buildBlackboardCliScript(
-      "chairpulse",
-      8000,
-      crypto.randomUUID(),
-      "ApiKey test"
-    );
-    const mountedBins = filterMountFilesForAgentRole([...bundle.mountFiles, bbScript], "creative")
-      .filter((f) => f.path.startsWith(".tools/bin/"))
-      .map((f) => f.path)
-      .sort();
-    expect(mountedBins).toEqual([
-      ".tools/bin/blackboard",
-      ".tools/bin/crbn-demo",
-      ".tools/bin/crbn-media",
-    ]);
-    expect(isCliToolAllowedForRole("crbn-demo", "creative")).toBe(true);
-    expect(isCliToolAllowedForRole("crbn-media", "creative")).toBe(true);
-    expect(isCliToolAllowedForRole("crbn-research", "creative")).toBe(false);
-    expect(isCliToolAllowedForRole("crbn-leads", "creative")).toBe(false);
-    expect(isCliToolAllowedForRole("crbn-release", "creative")).toBe(false);
-    expect(isCliToolAllowedForRole("crbn-engineering", "creative")).toBe(false);
+    // Least-privilege structured tool allowlist for creative
+    expect(isCompanyToolAllowedForRole("blackboard", "creative")).toBe(true);
+    expect(isCompanyToolAllowedForRole("crbn_demo", "creative")).toBe(true);
+    expect(isCompanyToolAllowedForRole("crbn_media", "creative")).toBe(true);
+    expect(isCompanyToolAllowedForRole("crbn_research", "creative")).toBe(false);
+    expect(isCompanyToolAllowedForRole("crbn_leads", "creative")).toBe(false);
+    expect(isCompanyToolAllowedForRole("crbn_engineering", "creative")).toBe(false);
 
     // Day-1 Zero-Account readiness is READY via local Chromium + FFmpeg studio
     const readiness = computeCompanyReadiness({
@@ -310,12 +293,20 @@ describe("Agent 2 — creative (Demo Video & Ad Creative Producer) Studio & Hand
         expect(res.ok).toBe(false);
       }
 
-      // 2. Creative cannot run out-of-scope CLIs or mutating git commands
+      // 2. Creative cannot invoke out-of-scope domain tools or mutating git commands
+      for (const blockedTool of [
+        "crbn_research",
+        "crbn_leads",
+        "crbn_engineering",
+      ] as const) {
+        const res = await executor.execute({
+          tool: blockedTool,
+          input: {},
+          actorAgentId: "creative",
+        });
+        expect(res.ok).toBe(false);
+      }
       for (const blockedCmd of [
-        '.tools/bin/crbn-research reddit "dental"',
-        ".tools/bin/crbn-leads list",
-        ".tools/bin/crbn-release context",
-        '.tools/bin/crbn-engineering "edit app"',
         "git commit --allow-empty -m 'rogue'",
         "git reset --hard HEAD~1",
       ]) {
@@ -327,11 +318,13 @@ describe("Agent 2 — creative (Demo Video & Ad Creative Producer) Studio & Hand
         expect(res.ok).toBe(false);
       }
 
-      // 3. `crbn-media tts` sends projectName + agentId="creative" and writes real binary MP3 bytes to disk
+      // 3. Structured `crbn_media` (`op: "tts"`) sends projectName + agentId="creative" and writes real binary MP3 bytes to disk
       const ttsRes = await executor.execute({
-        tool: "bash",
+        tool: "crbn_media",
         input: {
-          command: `.tools/bin/crbn-media tts --spec '{"text":"Backfill canceled dental chairs in 2 taps.","voice":"alloy"}' --out company/artifacts/growth/vo-intro.mp3`,
+          op: "tts",
+          spec: { text: "Backfill canceled dental chairs in 2 taps.", voice: "alloy" },
+          out: "company/artifacts/growth/vo-intro.mp3",
         },
         actorAgentId: "creative",
       });
@@ -344,11 +337,13 @@ describe("Agent 2 — creative (Demo Video & Ad Creative Producer) Studio & Hand
       );
       expect(Array.from(savedMp3)).toEqual(Array.from(fakeMp3Bytes));
 
-      // 4. `crbn-media bg-image` surfaces HTTP 400 Zero-Slop violations cleanly with non-zero exit
+      // 4. Structured `crbn_media` (`op: "bg_image"`) surfaces HTTP 400 Zero-Slop violations cleanly
       const badBg = await executor.execute({
-        tool: "bash",
+        tool: "crbn_media",
         input: {
-          command: `.tools/bin/crbn-media bg-image --spec '{"prompt":"SaaS dashboard UI mockup"}' --out company/artifacts/growth/bad.png`,
+          op: "bg_image",
+          spec: { prompt: "SaaS dashboard UI mockup" },
+          out: "company/artifacts/growth/bad.png",
         },
         actorAgentId: "creative",
       });
@@ -356,11 +351,14 @@ describe("Agent 2 — creative (Demo Video & Ad Creative Producer) Studio & Hand
       const badBgText = badBg.content[0]?.type === "text" ? badBg.content[0].text : "";
       expect(badBgText).toContain("zero_slop_policy_violation");
 
-      // 5. `crbn-demo screenshot` sends op="screenshot" and writes PNG; `crbn-demo record` forwards --voiceover
+      // 5. Structured `crbn_demo` (`op: "screenshot"` and `op: "record"`) writes PNG and forwards voiceoverRelPath
       const shotCmd = await executor.execute({
-        tool: "bash",
+        tool: "crbn_demo",
         input: {
-          command: `.tools/bin/crbn-demo screenshot --route / --aspect 16:9 --out company/artifacts/growth/home-shot.png`,
+          op: "screenshot",
+          route: "/",
+          aspect: "16:9",
+          out: "company/artifacts/growth/home-shot.png",
         },
         actorAgentId: "creative",
       });
@@ -368,9 +366,15 @@ describe("Agent 2 — creative (Demo Video & Ad Creative Producer) Studio & Hand
       expect(capturedDemoPayloads[0]?.op).toBe("screenshot");
 
       const recCmd = await executor.execute({
-        tool: "bash",
+        tool: "crbn_demo",
         input: {
-          command: `.tools/bin/crbn-demo record --route / --aspect 9:16 --hook "Stop losing $1k/wk" --cta "Try ChairPulse" --voiceover company/artifacts/growth/vo-intro.mp3 --out company/artifacts/growth/reel.mp4`,
+          op: "record",
+          route: "/",
+          aspect: "9:16",
+          hook: "Stop losing $1k/wk",
+          cta: "Try ChairPulse",
+          voiceover: "company/artifacts/growth/vo-intro.mp3",
+          out: "company/artifacts/growth/reel.mp4",
         },
         actorAgentId: "creative",
       });
@@ -610,60 +614,17 @@ describe("Agent 2 — creative (Demo Video & Ad Creative Producer) Studio & Hand
       agentaAuthHeader: "ApiKey secret_agenta_test_key_12345",
     });
 
-    // 1. Subcommand `--help` prints schema and never overwrites `demo-16x9.mp4`
-    const demoHelp = await executor.execute({
-      tool: "bash",
-      input: { command: ".tools/bin/crbn-demo record --help" },
+    // 1. Structured `crbn_demo` `check_preview` is side-effect-free and never overwrites `demo-16x9.mp4`
+    const demoCheck = await executor.execute({
+      tool: "crbn_demo",
+      input: { op: "check_preview" },
       actorAgentId: "creative",
     });
-    expect(demoHelp.ok).toBe(true);
-    const demoHelpText = demoHelp.content[0]?.type === "text" ? demoHelp.content[0].text : "";
-    expect(demoHelpText).toContain("Usage: .tools/bin/crbn-demo");
-    expect(demoHelpText).toContain("--steps");
+    expect(demoCheck.ok).toBe(true);
     expect(Buffer.compare(await fs.readFile(existingVideoPath), sentinelBytes)).toBe(0);
 
-    const mediaHelp = await executor.execute({
-      tool: "bash",
-      input: { command: ".tools/bin/crbn-media compose --help" },
-      actorAgentId: "creative",
-    });
-    expect(mediaHelp.ok).toBe(true);
-    const mediaHelpText = mediaHelp.content[0]?.type === "text" ? mediaHelp.content[0].text : "";
-    expect(mediaHelpText).toContain("Usage: .tools/bin/crbn-media");
-    expect(mediaHelpText).toContain("live_walkthrough");
-
-    // 2. Materialized `.80degrees/tools/bin/*` scripts on disk hold no embedded tokens, and `cat` is refused
-    for (const cliName of ["blackboard", "crbn-demo", "crbn-media"]) {
-      const rawScript = await fs.readFile(
-        path.join(tempDir, ".80degrees", "tools", "bin", cliName),
-        "utf-8"
-      );
-      expect(rawScript).not.toContain("crbnlocal_");
-      expect(rawScript).not.toContain("secret_agenta_test_key_12345");
-    }
-
-    for (const readShellCmd of [
-      "cat .tools/bin/crbn-demo",
-      "head -n 40 .tools/bin/crbn-media",
-      "cat .80degrees/tools/bin/blackboard",
-    ]) {
-      const blocked = await executor.execute({
-        tool: "bash",
-        input: { command: readShellCmd },
-        actorAgentId: "creative",
-      });
-      expect(blocked.ok).toBe(false);
-      const msg = blocked.content[0]?.type === "text" ? blocked.content[0].text : "";
-      expect(msg).toContain("Access denied: CLI tool");
-    }
-
-    const lsBin = await executor.execute({
-      tool: "bash",
-      input: { command: "ls -la .tools/bin" },
-      actorAgentId: "creative",
-    });
-    expect(lsBin.ok).toBe(true);
-
+    // 2. Legacy `.80degrees/tools` CLI directory is absent on disk, and `printenv` holds zero proxy/Agenta tokens
+    expect(fsSync.existsSync(path.join(tempDir, ".80degrees", "tools"))).toBe(false);
     const envOut = await executor.execute({
       tool: "bash",
       input: { command: "printenv" },

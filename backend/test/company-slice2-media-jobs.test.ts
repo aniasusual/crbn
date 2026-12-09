@@ -325,12 +325,10 @@ describe("Slice 2 — Non-Blocking Job-Based Media & Long Tool Execution", () =>
     }
   });
 
-  test("elevates bash timeout ceiling automatically for crbn-demo / crbn-media CLI invocations while keeping standard commands at 60s", () => {
-    expect(resolveBashTimeoutSeconds(undefined, ["blackboard"])).toBe(60);
-    expect(resolveBashTimeoutSeconds(undefined, ["crbn-demo"])).toBe(600);
-    expect(resolveBashTimeoutSeconds(undefined, ["crbn-media"])).toBe(600);
-    expect(resolveBashTimeoutSeconds(900, ["crbn-media"])).toBe(600);
-    expect(resolveBashTimeoutSeconds(30, ["crbn-media"])).toBe(30);
+  test("clamps bash timeout ceiling to 180s while defaulting unspecified commands to 60s", () => {
+    expect(resolveBashTimeoutSeconds(undefined)).toBe(60);
+    expect(resolveBashTimeoutSeconds(900)).toBe(180);
+    expect(resolveBashTimeoutSeconds(30)).toBe(30);
 
     const executor = new LocalWorkspaceExecutor({
       projectPath: workspaceDir,

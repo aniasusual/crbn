@@ -20,6 +20,7 @@ import {
   findModelInCatalog,
 } from '../ReasoningEffortSelector';
 import ComposerAdvancedMenu from '../ComposerAdvancedMenu';
+import ComposerStatusHeader from '../ComposerStatusHeader';
 import ContextGauge from '../ContextGauge';
 import McpConnectModal from '../McpConnectModal';
 import ModelSelector from '../ModelSelector';
@@ -32,7 +33,6 @@ import {
   AgentaElicitationDock,
   AgentaLocalModelNotice,
   AgentaModelSetupBanner,
-  AgentaQueuedMessagesDock,
   AgentaSecretDock,
   AgentaSendRefusalBanner,
 } from './chat/AgentaInteractionDocks';
@@ -50,6 +50,25 @@ function mintFreshSessionId() {
   return id;
 }
 
+function isAutomatedCompanySession(sessionRow) {
+  const sid = String(sessionRow?.session_id || sessionRow?.id || '').trim();
+  if (!sid) return false;
+  if (sid.startsWith('auto_') || sid.startsWith('sess_bench_')) return true;
+  if (sessionRow?.origin === 'trigger') return true;
+  // 32-char hyphenless hex IDs are minted by Agenta's NormalizerMiddleware for child subagent tool calls (`session_id: null`)
+  if (/^[0-9a-f]{32}$/i.test(sid)) return true;
+  const previewText = String(
+    sessionRow?.last_message?.text || sessionRow?.name || sessionRow?.title || ''
+  ).trim();
+  if (
+    /^\[(Company Event:|Engineering Agent Milestone|Blackboard Task Execution|Automated Release)/i.test(
+      previewText
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
 const MENTION_TARGETS = DEPARTMENT_DOCK_ITEMS.map((item) => ({
   deptId: item.id,
   handle: item.mentionHandle,
@@ -61,7 +80,6 @@ const MENTION_TARGETS = DEPARTMENT_DOCK_ITEMS.map((item) => ({
 
 export default function CompanyChatPanel({
   projectName,
-  activeDepartment = 'hq',
   onSelectDepartment,
   selectedAgentId = null,
   onSelectAgentId = null,
@@ -82,23 +100,20 @@ export default function CompanyChatPanel({
   onReloadMcp = null,
   pluginsState = null,
   onReloadPlugins = null,
-  contextTelemetry = null,
   isSessionsDrawerOpen = true,
   onToggleSessionsDrawer = null,
   onOpenFile = null,
   agentSpecSyncEvent = null,
   onAgentSpecSynced = null,
 }) {
-  const [chatChannelDept, setChatChannelDept] = useState(
-    activeDepartment && activeDepartment !== 'engineering' ? activeDepartment : 'hq'
-  );
   const [companyData, setCompanyData] = useState(null);
   const [specsByAgent, setSpecsByAgent] = useState({});
   const [isAgentModelSelectorOpen, setIsAgentModelSelectorOpen] = useState(false);
   const [specRefreshToken, setSpecRefreshToken] = useState(0);
   const [sessionIdByAgent, setSessionIdByAgent] = useState({});
   const [sessionsByScope, setSessionsByScope] = useState({});
-  const [selectedAgentByDept, setSelectedAgentByDept] = useState({});
+  const [showAutomatedSessions, setShowAutomatedSessions] = useState(false);
+  const [internalAgentId, setInternalAgentId] = useState('ops');
   const [composerText, setComposerText] = useState('');
   const [stagedFiles, setStagedFiles] = useState([]);
   const [mentionQuery, setMentionQuery] = useState(null);
@@ -119,21 +134,14 @@ export default function CompanyChatPanel({
   const sessionsFetchSeqRef = useRef(0);
   const manualBlankSessionByAgentRef = useRef({});
 
-  // Keep active chat channel aligned when user switches department in the dock
-  useEffect(() => {
-    if (activeDepartment) {
-      setChatChannelDept(activeDepartment);
-    }
-  }, [activeDepartment]);
-
   // Clear cached per-agent session lists when switching projects
   useEffect(() => {
     setSpecsByAgent({});
     setSessionsByScope({});
-    setSelectedAgentByDept({});
+    setShowAutomatedSessions(false);
+    setInternalAgentId('ops');
     manualBlankSessionByAgentRef.current = {};
   }, [projectName]);
-
   // Hydrate saved session map per project (ignoring stale unused `sess_...` placeholders)
   useEffect(() => {
     if (!projectName) return;
@@ -144,12 +152,17 @@ export default function CompanyChatPanel({
         if (parsed && typeof parsed === 'object') {
           const cleaned = {};
           for (const [k, v] of Object.entries(parsed)) {
-            if (typeof v === 'string' && v.trim() && !v.startsWith('sess_')) {
-              cleaned[k] = v.trim();
+            const trimmed = typeof v === 'string' ? v.trim() : '';
+            if (
+              trimmed &&
+              !trimmed.startsWith('auto_') &&
+              !trimmed.startsWith('sess_bench_') &&
+              !/^[0-9a-f]{32}$/i.test(trimmed)
+            ) {
+              cleaned[k] = trimmed;
             }
           }
           setSessionIdByAgent(cleaned);
-          return;
         }
       }
     } catch {}
@@ -204,7 +217,18 @@ export default function CompanyChatPanel({
     const byId = new Map();
     for (const item of DEPARTMENT_DOCK_ITEMS) {
       if (!item.isEngineering) {
-        byId.set(item.defaultAgent.id, { ...item.defaultAgent });
+        byId.set(item.defaultAgent.id, {
+          ...item.defaultAgent,
+          department: item.id,
+        });
+      }
+      for (const spec of item.specialists || []) {
+        if (spec?.id && !spec.isEngineering && !byId.has(spec.id)) {
+          byId.set(spec.id, {
+            ...spec,
+            department: item.id === 'hq' ? spec.id : item.id,
+          });
+        }
       }
     }
     for (const ag of live) {
@@ -215,46 +239,93 @@ export default function CompanyChatPanel({
     return Array.from(byId.values());
   }, [companyData?.agents]);
 
-  const channelMeta = useMemo(
-    () => getDepartmentMeta(chatChannelDept === 'engineering' ? 'hq' : chatChannelDept),
-    [chatChannelDept]
-  );
+  const requestedAgentId = String(selectedAgentId || internalAgentId || 'ops')
+    .trim()
+    .toLowerCase();
 
-  // Resolve this department's Lead in strict `candidateAgentIds` priority order
-  // (NEVER `roster.find(a => candidates.includes(a.id))`, which matched `ops` before `sales`/`support`!)
-  const leadAgent = useMemo(() => {
-    const candidates = channelMeta.candidateAgentIds || [];
-    for (const cand of candidates) {
+  // Resolve Chief of Staff (`ops`) as default fallback
+  const cosAgent = useMemo(() => {
+    const hqMeta = getDepartmentMeta('hq');
+    for (const cand of hqMeta.candidateAgentIds || ['ops', 'cos']) {
       const lower = cand.toLowerCase();
       const withWf = roster.find(
         (a) => String(a.id || '').toLowerCase() === lower && Boolean(a.workflowId)
       );
       if (withWf) return withWf;
     }
-    for (const cand of candidates) {
+    for (const cand of hqMeta.candidateAgentIds || ['ops', 'cos']) {
       const lower = cand.toLowerCase();
       const match = roster.find((a) => String(a.id || '').toLowerCase() === lower);
       if (match) return match;
     }
-    return channelMeta.defaultAgent;
-  }, [roster, channelMeta]);
+    return hqMeta.defaultAgent;
+  }, [roster]);
 
-  // Resolve active agent: controlled `selectedAgentId` (1-level child drill-in) else department lead
+  // Resolve active chat agent strictly from top-left switcher selection (defaulting to Chief of Staff)
   const activeAgent = useMemo(() => {
-    const dept = chatChannelDept === 'engineering' ? 'hq' : chatChannelDept;
-    const chosenId = selectedAgentId || selectedAgentByDept[dept] || null;
-    if (chosenId) {
-      const found = roster.find(
-        (a) => String(a.id || '').toLowerCase() === String(chosenId).toLowerCase()
-      );
-      if (found && !found.isEngineering && found.id !== 'engineering') return found;
+    if (!requestedAgentId || requestedAgentId === 'ops' || requestedAgentId === 'cos' || requestedAgentId === 'hq') {
+      return cosAgent;
     }
-    return leadAgent;
-  }, [selectedAgentId, selectedAgentByDept, chatChannelDept, roster, leadAgent]);
+    const exactWithWf = roster.find(
+      (a) =>
+        String(a.id || '').toLowerCase() === requestedAgentId &&
+        !a.isEngineering &&
+        a.id !== 'engineering' &&
+        Boolean(a.workflowId)
+    );
+    if (exactWithWf) return exactWithWf;
+
+    const exactMatch = roster.find(
+      (a) =>
+        String(a.id || '').toLowerCase() === requestedAgentId &&
+        !a.isEngineering &&
+        a.id !== 'engineering'
+    );
+    if (exactMatch) return exactMatch;
+
+    const deptDockItem = DEPARTMENT_DOCK_ITEMS.find(
+      (d) => !d.isEngineering && d.defaultAgent?.id?.toLowerCase() === requestedAgentId
+    );
+    if (deptDockItem) {
+      for (const cand of deptDockItem.candidateAgentIds || []) {
+        const lower = cand.toLowerCase();
+        if (lower === 'ops' || lower === 'cos') continue;
+        const found = roster.find((a) => String(a.id || '').toLowerCase() === lower);
+        if (found) return found;
+      }
+      return deptDockItem.defaultAgent;
+    }
+    return cosAgent;
+  }, [requestedAgentId, roster, cosAgent]);
 
   const activeAgentId = activeAgent?.id || 'ops';
   const activeWorkflowId = activeAgent?.workflowId || null;
   const liveSpec = specsByAgent[activeAgentId] || null;
+
+  const agentDeptId = useMemo(() => {
+    const lower = String(activeAgentId || 'ops').toLowerCase();
+    if (lower === 'ops' || lower === 'cos') return 'hq';
+    if (lower === 'product' || lower === 'lead-product') return 'product';
+    if (
+      lower === 'growth' ||
+      lower === 'lead-growth' ||
+      lower === 'creative' ||
+      lower === 'copywriter' ||
+      lower === 'changelog'
+    ) {
+      return 'growth';
+    }
+    if (lower === 'sales' || lower === 'lead-sales') return 'sales';
+    if (lower === 'support' || lower === 'lead-customer') return 'support';
+    if (lower === 'finance' || lower === 'lead-finance-ops') return 'finance';
+    if (lower === 'qa') return 'engineering';
+    return String(activeAgent?.department || 'hq').toLowerCase();
+  }, [activeAgentId, activeAgent?.department]);
+
+  const channelMeta = useMemo(
+    () => getDepartmentMeta(agentDeptId === 'engineering' ? 'hq' : agentDeptId),
+    [agentDeptId]
+  );
 
   useEffect(() => {
     if (Array.isArray(companyData?.agents)) {
@@ -263,32 +334,30 @@ export default function CompanyChatPanel({
   }, [companyData?.agents, onCompanyAgentsLoaded]);
 
   const handleHierarchyNavigate = useCallback(
-    (targetDept, targetAgentId) => {
+    (targetDept, targetAgentId, row) => {
       if (typeof onNavigateToAgent === 'function') {
-        onNavigateToAgent(targetDept, targetAgentId);
+        onNavigateToAgent(targetDept, targetAgentId, row);
         return;
       }
-      if (targetDept && targetDept !== chatChannelDept) {
-        setChatChannelDept(targetDept);
-        onSelectDepartment?.(targetDept);
-      }
+      const resolvedId = row?.id || targetAgentId || 'ops';
       if (typeof onSelectAgentId === 'function') {
-        onSelectAgentId(targetAgentId || null);
-      } else if (targetDept) {
-        setSelectedAgentByDept((prev) => ({
-          ...prev,
-          [targetDept]: targetAgentId || null,
-        }));
+        onSelectAgentId(resolvedId);
+      } else {
+        setInternalAgentId(resolvedId);
       }
     },
-    [onNavigateToAgent, chatChannelDept, onSelectDepartment, onSelectAgentId]
+    [onNavigateToAgent, onSelectAgentId]
   );
   const sessionScopeKey = activeWorkflowId || activeAgentId;
   const effectiveSessionId = sessionIdByAgent[activeAgentId] || null;
-  const activeAgentSessions = useMemo(
-    () => sessionsByScope[sessionScopeKey] || [],
-    [sessionsByScope, sessionScopeKey]
-  );
+  const scopedBucket = sessionsByScope[sessionScopeKey] || null;
+  const activeAgentSessions = useMemo(() => {
+    if (!scopedBucket) return [];
+    if (Array.isArray(scopedBucket)) return scopedBucket;
+    return showAutomatedSessions ? scopedBucket.all : scopedBucket.human;
+  }, [scopedBucket, showAutomatedSessions]);
+  const activeAutomatedCount =
+    scopedBucket && !Array.isArray(scopedBucket) ? scopedBucket.automatedCount || 0 : 0;
   const persistActiveSessionsMap = useCallback(
     (nextMap) => {
       if (!projectName) return;
@@ -317,12 +386,13 @@ export default function CompanyChatPanel({
         includeEnded: true,
         includeArchived: false,
         excludeTriggerOrigin: false,
+        expandLastMessage: true,
       })
       .catch(() => null);
 
     if (mySeq !== sessionsFetchSeqRef.current || !Array.isArray(serverRows)) return;
 
-    // Belt-and-suspenders verification: retain strictly sessions bound to this agent's workflowId
+    // Retain strictly sessions bound to this agent's workflowId
     const scoped = serverRows.filter((s) => {
       if (!s?.session_id) return false;
       if (s.workflow_id && s.workflow_id === targetWorkflowId) return true;
@@ -336,36 +406,62 @@ export default function CompanyChatPanel({
     });
 
     const nowIso = new Date().toISOString();
-    const normalizedDrawerSessions = scoped.map((s) => {
+    const toDrawerItem = (s, automated) => {
       const modIso = s.updated_at || s.created_at || nowIso;
+      const previewSub =
+        typeof s.description === 'string' && s.description.trim()
+          ? s.description.trim()
+          : automated
+          ? 'Automated run'
+          : '';
       return {
         id: s.session_id,
-        title: s.name || s.title || 'Agent Conversation',
+        title: s.name || s.title || (automated ? 'Automated Run' : 'Agent Conversation'),
         modified: modIso,
         updatedAt: modIso,
         createdAt: s.created_at || modIso,
+        isAutomated: automated,
         messageCount:
           typeof s.record_count === 'number' && s.record_count > 0 ? s.record_count : null,
-        subtitle: typeof s.description === 'string' ? s.description : '',
+        subtitle: previewSub,
       };
-    });
+    };
+
+    const humanRows = [];
+    const allRows = [];
+    let automatedCount = 0;
+    for (const s of scoped) {
+      const automated = isAutomatedCompanySession(s);
+      const item = toDrawerItem(s, automated);
+      allRows.push(item);
+      if (automated) {
+        automatedCount += 1;
+      } else {
+        humanRows.push(item);
+      }
+    }
 
     setSessionsByScope((prev) => ({
       ...prev,
-      [targetScopeKey]: normalizedDrawerSessions,
+      [targetScopeKey]: {
+        human: humanRows,
+        all: allRows,
+        automatedCount,
+      },
     }));
 
     setSessionIdByAgent((prev) => {
       const existing = prev[targetAgentId];
-      if (existing && scoped.some((s) => s.session_id === existing)) {
+      if (existing && allRows.some((s) => s.id === existing)) {
         delete manualBlankSessionByAgentRef.current[targetAgentId];
         return prev;
       }
       if (existing && manualBlankSessionByAgentRef.current[targetAgentId] === existing) {
         return prev;
       }
-      if (scoped.length > 0 && scoped[0]?.session_id) {
-        const next = { ...prev, [targetAgentId]: scoped[0].session_id };
+      // Auto-select ONLY human conversations by default — never dump the user into a background child/event session!
+      if (humanRows.length > 0 && humanRows[0]?.id) {
+        const next = { ...prev, [targetAgentId]: humanRows[0].id };
         persistActiveSessionsMap(next);
         return next;
       }
@@ -374,6 +470,20 @@ export default function CompanyChatPanel({
       return { ...prev, [targetAgentId]: fresh };
     });
   }, [projectName, activeAgentId, activeWorkflowId, persistActiveSessionsMap]);
+
+  // Auto-poll company metadata briefly if workflows are still provisioning (`activeWorkflowId === null`)
+  useEffect(() => {
+    if (!projectName || activeWorkflowId) return;
+    let attempts = 0;
+    const timer = setInterval(() => {
+      attempts += 1;
+      void refreshCompanyMetadata();
+      if (attempts >= 8) {
+        clearInterval(timer);
+      }
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [projectName, activeWorkflowId, refreshCompanyMetadata]);
 
   useEffect(() => {
     refreshSessionsList();
@@ -393,6 +503,8 @@ export default function CompanyChatPanel({
     const conn = agentaSessionsApi.connectProjectWatch(projectName, {
       onEvent: (eventType) => {
         if (
+          eventType === 'session-changed' ||
+          eventType === 'workflow-changed' ||
           eventType === 'stream_changed' ||
           eventType === 'turn_changed' ||
           eventType === 'session_deleted' ||
@@ -400,10 +512,13 @@ export default function CompanyChatPanel({
         ) {
           scheduleRefresh();
         }
+        if (eventType === 'workflow-changed' || eventType === 'agent_changed') {
+          setSpecRefreshToken((n) => n + 1);
+        }
       },
     });
     return () => {
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
       conn.close();
     };
   }, [projectName, activeWorkflowId, refreshSessionsList]);
@@ -595,12 +710,22 @@ export default function CompanyChatPanel({
     }
     return base;
   }, [liveSpec, selectedModel]);
+  const effectiveModelId = useMemo(
+    () => String(liveSpec?.modelId || liveSpec?.defaultModelId || selectedModel || '').trim(),
+    [liveSpec?.modelId, liveSpec?.defaultModelId, selectedModel]
+  );
+
+  const currentModelObj = useMemo(
+    () => findModelInCatalog(models, effectiveModelId),
+    [models, effectiveModelId]
+  );
 
   const conversation = useAgentaConversation({
     projectName,
     agent: activeAgent,
     spec: effectiveSpec,
     sessionId: effectiveSessionId,
+    modelContextWindow: currentModelObj?.context_tokens || 1048576,
     roster,
     onCommittedRevision: () => setSpecRefreshToken((n) => n + 1),
     onAgentChanged: () => {
@@ -611,22 +736,21 @@ export default function CompanyChatPanel({
     onFilesChanged: () => setSpecRefreshToken((n) => n + 1),
     onAlwaysAllowTool: handleAlwaysAllowTool,
   });
-
   // Report live busy / HITL state up so the Apple OS Dock reflects active runs & pending approvals
   useEffect(() => {
     onStatusChange?.({
-      department: chatChannelDept,
+      department: agentDeptId,
       busy: Boolean(conversation.busy),
       hitlCount: Number(conversation.pendingApprovals?.length || 0),
     });
   }, [
-    chatChannelDept,
+    agentDeptId,
     conversation.busy,
     conversation.pendingApprovals?.length,
     onStatusChange,
   ]);
 
-  // When Engineering Agent notifies Chief of Staff via `notify_chief_of_staff` tool, surface card & sync HQ session
+  // When Engineering Agent notifies Chief of Staff via `notify_chief_of_staff` tool, surface card without hijacking human chat
   useEffect(() => {
     if (!cosNotificationSignal?.timestamp) return;
     setBridgeNotices((prev) => [
@@ -639,35 +763,17 @@ export default function CompanyChatPanel({
         sessionId: cosNotificationSignal.sessionId,
       },
     ]);
-    if (cosNotificationSignal.sessionId) {
-      setSessionIdByAgent((prev) => ({
-        ...prev,
-        ops: cosNotificationSignal.sessionId,
-      }));
-    }
     refreshSessionsList();
   }, [cosNotificationSignal, refreshSessionsList]);
-
   useEffect(() => {
     isUserScrolledRef.current = false;
     setShowScrollToBottom(false);
-  }, [activeAgentId, effectiveSessionId, chatChannelDept]);
-
+  }, [activeAgentId, effectiveSessionId]);
   useEffect(() => {
     if (!isUserScrolledRef.current) {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [conversation.turns.length, conversation.busy, bridgeNotices.length]);
-
-  const effectiveModelId = useMemo(
-    () => String(liveSpec?.modelId || liveSpec?.defaultModelId || selectedModel || '').trim(),
-    [liveSpec?.modelId, liveSpec?.defaultModelId, selectedModel]
-  );
-
-  const currentModelObj = useMemo(
-    () => findModelInCatalog(models, effectiveModelId),
-    [models, effectiveModelId]
-  );
 
   const modelBlocked = useMemo(() => {
     if (!liveSpec && !selectedModel) return false;
@@ -717,15 +823,7 @@ export default function CompanyChatPanel({
   const applyMentionSelection = (target) => {
     setMentionQuery(null);
     const cleaned = composerText.replace(/(?:^|\s)@[a-zA-Z0-9_-]*$/, ' ').trimStart();
-    if (target.deptId === 'engineering') {
-      setComposerText(`@Engineering ${cleaned}`);
-    } else {
-      setChatChannelDept(target.deptId);
-      if (target.deptId !== activeDepartment) {
-        onSelectDepartment?.(target.deptId);
-      }
-      setComposerText(cleaned);
-    }
+    setComposerText(`${target.handle} ${cleaned}`);
     setTimeout(() => textareaRef.current?.focus(), 20);
   };
 
@@ -746,7 +844,7 @@ export default function CompanyChatPanel({
       }
       setSessionIdByAgent((prev) => {
         const next = { ...prev, [activeAgentId]: targetSessionId };
-        if (!String(targetSessionId).startsWith('sess_')) {
+        if (!isAgentaSessionFresh(targetSessionId)) {
           persistActiveSessionsMap(next);
         }
         return next;
@@ -759,12 +857,23 @@ export default function CompanyChatPanel({
     async (targetSessionId, newTitle) => {
       if (!projectName || !targetSessionId || !newTitle?.trim()) return;
       const trimmed = newTitle.trim();
-      setSessionsByScope((prev) => ({
-        ...prev,
-        [sessionScopeKey]: (prev[sessionScopeKey] || []).map((s) =>
-          s.id === targetSessionId ? { ...s, title: trimmed } : s
-        ),
-      }));
+      setSessionsByScope((prev) => {
+        const cur = prev[sessionScopeKey];
+        if (!cur) return prev;
+        const patchList = (arr = []) =>
+          arr.map((s) => (s.id === targetSessionId ? { ...s, title: trimmed } : s));
+        if (Array.isArray(cur)) {
+          return { ...prev, [sessionScopeKey]: patchList(cur) };
+        }
+        return {
+          ...prev,
+          [sessionScopeKey]: {
+            ...cur,
+            human: patchList(cur.human),
+            all: patchList(cur.all),
+          },
+        };
+      });
       await agentaSessionsApi
         .setSessionHeader(projectName, {
           sessionId: targetSessionId,
@@ -781,10 +890,24 @@ export default function CompanyChatPanel({
   const handleDeleteSession = useCallback(
     async (targetSessionId) => {
       if (!projectName || !targetSessionId) return;
-      setSessionsByScope((prev) => ({
-        ...prev,
-        [sessionScopeKey]: (prev[sessionScopeKey] || []).filter((s) => s.id !== targetSessionId),
-      }));
+      setSessionsByScope((prev) => {
+        const cur = prev[sessionScopeKey];
+        if (!cur) return prev;
+        const dropFrom = (arr = []) => arr.filter((s) => s.id !== targetSessionId);
+        if (Array.isArray(cur)) {
+          return { ...prev, [sessionScopeKey]: dropFrom(cur) };
+        }
+        const nextAll = dropFrom(cur.all);
+        const nextHuman = dropFrom(cur.human);
+        return {
+          ...prev,
+          [sessionScopeKey]: {
+            human: nextHuman,
+            all: nextAll,
+            automatedCount: Math.max(0, nextAll.length - nextHuman.length),
+          },
+        };
+      });
       await agentaSessionsApi.deleteSession(projectName, targetSessionId).catch(() => {});
       if (effectiveSessionId === targetSessionId) {
         handleStartNewThread();
@@ -812,6 +935,16 @@ export default function CompanyChatPanel({
   const drawerSessionsList = useMemo(() => {
     if (!effectiveSessionId) return activeAgentSessions;
     if (activeAgentSessions.some((s) => s.id === effectiveSessionId)) return activeAgentSessions;
+    if (
+      scopedBucket &&
+      !Array.isArray(scopedBucket) &&
+      Array.isArray(scopedBucket.all)
+    ) {
+      const selectedHiddenAuto = scopedBucket.all.find((s) => s.id === effectiveSessionId);
+      if (selectedHiddenAuto) {
+        return [selectedHiddenAuto, ...activeAgentSessions];
+      }
+    }
     if (!isAgentaSessionFresh(effectiveSessionId)) return activeAgentSessions;
     const nowIso = new Date().toISOString();
     return [
@@ -825,7 +958,7 @@ export default function CompanyChatPanel({
       },
       ...activeAgentSessions,
     ];
-  }, [activeAgentSessions, effectiveSessionId]);
+  }, [activeAgentSessions, effectiveSessionId, scopedBucket]);
   const visibleTurns = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return conversation.turns;
@@ -961,7 +1094,7 @@ export default function CompanyChatPanel({
           ]);
         } catch (err) {
           if (typeof overridePrompt !== 'string') {
-            setComposerText(rawText);
+            setComposerText(rawInput);
             setStagedFiles(filesToSend);
           }
           setBridgeNotices((prev) => [
@@ -977,57 +1110,7 @@ export default function CompanyChatPanel({
         return;
       }
 
-      // 2. `@Product | @Growth | @Sales | @Support | @Finance | @HQ` -> Switch channel if needed
-      if (targetDept && targetDept !== chatChannelDept) {
-        setChatChannelDept(targetDept);
-        onSelectAgentId?.(null);
-        onSelectDepartment?.(targetDept);
-        const targetMeta = getDepartmentMeta(targetDept);
-        const targetCandidates = targetMeta.candidateAgentIds || [];
-        let targetAgent = null;
-        for (const cand of targetCandidates) {
-          const lower = cand.toLowerCase();
-          const withWf = roster.find(
-            (a) => String(a.id || '').toLowerCase() === lower && Boolean(a.workflowId)
-          );
-          if (withWf) {
-            targetAgent = withWf;
-            break;
-          }
-        }
-        if (!targetAgent) {
-          for (const cand of targetCandidates) {
-            const lower = cand.toLowerCase();
-            const match = roster.find((a) => String(a.id || '').toLowerCase() === lower);
-            if (match) {
-              targetAgent = match;
-              break;
-            }
-          }
-        }
-        targetAgent = targetAgent || targetMeta.defaultAgent;
-        if (typeof overridePrompt !== 'string') {
-          setComposerText('');
-          setStagedFiles([]);
-        }
-        let sid = sessionIdByAgent[targetAgent.id];
-        if (!sid) {
-          sid = mintFreshSessionId();
-          setSessionIdByAgent((prev) => ({ ...prev, [targetAgent.id]: sid }));
-        }
-        // Defer one microtask so `useAgentaConversation` binds the newly selected agent
-        setTimeout(() => {
-          conversation
-            .send({
-              text: cleanText,
-              files: filesToSend,
-              sessionIdOverride: sid,
-            })
-            .catch(() => {});
-        }, 30);
-        return;
-      }
-
+      const outboundText = targetDept === 'engineering' ? cleanText : rawInput;
       if (typeof overridePrompt !== 'string') {
         setComposerText('');
         setStagedFiles([]);
@@ -1043,14 +1126,13 @@ export default function CompanyChatPanel({
       setShowScrollToBottom(false);
       try {
         await conversation.send({
-          text: cleanText,
+          text: outboundText,
           files: filesToSend,
           ...(sidOverride ? { sessionIdOverride: sidOverride } : {}),
         });
       } catch (sendErr) {
         if (typeof overridePrompt !== 'string') {
-          setComposerText(rawText);
-          setStagedFiles(filesToSend);
+          setComposerText(rawInput);
         }
         setBridgeNotices((prev) => [
           ...prev.slice(-4),
@@ -1068,11 +1150,6 @@ export default function CompanyChatPanel({
       stagedFiles,
       conversation,
       projectName,
-      chatChannelDept,
-      onSelectDepartment,
-      onSelectAgentId,
-      roster,
-      sessionIdByAgent,
       effectiveSessionId,
       activeAgentId,
     ]
@@ -1082,7 +1159,7 @@ export default function CompanyChatPanel({
     if (Array.isArray(activeAgent?.starterPrompts) && activeAgent.starterPrompts.length > 0) {
       return activeAgent.starterPrompts;
     }
-    if (chatChannelDept === 'hq') {
+    if (activeAgentId === 'ops') {
       return [
         'Summarize company status and coordinate next milestones across teams',
         'Plan a feature launch across @Product, @Engineering, and @Growth',
@@ -1093,7 +1170,7 @@ export default function CompanyChatPanel({
       `Update our ${channelMeta.shortLabel} dashboard with concrete next deliverables`,
       `Draft our primary ${channelMeta.shortLabel.toLowerCase()} strategy based on the current codebase`,
     ];
-  }, [activeAgent?.starterPrompts, chatChannelDept, channelMeta.shortLabel]);
+  }, [activeAgent?.starterPrompts, activeAgentId, channelMeta.shortLabel]);
 
   const connectedMcpCount = Array.isArray(mcpState?.servers)
     ? mcpState.servers.filter((s) => !s.disabled).length
@@ -1127,20 +1204,24 @@ export default function CompanyChatPanel({
       }`}
     >
       <div className="chat-panel__mode-backdrop" aria-hidden="true" />
-      <SessionsDrawer
-        sessions={drawerSessionsList}
-        activeSessionId={effectiveSessionId}
-        isOpen={isSessionsDrawerOpen}
-        onToggle={onToggleSessionsDrawer}
-        onCreateSession={handleStartNewThread}
-        onSwitchSession={handleSwitchSession}
-        onDeleteSession={handleDeleteSession}
-        onRenameSession={handleRenameSession}
-        disabled={Boolean(conversation.busy)}
-      />
       <div className="chat-panel__content-area">
         <div className="chat-panel__header">
           <div className="chat-panel__header-left">
+            <button
+              type="button"
+              className={`chat-panel__search-toggle-btn ${
+                isSessionsDrawerOpen ? 'chat-panel__search-toggle-btn--active' : ''
+              }`}
+              onClick={onToggleSessionsDrawer}
+              title={isSessionsDrawerOpen ? 'Hide sessions' : 'Show sessions'}
+              aria-label={isSessionsDrawerOpen ? 'Hide sessions' : 'Show sessions'}
+              aria-expanded={Boolean(isSessionsDrawerOpen)}
+            >
+              <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="3.5" />
+                <line x1="9" y1="3" x2="9" y2="21" />
+              </svg>
+            </button>
             <AgentHierarchyDropdown
               activeAgentId={activeAgentId}
               companyAgents={companyData?.agents || []}
@@ -1180,8 +1261,23 @@ export default function CompanyChatPanel({
           </div>
         </div>
 
-        {/* Curved Window Container (Exact match with ChatPanel.jsx) */}
-        <div className="chat-panel__window">
+        {/* Chat Body Row: Sessions Drawer (exact chat-area height) + Curved Chat Window */}
+        <div className="chat-panel__body-row">
+          <SessionsDrawer
+            sessions={drawerSessionsList}
+            activeSessionId={effectiveSessionId}
+            isOpen={isSessionsDrawerOpen}
+            onToggle={onToggleSessionsDrawer}
+            onCreateSession={handleStartNewThread}
+            onSwitchSession={handleSwitchSession}
+            onDeleteSession={handleDeleteSession}
+            onRenameSession={handleRenameSession}
+            disabled={Boolean(conversation.busy)}
+            automatedCount={activeAutomatedCount}
+            showAutomated={showAutomatedSessions}
+            onToggleAutomated={() => setShowAutomatedSessions((v) => !v)}
+          />
+          <div className="chat-panel__window">
           {isSearchOpen && (
             <div className="chat-panel__search-bar">
               <div className="chat-panel__search-input-wrap">
@@ -1276,7 +1372,7 @@ export default function CompanyChatPanel({
                 turn={turn}
                 agent={activeAgent}
                 waitingOnUser={conversation.hitlPending}
-                onRewind={null}
+                onRewind={conversation.rewind}
                 onOpenFile={(filePath) => {
                   if (!filePath) return;
                   if (typeof onOpenFile === 'function') {
@@ -1308,13 +1404,26 @@ export default function CompanyChatPanel({
                     <span className="co-chat__bridge-card-sub">{notice.subtitle}</span>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="co-chat__bridge-jump"
-                  onClick={() => onSelectDepartment?.('engineering')}
-                >
-                  {isEngineeringRunning ? 'View live code' : 'Open Engineering'}
-                </button>
+                {notice.kind === 'from_engineering' && notice.sessionId ? (
+                  <button
+                    type="button"
+                    className="co-chat__bridge-jump"
+                    onClick={() => {
+                      setShowAutomatedSessions(true);
+                      handleSwitchSession(notice.sessionId);
+                    }}
+                  >
+                    View run
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="co-chat__bridge-jump"
+                    onClick={() => onSelectDepartment?.('engineering')}
+                  >
+                    {isEngineeringRunning ? 'View live code' : 'Open Engineering'}
+                  </button>
+                )}
               </div>
             ))}
 
@@ -1339,22 +1448,6 @@ export default function CompanyChatPanel({
           )}
         {/* Agenta HITL Approval / Secret / OAuth / Queue Docks */}
         <div className="co-chat__docks">
-          <AgentaQueuedMessagesDock
-            queued={conversation.queuedInputs}
-            editingId={conversation.editingQueueId}
-            onSendNow={conversation.sendQueuedNow}
-            onEdit={(item) => {
-              const text = conversation.beginQueueEdit(item, composerText);
-              setComposerText(text);
-              setTimeout(() => textareaRef.current?.focus(), 20);
-            }}
-            onCancelEdit={() => {
-              const restored = conversation.cancelQueueEdit();
-              setComposerText(restored || '');
-            }}
-            onRemove={conversation.removeQueuedInput}
-          />
-
           <AgentaApprovalDock
             approvals={conversation.pendingApprovals}
             roster={roster}
@@ -1414,6 +1507,32 @@ export default function CompanyChatPanel({
         </div>
 
         {/* Unified Composer Input Area (Identical to ChatPanel.jsx) */}
+        {conversation.sessionTelemetry && conversation.sessionTelemetry.usage_pct >= 70 && (
+          <div
+            className={`chat-panel__context-alert chat-panel__context-alert--${
+              conversation.sessionTelemetry.usage_pct >= 85 ? 'critical' : 'warning'
+            }`}
+          >
+            <div className="chat-panel__context-alert-content">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                <line x1="12" y1="9" x2="12" y2="13" />
+                <line x1="12" y1="17" x2="12.01" y2="17" />
+              </svg>
+              <span>
+                Context window is <strong>{Math.round(conversation.sessionTelemetry.usage_pct)}% full</strong>. Start a new session soon to keep responses fast.
+              </span>
+            </div>
+            <button
+              type="button"
+              className="chat-panel__context-alert-btn"
+              onClick={handleStartNewThread}
+              disabled={Boolean(conversation.busy)}
+            >
+              New Session
+            </button>
+          </div>
+        )}
         <div className="chat-panel__input-area co-chat__composer-wrap">
           {filteredMentions.length > 0 && (
             <div className="co-mention-menu" role="listbox" aria-label="Mention department lead">
@@ -1438,41 +1557,72 @@ export default function CompanyChatPanel({
             </div>
           )}
 
-          {/* Status Strip above input box (Matches ChatPanel.jsx) */}
-          <div className={`chat-panel__status-strip chat-panel__status-strip--${statusVariant}`}>
-            <span className="chat-panel__status-strip-text">{statusText}</span>
-            {modelBlocked && (
-              <button
-                type="button"
-                className="chat-panel__reconnect-btn"
-                onClick={() => setIsAgentModelSelectorOpen(true)}
-                title={`Choose a model for ${activeAgent?.name || 'this agent'}`}
-              >
-                <span>✦ Select model</span>
-              </button>
-            )}
-          </div>
-
-          {stagedFiles.length > 0 && (
-            <div className="co-composer__staged">
-              {stagedFiles.map((f, idx) => (
-                <span key={`${f.name}-${idx}`} className="co-composer__file-chip">
-                  <span>{f.name}</span>
-                  <button
-                    type="button"
-                    className="co-composer__file-remove"
-                    onClick={() =>
-                      setStagedFiles((prev) => prev.filter((_, i) => i !== idx))
-                    }
-                  >
-                    ✕
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
-
           <div className="chat-panel__input-wrapper">
+            <ComposerStatusHeader
+              key={`${activeAgentId}-${sessionIdByAgent[activeAgentId] || 'default'}`}
+              statusVariant={statusVariant}
+              statusText={statusText}
+              action={
+                modelBlocked
+                  ? {
+                      label: '✦ Select model',
+                      title: `Choose a model for ${activeAgent?.name || 'this agent'}`,
+                      onClick: () => setIsAgentModelSelectorOpen(true),
+                    }
+                  : null
+              }
+              queuedItems={(conversation.queuedInputs || []).map((item) => {
+                const isEditing = conversation.editingQueueId === item.id;
+                const isPromoted =
+                  item.state === 'promoted' || item.removable === false;
+                return {
+                  id: item.id,
+                  text: item.text || '(Attachment)',
+                  badge: isPromoted ? 'Starting…' : null,
+                  onSendNow:
+                    !isPromoted && !isEditing
+                      ? () => conversation.sendQueuedNow?.(item.id)
+                      : null,
+                  onEdit:
+                    !isPromoted && !isEditing
+                      ? () => {
+                          const text = conversation.beginQueueEdit(
+                            item,
+                            composerText
+                          );
+                          setComposerText(text);
+                          setTimeout(() => textareaRef.current?.focus(), 20);
+                        }
+                      : null,
+                  onCancelEdit: isEditing
+                    ? () => {
+                        const restored = conversation.cancelQueueEdit();
+                        setComposerText(restored || '');
+                      }
+                    : null,
+                  removable: !isPromoted && !isEditing,
+                  onRemove: () => conversation.removeQueuedInput?.(item.id),
+                };
+              })}
+            />
+            {stagedFiles.length > 0 && (
+              <div className="co-composer__staged">
+                {stagedFiles.map((f, idx) => (
+                  <span key={`${f.name}-${idx}`} className="co-composer__file-chip">
+                    <span>{f.name}</span>
+                    <button
+                      type="button"
+                      className="co-composer__file-remove"
+                      onClick={() =>
+                        setStagedFiles((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                    >
+                      ✕
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
             <textarea
               ref={textareaRef}
               className="chat-panel__input"
@@ -1522,22 +1672,16 @@ export default function CompanyChatPanel({
               <div className="chat-panel__input-footer-left">
                 <button
                   type="button"
-                  className="chat-panel__attach-btn"
-                  onClick={() => fileInputRef.current?.click()}
-                  title="Attach media or files"
-                  aria-label="Attach files"
+                  className="chat-panel__model-pill"
+                  onClick={() => setIsAgentModelSelectorOpen(true)}
+                  title={`Change model for ${activeAgent?.name || 'this agent'}`}
                 >
-                  <svg
-                    width="13"
-                    height="13"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                  <span className="chat-panel__model-pill-icon">✦</span>
+                  <span className="chat-panel__model-name">
+                    {currentModelObj?.name || effectiveModelId || 'Select a model...'}
+                  </span>
+                  <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                    <polyline points="6 9 12 15 18 9"></polyline>
                   </svg>
                 </button>
                 <input
@@ -1553,36 +1697,27 @@ export default function CompanyChatPanel({
                     e.target.value = '';
                   }}
                 />
+              </div>
 
+              <div className="chat-panel__input-footer-right">
                 <button
                   type="button"
                   className="chat-panel__attach-btn"
-                  onClick={() => {
-                    setComposerText((prev) =>
-                      prev.endsWith(' ') || !prev ? `${prev}@` : `${prev} @`
-                    );
-                    setMentionQuery('');
-                    setMentionIdx(0);
-                    setTimeout(() => textareaRef.current?.focus(), 20);
-                  }}
-                  title="Mention a Department Lead (@)"
-                  aria-label="Mention a Department Lead"
+                  onClick={() => fileInputRef.current?.click()}
+                  title="Attach media or files"
+                  aria-label="Attach files"
                 >
-                  @
-                </button>
-
-                <button
-                  type="button"
-                  className="chat-panel__model-pill"
-                  onClick={() => setIsAgentModelSelectorOpen(true)}
-                  title={`Change model for ${activeAgent?.name || 'this agent'}`}
-                >
-                  <span className="chat-panel__model-pill-icon">✦</span>
-                  <span className="chat-panel__model-name">
-                    {currentModelObj?.name || effectiveModelId || 'Select a model...'}
-                  </span>
-                  <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                    <polyline points="6 9 12 15 18 9"></polyline>
+                  <svg
+                    width="13.5"
+                    height="13.5"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.9"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
                   </svg>
                 </button>
 
@@ -1599,16 +1734,8 @@ export default function CompanyChatPanel({
                   onOpenPlugins={() => setIsPluginsModalOpen(true)}
                 />
 
-              </div>
-
-              <div className="chat-panel__input-footer-right">
-                <span className="chat-panel__hint">
-                  <kbd className="degrees-keycap">
-                    {conversation.busy && !composerText.trim() && stagedFiles.length === 0 ? 'Esc' : '↵'}
-                  </kbd>
-                </span>
                 {conversation.busy && !conversation.hitlPending ? (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <div className="chat-panel__run-actions">
                     {(composerText.trim() || stagedFiles.length > 0) && (
                       <button
                         type="button"
@@ -1617,7 +1744,13 @@ export default function CompanyChatPanel({
                         title="Queue message for next turn (↵)"
                         aria-label="Queue message"
                       >
-                        <span>Queue</span>
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <line x1="2" y1="4" x2="11.5" y2="4" />
+                          <line x1="2" y1="8" x2="8.5" y2="8" />
+                          <line x1="2" y1="12" x2="8.5" y2="12" />
+                          <line x1="12.5" y1="8.5" x2="12.5" y2="13.5" />
+                          <line x1="10" y1="11" x2="15" y2="11" />
+                        </svg>
                       </button>
                     )}
                     <button
@@ -1625,13 +1758,12 @@ export default function CompanyChatPanel({
                       className="chat-panel__send chat-panel__send--stop"
                       onClick={conversation.stop}
                       disabled={conversation.stopping}
-                      title="Stop agent (Esc)"
+                      title={conversation.stopping ? 'Stopping…' : 'Stop agent (Esc)'}
                       aria-label="Stop agent"
                     >
-                      <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor">
-                        <rect x="5" y="5" width="14" height="14" rx="2" ry="2"></rect>
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <rect x="5" y="5" width="14" height="14" rx="2.5" ry="2.5"></rect>
                       </svg>
-                      <span>{conversation.stopping ? 'Stopping…' : 'Stop'}</span>
                     </button>
                   </div>
                 ) : (
@@ -1641,6 +1773,7 @@ export default function CompanyChatPanel({
                     disabled={!composerText.trim() && stagedFiles.length === 0}
                     onClick={() => handleSend()}
                     title="Send message"
+                    aria-label="Send message"
                   >
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                       <line x1="12" y1="19" x2="12" y2="5"></line>
@@ -1652,9 +1785,10 @@ export default function CompanyChatPanel({
             </div>
           </div>
 
-          <ContextGauge telemetry={contextTelemetry} />
+          <ContextGauge telemetry={conversation.sessionTelemetry} />
         </div>
-      </div>
+          </div>
+        </div>
 
       <McpConnectModal
         isOpen={isMcpModalOpen}

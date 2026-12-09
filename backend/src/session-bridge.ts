@@ -38,6 +38,20 @@ import { clearPluginRootsAndCaches } from "../../pi-harness/packages/coding-agen
 import { PluginsService } from "./plugins-service";
 import { createMarketplaceExtension } from "./marketplace-extension";
 import { createCompanyBridgeExtension } from "./company/company-extension";
+import {
+  createDeploymentExtension,
+  type DeployCredentialRequestPayload,
+  type DeployCredentialResponsePayload,
+} from "./deploy-extension";
+import {
+  applyDeployCredentialsToProcessEnv,
+  buildDeployEnvShellPrefix,
+  getEffectiveDeployCredentialsSync,
+  redactDeploySecrets,
+  syncProjectDeployEnvScript,
+} from "./deploy-credentials-service";
+import { executeBash } from "../../pi-harness/packages/coding-agent/src/exec/bash-executor";
+import type { ProjectManager } from "./project-manager";
 import type { UnifiedPlugin } from "./plugins-types";
 import { AttachmentService, type RawAttachment } from "./attachment-service";
 import { ChatHistoryManager } from "./chat-history";
@@ -83,6 +97,7 @@ export interface PromptAttachments {
   images?: PromptImageAttachment[];
   videos?: PromptVideoAttachment[];
   files?: PromptFileAttachment[];
+  displayText?: string;
 }
 function hasNestedTodo(details: unknown): boolean {
   if (!details || typeof details !== "object") return false;
@@ -127,6 +142,10 @@ export class SessionBridge {
   private attachmentService: AttachmentService = new AttachmentService();
   private currentMode: "build" | "plan" = "build";
   private pendingPlanRequests = new Map<string, (result: { approved: boolean; feedback?: string }) => void>();
+  private pendingDeployCredentialRequests = new Map<
+    string,
+    (result: DeployCredentialResponsePayload | undefined) => void
+  >();
   private dispatchedPrompts = new Set<string>();
   private pendingFollowUps: Array<{ fullPromptText: string; promptText: string; attachments?: PromptAttachments }> = [];
 
@@ -134,6 +153,8 @@ export class SessionBridge {
     private readonly send: WebSocketSender,
     private readonly modelsService?: ModelsService,
     private readonly devServerManager?: DevServerManager,
+    private readonly projectManager?: ProjectManager,
+    private readonly broadcastAll?: WebSocketSender,
   ) {}
   get isRunning(): boolean {
     return this.isGenerating;
@@ -225,6 +246,41 @@ export class SessionBridge {
     resolve({ approved, feedback });
     return true;
   }
+  async requestDeployCredentials(
+    payload: DeployCredentialRequestPayload
+  ): Promise<DeployCredentialResponsePayload | undefined> {
+    const requestId = `dep_cred_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const timestamp = new Date().toISOString();
+    this.send({
+      type: "deploy_credential_request",
+      id: requestId,
+      request_id: requestId,
+      provider: payload.provider,
+      tier: payload.tier,
+      keys: payload.keys,
+      timestamp,
+    });
+    const { promise, resolve } = Promise.withResolvers<
+      DeployCredentialResponsePayload | undefined
+    >();
+    this.pendingDeployCredentialRequests.set(requestId, (val) => {
+      this.pendingDeployCredentialRequests.delete(requestId);
+      this.send({ type: "deploy_credential_resolved", id: requestId });
+      resolve(val);
+    });
+    return await promise;
+  }
+
+  resolveDeployCredentialRequest(
+    requestId: string,
+    response?: DeployCredentialResponsePayload
+  ): boolean {
+    const resolve = this.pendingDeployCredentialRequests.get(requestId);
+    if (!resolve) return false;
+    resolve(response);
+    return true;
+  }
+
 
   private async handlePlanProposal(title: string): Promise<{
     content: Array<{ type: "text"; text: string }>;
@@ -618,6 +674,11 @@ export class SessionBridge {
       }
       this.pendingUiRequests.clear();
 
+      for (const [reqId, resolveCred] of this.pendingDeployCredentialRequests.entries()) {
+        this.send({ type: "deploy_credential_resolved", id: reqId });
+        resolveCred({ cancelled: true });
+      }
+      this.pendingDeployCredentialRequests.clear();
       // Resolve sessionManager for specified targetSessionId, or continue recent session
       let sessionManager: SessionManager;
       if (targetSessionId) {
@@ -718,6 +779,35 @@ export class SessionBridge {
             createCompanyBridgeExtension({
               getProjectPath: () => this.activeProjectPath || projectPath,
             }),
+            createDeploymentExtension({
+              getProjectPath: () => this.activeProjectPath || projectPath,
+              getSessionId: () => this.activeSessionId,
+              getExistingDeployment: async (pName) => {
+                if (!this.projectManager) return null;
+                const proj = await this.projectManager.getProject(pName).catch(() => null);
+                return proj?.deployment ?? null;
+              },
+              requestCredentials: (payload) => this.requestDeployCredentials(payload),
+              onDeploymentRegistered: async ({ projectName: pName, deployment }) => {
+                if (!this.projectManager) {
+                  throw new Error("ProjectManager is not attached to SessionBridge");
+                }
+                const updated = await this.projectManager.saveDeployment(pName, deployment);
+                const evt = {
+                  type: "deployment_updated",
+                  project: updated.name,
+                  live_url: updated.live_url ?? deployment.live_url,
+                  deployment: updated.deployment ?? deployment,
+                  timestamp: new Date().toISOString(),
+                };
+                if (this.broadcastAll) {
+                  this.broadcastAll(evt);
+                } else {
+                  this.send(evt);
+                }
+                return updated;
+              },
+            }),
           ],
         });
         this.session = session;
@@ -731,6 +821,16 @@ export class SessionBridge {
         this.activeSessionId = session.sessionId || sessionManager.getSessionId() || null;
         this.activeSessionFile = session.sessionFile || sessionManager.getSessionFile() || null;
         this.unsubscribe = session.subscribe(event => this.handleSessionEvent(event));
+        const openProjName = path.basename(projectPath);
+        await syncProjectDeployEnvScript(openProjName).catch(() => {});
+        applyDeployCredentialsToProcessEnv(openProjName);
+        if (Object.keys(getEffectiveDeployCredentialsSync(openProjName)).length > 0) {
+          await executeBash(buildDeployEnvShellPrefix(openProjName), {
+            cwd: projectPath,
+            sessionKey: this.activeSessionId ?? undefined,
+            timeout: 3000,
+          }).catch(() => {});
+        }
         this.mcpManager = mcpManager ?? null;
         if (this.currentMode === "plan") {
           session.setPlanModeState({
@@ -1400,12 +1500,16 @@ export class SessionBridge {
     this.turnHadError = false;
     this.turnErrorMessage = null;
     this.isGenerating = true;
-    this.lastPromptText = promptText;
+    const visibleUserContent =
+      attachments?.displayText && attachments.displayText.trim()
+        ? attachments.displayText.trim()
+        : promptText;
+    this.lastPromptText = visibleUserContent;
     // Record user message in UI events with any attached media
     const now = new Date().toISOString();
     const userMsg: Record<string, unknown> = {
       role: "user",
-      content: promptText,
+      content: visibleUserContent,
       timestamp: now,
     };
     if (attachments?.images && attachments.images.length > 0) {
@@ -1423,8 +1527,8 @@ export class SessionBridge {
     }
 
     // Auto-derive session name from first prompt if untitled
-    if (this.session && promptText.trim() && !this.session.sessionManager.getSessionName()) {
-      const autoTitle = promptText.trim().replace(/\s+/g, " ").slice(0, 45);
+    if (this.session && visibleUserContent.trim() && !this.session.sessionManager.getSessionName()) {
+      const autoTitle = visibleUserContent.trim().replace(/\s+/g, " ").slice(0, 45);
       this.session.sessionManager.setSessionName(autoTitle, "auto").then(() => {
         this.broadcastSessionsList().catch(() => {});
       }).catch(() => {});
@@ -1683,6 +1787,11 @@ export class SessionBridge {
       req.reject(new Error("Agent execution stopped by user."));
     }
     this.pendingUiRequests.clear();
+    for (const [reqId, resolveCred] of this.pendingDeployCredentialRequests.entries()) {
+      this.send({ type: "deploy_credential_resolved", id: reqId });
+      resolveCred({ cancelled: true });
+    }
+    this.pendingDeployCredentialRequests.clear();
     this.pendingFollowUps = [];
 
     if (this.session) {
@@ -2232,12 +2341,23 @@ export class SessionBridge {
           };
           this.lastAskFormResults = null;
         }
+        const activeProjForRedact = this.activeProjectPath
+          ? path.basename(this.activeProjectPath)
+          : "";
+        const rawContentBlocks =
+          event.result?.content ?? [{ type: "text", text: String(event.result ?? "") }];
+        const scrubbedContentBlocks = activeProjForRedact
+          ? rawContentBlocks.map((b) =>
+              b && typeof b === "object" && "type" in b && b.type === "text" && "text" in b && typeof b.text === "string"
+                ? { ...b, text: redactDeploySecrets(activeProjForRedact, b.text) }
+                : b
+            )
+          : rawContentBlocks;
         const structuredResult = {
-          content: event.result?.content ?? [{ type: "text", text: String(event.result ?? "") }],
+          content: scrubbedContentBlocks,
           details: resultDetails,
           isError: Boolean(event.isError),
         };
-
         const toolResultMsg = {
           type: "tool_result",
           id: event.toolCallId,
@@ -2509,6 +2629,10 @@ export class SessionBridge {
       resolve({ approved: false, feedback: "Session disposed" });
     }
     this.pendingPlanRequests.clear();
+    for (const [, resolveCred] of this.pendingDeployCredentialRequests.entries()) {
+      resolveCred({ cancelled: true });
+    }
+    this.pendingDeployCredentialRequests.clear();
 
     if (this.session) {
       try {

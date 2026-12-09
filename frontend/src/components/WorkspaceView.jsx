@@ -25,6 +25,13 @@ export default function WorkspaceView({
   onApproveCommand,
   onDenyCommand,
   pendingAsk = null,
+  pendingDeployCredential = null,
+  onSubmitDeployCredential = null,
+  onCancelDeployCredential = null,
+  deployment = null,
+  liveUrl = null,
+  isDeploying = false,
+  onDeployProject = null,
   hardwareInfo,
   models = [],
   providers = [],
@@ -79,19 +86,36 @@ export default function WorkspaceView({
 }) {
   const resolvedProjectName = projectName || _projectName;
   const [localChatBusy, setLocalChatBusy] = useState({});
-  const [selectedAgentByDept, setSelectedAgentByDept] = useState({});
+  const [chatAgentId, setChatAgentId] = useState(() =>
+    activeDepartment === 'engineering' ? 'engineering' : 'ops'
+  );
   const [openFileRequest, setOpenFileRequest] = useState(null);
   const [customSplitWidth, setCustomSplitWidth] = useState(null);
   const [localSpecSyncEvent, setLocalSpecSyncEvent] = useState(null);
   const [companyAgents, setCompanyAgents] = useState([]);
+  const prevProjectRef = useRef(resolvedProjectName);
+  const prevDeptRef = useRef(activeDepartment);
 
   useEffect(() => {
-    setSelectedAgentByDept({});
-    setOpenFileRequest(null);
-    setLocalSpecSyncEvent(null);
-    setCompanyAgents([]);
-  }, [resolvedProjectName]);
-
+    if (prevProjectRef.current !== resolvedProjectName) {
+      prevProjectRef.current = resolvedProjectName;
+      prevDeptRef.current = activeDepartment;
+      setChatAgentId(activeDepartment === 'engineering' ? 'engineering' : 'ops');
+      setOpenFileRequest(null);
+      setLocalSpecSyncEvent(null);
+      setCompanyAgents([]);
+      return;
+    }
+    if (prevDeptRef.current !== activeDepartment) {
+      const wasEngineering = prevDeptRef.current === 'engineering';
+      prevDeptRef.current = activeDepartment;
+      if (activeDepartment === 'engineering') {
+        setChatAgentId('engineering');
+      } else if (wasEngineering) {
+        setChatAgentId('ops');
+      }
+    }
+  }, [resolvedProjectName, activeDepartment]);
   const handleAgentSpecSynced = useCallback((agentId, spec, source) => {
     if (!agentId || !spec) return;
     setLocalSpecSyncEvent({
@@ -115,12 +139,12 @@ export default function WorkspaceView({
       if (!filePath || typeof filePath !== 'string') return;
       setOpenFileRequest({
         path: filePath,
-        agentId: agentId || selectedAgentByDept[department || activeDepartment] || null,
+        agentId: agentId || chatAgentId || null,
         department: department || activeDepartment,
         timestamp: Date.now(),
       });
     },
-    [activeDepartment, selectedAgentByDept]
+    [activeDepartment, chatAgentId]
   );
 
   useEffect(() => {
@@ -134,47 +158,44 @@ export default function WorkspaceView({
     window.addEventListener('crbn:open-chat-file', onCustomFileOpen);
     return () => window.removeEventListener('crbn:open-chat-file', onCustomFileOpen);
   }, [handleOpenFileFromChat]);
+  // Department Dock clicks: only change the right-side preview/dashboard (except Engineering).
+  // Non-engineering departments keep Chief of Staff (`ops`) in chat unless the user explicitly
+  // picked another agent from the top-left AgentHierarchyDropdown.
   const handleDepartmentChange = useCallback(
     (nextDept) => {
       if (!nextDept) return;
-      setSelectedAgentByDept((prev) => {
-        if (!prev[nextDept]) return prev;
-        const next = { ...prev };
-        delete next[nextDept];
-        return next;
-      });
+      prevDeptRef.current = nextDept;
+      if (nextDept === 'engineering') {
+        setChatAgentId('engineering');
+      } else {
+        setChatAgentId((prev) => (!prev || prev === 'engineering' ? 'ops' : prev));
+      }
       onSelectDepartment?.(nextDept);
     },
     [onSelectDepartment]
   );
 
-  const activeSelectedAgentId = selectedAgentByDept[activeDepartment] || null;
-  const handleSelectActiveAgent = useCallback(
-    (agentId) => {
-      setSelectedAgentByDept((prev) => ({
-        ...prev,
-        [activeDepartment]: agentId || null,
-      }));
-    },
-    [activeDepartment]
-  );
+  const handleSelectActiveAgent = useCallback((agentId) => {
+    setChatAgentId(agentId || 'ops');
+  }, []);
+
+  // Top-left AgentHierarchyDropdown: switches strictly the left-side chat agent
+  // (and switches right-side stage to Live Preview only if Engineering Agent is selected).
   const handleNavigateToAgent = useCallback(
-    (targetDept, targetAgentId = null) => {
-      if (!targetDept) return;
-      setSelectedAgentByDept((prev) => ({
-        ...prev,
-        [targetDept]: targetAgentId || null,
-      }));
-      if (targetDept !== activeDepartment) {
-        onSelectDepartment?.(targetDept);
+    (targetDept, targetAgentId = null, row = null) => {
+      const nextAgentId = String(
+        row?.id || targetAgentId || (targetDept === 'engineering' ? 'engineering' : 'ops')
+      ).trim();
+      setChatAgentId(nextAgentId || 'ops');
+      if (nextAgentId === 'engineering' && activeDepartment !== 'engineering') {
+        prevDeptRef.current = 'engineering';
+        onSelectDepartment?.('engineering');
       }
     },
     [activeDepartment, onSelectDepartment]
   );
-  const showEngineeringBuilderChat =
-    activeDepartment === 'engineering' &&
-    (!activeSelectedAgentId || activeSelectedAgentId === 'engineering');
 
+  const showEngineeringBuilderChat = chatAgentId === 'engineering';
   const handleCompanyChatStatus = useCallback(({ department, busy, hitlCount }) => {
     setLocalChatBusy((prev) => {
       const prevEntry = prev[department];
@@ -288,6 +309,9 @@ export default function WorkspaceView({
             onApproveCommand={onApproveCommand}
             onDenyCommand={onDenyCommand}
             pendingAsk={pendingAsk}
+            pendingDeployCredential={pendingDeployCredential}
+            onSubmitDeployCredential={onSubmitDeployCredential}
+            onCancelDeployCredential={onCancelDeployCredential}
             models={models}
             providers={providers}
             selectedModel={selectedModel}
@@ -351,9 +375,8 @@ export default function WorkspaceView({
           >
             <CompanyChatPanel
               projectName={resolvedProjectName}
-              activeDepartment={activeDepartment}
               onSelectDepartment={handleDepartmentChange}
-              selectedAgentId={activeSelectedAgentId}
+              selectedAgentId={showEngineeringBuilderChat ? 'ops' : chatAgentId}
               onSelectAgentId={handleSelectActiveAgent}
               onNavigateToAgent={handleNavigateToAgent}
               onCompanyAgentsLoaded={setCompanyAgents}
@@ -372,7 +395,6 @@ export default function WorkspaceView({
               onReloadMcp={onReloadMcp}
               pluginsState={pluginsState}
               onReloadPlugins={onReloadPlugins}
-              contextTelemetry={contextTelemetry}
               isSessionsDrawerOpen={isSessionsDrawerOpen}
               onToggleSessionsDrawer={onToggleSessionsDrawer}
               onOpenFile={handleOpenFileFromChat}
@@ -395,9 +417,9 @@ export default function WorkspaceView({
             runningDepartments={mergedRunningDepts}
             activeDepartment={activeDepartment}
             onSelectDepartment={handleDepartmentChange}
-            selectedAgentId={activeSelectedAgentId}
-            onSelectAgentId={handleSelectActiveAgent}
-            onNavigateToAgent={handleNavigateToAgent}
+            selectedAgentId={null}
+            onSelectAgentId={null}
+            onNavigateToAgent={null}
             dashboardUpdateSignal={dashboardUpdateSignal}
             selectedModel={selectedModel}
             reasoningEffort={reasoningEffort}
@@ -410,6 +432,15 @@ export default function WorkspaceView({
             openFileRequest={openFileRequest}
             agentSpecSyncEvent={effectiveAgentSpecEvent}
             onAgentSpecSynced={(agId, spec) => handleAgentSpecSynced(agId, spec, 'panel')}
+            deployment={deployment}
+            liveUrl={liveUrl}
+            latestCheckpointCommit={
+              checkpointTimeline.length > 0
+                ? checkpointTimeline[checkpointTimeline.length - 1]?.commit_hash || null
+                : null
+            }
+            isDeploying={isDeploying}
+            onDeployProject={onDeployProject}
           />
         </div>
       </div>

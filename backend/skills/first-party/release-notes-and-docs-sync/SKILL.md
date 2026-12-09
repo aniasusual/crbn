@@ -1,6 +1,6 @@
 ---
 name: release-notes-and-docs-sync
-description: Diff commits since the release watermark via crbn_release and read-only git, write customer-facing SemVer release notes in company/CHANGELOG.md, detect README/docs drift against shipped routes, and stage GitHub Releases behind Red-Gate approval.
+description: Diff commits since the release watermark via PRODUCT_TRUTH.json and read-only git, write customer-facing SemVer release notes in company/CHANGELOG.md, detect README/docs drift against shipped routes, and stage GitHub Releases behind Red-Gate approval.
 ---
 
 # Customer-Facing Release Notes & Documentation Sync
@@ -9,8 +9,7 @@ Translate raw git commits into clear customer outcomes and keep `README.md` and 
 
 ## Workflow
 1. **Inspect Unreleased Commits & Real Code Diffs**:
-   - Call `crbn_release({ op: "context" })` (or `.tools/bin/crbn-release context`) to read `release_state.last_released_commit`, git tags, and GitHub releases/PRs.
-   - Run read-only `git log`, `git show`, and `git diff <watermark>..HEAD` via `bash` and `read` changed source files — **never** guess what shipped from terse commit messages like `"fix stuff"`.
+   - Read `company/PRODUCT_TRUTH.json` (`release_state.last_released_commit`, `suggested_git_range`) and run read-only `git tag -l`, `git log`, `git show`, and `git diff <watermark>..HEAD` via `bash` plus `read` on changed source files — **never** guess what shipped from terse commit messages like `"fix stuff"`.
    - Respect `company/PRODUCT_TRUTH.json.stage`: on `idea_only` (no user commits yet), report that no user-visible release is ready instead of fabricating release notes for template scaffolding.
 2. **Classify SemVer & Write Customer-Facing Changelog (`references/changelog-and-semver-rubric.md`)**:
    - Group user-visible changes into **New Features**, **Improvements**, and **Fixes**; omit internal test/lint/refactor noise.

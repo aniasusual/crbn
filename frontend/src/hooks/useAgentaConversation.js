@@ -53,6 +53,10 @@ function cacheKeyFor(projectName, sessionId) {
   return `80degrees_agenta_conv_v2_${projectName || 'default'}_${sessionId || 'none'}`;
 }
 
+function watermarkKeyFor(projectName, sessionId) {
+  return `80degrees_agenta_wm_v2_${projectName || 'default'}_${sessionId || 'none'}`;
+}
+
 function readCachedMessages(projectName, sessionId) {
   if (!projectName || !sessionId) return [];
   try {
@@ -65,13 +69,29 @@ function readCachedMessages(projectName, sessionId) {
   }
 }
 
-function writeCachedMessages(projectName, sessionId, messages) {
-  if (!projectName || !sessionId) return;
+function readCachedWatermark(projectName, sessionId) {
+  if (!projectName || !sessionId) return 0;
   try {
-    localStorage.setItem(cacheKeyFor(projectName, sessionId), JSON.stringify(messages));
-  } catch {}
+    const raw = localStorage.getItem(watermarkKeyFor(projectName, sessionId));
+    const num = Number(raw);
+    return Number.isFinite(num) && num > 0 ? num : 0;
+  } catch {
+    return 0;
+  }
 }
 
+function writeCachedMessages(projectName, sessionId, messages, watermark = null) {
+  if (!projectName || !sessionId) return;
+  try {
+    const durableOnly = Array.isArray(messages)
+      ? messages.filter((m) => !m?.metadata?.livePreview)
+      : [];
+    localStorage.setItem(cacheKeyFor(projectName, sessionId), JSON.stringify(durableOnly));
+    if (typeof watermark === 'number' && watermark >= 0) {
+      localStorage.setItem(watermarkKeyFor(projectName, sessionId), String(watermark));
+    }
+  } catch {}
+}
 function scanSideEffects(messagesSlice = []) {
   const seen = new Set();
   for (const m of messagesSlice) {
@@ -102,6 +122,10 @@ function indexTurnsByTurnId(turnsList = []) {
     if (!t || typeof t !== 'object') continue;
     if (t.turn_id) nextMap.set(t.turn_id, t);
     if (t.id) nextMap.set(t.id, t);
+    if (typeof t.trace_id === 'string' && t.trace_id) {
+      nextMap.set(t.trace_id, t);
+      nextMap.set(t.trace_id.replace(/-/g, '').toLowerCase(), t);
+    }
   }
   return nextMap;
 }
@@ -111,6 +135,7 @@ export function useAgentaConversation({
   agent,
   spec,
   sessionId,
+  modelContextWindow = 1048576,
   roster = [],
   onCommittedRevision,
   onAgentChanged,
@@ -144,6 +169,7 @@ export function useAgentaConversation({
   const [approvalResponding, setApprovalResponding] = useState(false);
   const [approvalError, setApprovalError] = useState(null);
   const [refusalBanner, setRefusalBanner] = useState(null);
+  const [freshTick, setFreshTick] = useState(0);
 
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
@@ -155,34 +181,33 @@ export function useAgentaConversation({
   agentRef.current = agent;
   const statusRef = useRef(status);
   statusRef.current = status;
+  const watermarkRef = useRef(readCachedWatermark(projectName, sessionId));
+  const settleRetryTimerRef = useRef(null);
 
   const syncFromServer = useCallback(
-    async (targetSessionId = sessionIdRef.current) => {
+    async (targetSessionId = sessionIdRef.current, { force = false } = {}) => {
       if (!projectName || !targetSessionId) return;
       if (inFlightStreams.has(targetSessionId)) return;
 
       try {
-        const [recData, interactions, turnsList, snapshot] = await Promise.all([
-          agentaSessionsApi.queryRecords(projectName, targetSessionId),
-          agentaSessionsApi.queryInteractions(projectName, targetSessionId),
-          agentaSessionsApi.queryTurns(projectName, targetSessionId),
-          agentaSessionsApi.fetchSnapshot(projectName, targetSessionId),
-        ]);
-
+        const snapshot = await agentaSessionsApi.fetchSnapshot(projectName, targetSessionId);
         if (sessionIdRef.current !== targetSessionId) return;
 
-        setTurnsUsageMap(indexTurnsByTurnId(turnsList));
-
+        let snapLatestSeq = null;
+        let snapHistoryComplete = true;
+        let isRunningNow = false;
         if (snapshot) {
           const execState = snapshot.execution_state || snapshot.execution;
-          const isRunningNow =
+          isRunningNow =
             execState?.state === 'running' ||
+            execState?.state === 'stopping' ||
             snapshot?.session?.flags?.is_running === true;
           setRemoteRunning(isRunningNow);
           const turnIdCandidate =
             snapshot?.execution_state?.id ||
             snapshot?.execution?.turn_id ||
             snapshot?.execution?.id ||
+            snapshot?.session?.turn_id ||
             null;
           if (turnIdCandidate) {
             setActiveTurnId(turnIdCandidate);
@@ -190,19 +215,75 @@ export function useAgentaConversation({
           if (Array.isArray(snapshot?.pending?.inputs)) {
             setQueuedInputs(normalizePendingInputs(snapshot.pending.inputs));
           }
+          if (typeof snapshot?.read?.latest_sequence === 'number') {
+            snapLatestSeq = snapshot.read.latest_sequence;
+          }
+          if (snapshot?.read?.history_complete === false) {
+            snapHistoryComplete = false;
+          }
         }
 
+        const [recData, interactions, turnsList] = await Promise.all([
+          agentaSessionsApi.queryRecords(projectName, targetSessionId, {
+            throughSequence: snapLatestSeq,
+          }),
+          agentaSessionsApi.queryInteractions(projectName, targetSessionId),
+          agentaSessionsApi.queryTurns(projectName, targetSessionId),
+        ]);
+
+        if (sessionIdRef.current !== targetSessionId) return;
+
+        setTurnsUsageMap(indexTurnsByTurnId(turnsList));
+
+        const effectiveWatermark = Math.max(
+          recData.watermark || 0,
+          typeof snapLatestSeq === 'number' ? snapLatestSeq : 0
+        );
+
         if (recData.records.length > 0) {
-          freshSessions.delete(targetSessionId);
+          if (freshSessions.delete(targetSessionId)) {
+            setFreshTick((n) => n + 1);
+          }
           const rebuilt = transcriptToMessages(recData.records, interactions, {
             projectName,
           });
-          if (!inFlightStreams.has(targetSessionId)) {
-            setMessages(rebuilt);
-            writeCachedMessages(projectName, targetSessionId, rebuilt);
+          const localDurableCount = messagesRef.current.filter(
+            (m) => !m?.metadata?.livePreview
+          ).length;
+          // Watermark-guarded transcript adoption (`shouldAdoptServerTranscript` parity):
+          // Never clobber a newer streamed local reply with a lagging server record flush.
+          const shouldAdopt =
+            force ||
+            localDurableCount === 0 ||
+            effectiveWatermark > watermarkRef.current ||
+            (effectiveWatermark >= watermarkRef.current && rebuilt.length >= localDurableCount);
+
+          if (!inFlightStreams.has(targetSessionId) && shouldAdopt) {
+            watermarkRef.current = effectiveWatermark;
+            // Preserve any active live-preview tail while server execution is still running
+            const existingLiveTail = isRunningNow
+              ? messagesRef.current.find(
+                  (m) =>
+                    m?.metadata?.livePreview &&
+                    !rebuilt.some((rm) => rm?.metadata?.turnId && rm.metadata.turnId === m.metadata.turnId)
+                )
+              : null;
+            const nextMessages = existingLiveTail ? [...rebuilt, existingLiveTail] : rebuilt;
+            setMessages(nextMessages);
+            writeCachedMessages(projectName, targetSessionId, rebuilt, effectiveWatermark);
           }
         } else if (interactions.length > 0 && !inFlightStreams.has(targetSessionId)) {
           setMessages((prev) => reconcileMessagesWithInteractions(prev, interactions));
+        }
+
+        if (!snapHistoryComplete && !isRunningNow && !inFlightStreams.has(targetSessionId)) {
+          clearTimeout(settleRetryTimerRef.current);
+          settleRetryTimerRef.current = setTimeout(() => {
+            settleRetryTimerRef.current = null;
+            if (sessionIdRef.current === targetSessionId) {
+              void syncFromServer(targetSessionId);
+            }
+          }, 900);
         }
       } finally {
         if (sessionIdRef.current === targetSessionId) {
@@ -220,13 +301,23 @@ export function useAgentaConversation({
     setStopping(false);
     setSettledGateIds(new Set());
     setEditingQueueId(null);
+    if (settleRetryTimerRef.current) {
+      clearTimeout(settleRetryTimerRef.current);
+      settleRetryTimerRef.current = null;
+    }
 
     if (!projectName || !sessionId) {
+      watermarkRef.current = 0;
+      setTurnsUsageMap(new Map());
       setMessages([]);
       setStatus('ready');
       setIsHydrating(false);
+      setRemoteRunning(false);
+      setQueuedInputs([]);
       return;
     }
+
+    watermarkRef.current = readCachedWatermark(projectName, sessionId);
 
     const activeFlight = inFlightStreams.get(sessionId);
     if (activeFlight) {
@@ -252,19 +343,20 @@ export function useAgentaConversation({
       setIsHydrating(false);
       setQueuedInputs([]);
       setRemoteRunning(false);
+      setTurnsUsageMap(new Map());
       return;
     }
 
     setIsHydrating(cached.length === 0);
-    syncFromServer(sessionId);
+    syncFromServer(sessionId, { force: cached.length === 0 });
   }, [projectName, sessionId, syncFromServer]);
-
   // Live SSE Watch subscription for real-time updates, approvals, and background continuations
   const onSessionListChangedRef = useRef(onSessionListChanged);
   onSessionListChangedRef.current = onSessionListChanged;
 
   const watchSessionKey =
     sessionId && !isAgentaSessionFresh(sessionId) ? sessionId : null;
+  void freshTick;
   useEffect(() => {
     if (!projectName || !watchSessionKey) return;
     const activeWatchId = watchSessionKey;
@@ -309,8 +401,94 @@ export function useAgentaConversation({
 
     return () => conn.close();
   }, [projectName, watchSessionKey, syncFromServer]);
+  // Shared Live Events SSE (`GET /sessions/{id}/events?after={watermark}`) for server-owned turns:
+  // Streams live token/thought/tool deltas during HITL approval continuations, promoted queue inputs,
+  // background turns, and mid-turn page reloads!
+  const shouldStreamLiveEvents = Boolean(
+    projectName &&
+      watchSessionKey &&
+      (remoteRunning || queuedInputs.length > 0) &&
+      !inFlightStreams.has(watchSessionKey)
+  );
+  useEffect(() => {
+    if (!projectName || !watchSessionKey || !shouldStreamLiveEvents) return;
+    const activeId = watchSessionKey;
+    const conn = agentaSessionsApi.connectSessionLiveEvents(projectName, activeId, {
+      after: watermarkRef.current || 0,
+      onReady: (payload) => {
+        if (typeof payload?.watermark === 'number' && payload.watermark > watermarkRef.current) {
+          watermarkRef.current = payload.watermark;
+        }
+      },
+      onFrame: (frame) => {
+        if (sessionIdRef.current !== activeId || inFlightStreams.has(activeId)) return;
+        const chunk = {
+          type: frame.type,
+          ...(frame.payload && typeof frame.payload === 'object' ? frame.payload : {}),
+        };
+        const execId = frame.execution_id || 'remote';
+        const previewId = `msg-live-${execId}`;
+        setRemoteRunning(true);
+        setMessages((prev) => {
+          const existingIdx = prev.findIndex(
+            (m) => m?.id === previewId || (m?.metadata?.livePreview && m?.metadata?.turnId === execId)
+          );
+          const baseDraft =
+            existingIdx >= 0
+              ? prev[existingIdx]
+              : {
+                  id: previewId,
+                  role: 'assistant',
+                  parts: [],
+                  metadata: {
+                    turnId: execId,
+                    livePreview: true,
+                    createdAt: frame.created_at || new Date().toISOString(),
+                  },
+                };
+          const updatedDraft = applyUiMessageChunk(baseDraft, chunk);
+          if (existingIdx >= 0) {
+            const copy = [...prev];
+            copy[existingIdx] = updatedDraft;
+            return copy;
+          }
+          return [...prev, updatedDraft];
+        });
+      },
+      onEvent: (evt) => {
+        if (sessionIdRef.current !== activeId || inFlightStreams.has(activeId)) return;
+        if (typeof evt?.watermark === 'number' && evt.watermark > watermarkRef.current) {
+          watermarkRef.current = evt.watermark;
+        }
+        if (evt.type === 'execution.started') {
+          setRemoteRunning(true);
+          if (evt.execution_id) setActiveTurnId(evt.execution_id);
+          return;
+        }
+        if (
+          evt.type === 'execution.stopped' ||
+          evt.type === 'execution.failed' ||
+          evt.type === 'execution.lost'
+        ) {
+          setRemoteRunning(false);
+          void syncFromServer(activeId, { force: true });
+          onSessionListChangedRef.current?.();
+          return;
+        }
+        if (
+          evt.type === 'message.completed' ||
+          evt.type === 'tool.completed' ||
+          evt.type === 'interaction.requested' ||
+          evt.type === 'interaction.responded'
+        ) {
+          void syncFromServer(activeId);
+        }
+      },
+    });
+    return () => conn.close();
+  }, [projectName, watchSessionKey, shouldStreamLiveEvents, syncFromServer]);
 
-  // Poll snapshot + records every 2s while a server-owned continuation or queued input is active
+  // Fallback snapshot + turn poll every 3s while a server-owned continuation or queued input is active
   const needsServerPoll = Boolean(
     watchSessionKey && (remoteRunning || queuedInputs.length > 0)
   );
@@ -321,10 +499,9 @@ export function useAgentaConversation({
       if (!inFlightStreams.has(activeId) && sessionIdRef.current === activeId) {
         syncFromServer(activeId);
       }
-    }, 2000);
+    }, 3000);
     return () => clearInterval(timer);
   }, [projectName, watchSessionKey, needsServerPoll, syncFromServer]);
-
   const executeSend = useCallback(
     async ({ text = '', files = [], prebuiltParts = [], steer = false, sessionIdOverride = null } = {}) => {
       if (sessionIdOverride) sessionIdRef.current = sessionIdOverride;
@@ -402,8 +579,11 @@ export function useAgentaConversation({
         return;
       }
 
-      freshSessions.delete(targetSessionId);
-      const baseHistory = [...messagesRef.current, userMessage];
+      if (freshSessions.delete(targetSessionId)) {
+        setFreshTick((n) => n + 1);
+      }
+      const cleanPrev = messagesRef.current.filter((m) => !m?.metadata?.livePreview);
+      const baseHistory = [...cleanPrev, userMessage];
       let assistantDraft = {
         id: `msg-a-${generateId()}`,
         role: 'assistant',
@@ -554,7 +734,7 @@ export function useAgentaConversation({
         }
         setTimeout(() => {
           syncFromServer(targetSessionId);
-        }, 120);
+        }, 350);
       }
     },
     [
@@ -657,7 +837,10 @@ export function useAgentaConversation({
         setApprovalError(res.data?.detail || 'Could not submit approval response.');
         return false;
       }
-
+      setRemoteRunning(true);
+      if (res.data?.execution?.id) {
+        setActiveTurnId(res.data.execution.id);
+      }
       setSettledGateIds((prev) => new Set([...prev, approvalId, resolvedId]));
       setMessages((prev) =>
         prev.map((m) => {
@@ -832,7 +1015,10 @@ export function useAgentaConversation({
     async (inputId) => {
       const targetSessionId = sessionIdRef.current;
       if (!projectName || !targetSessionId || !inputId) return;
-      await agentaSessionsApi.sendPendingInputNow(projectName, targetSessionId, inputId);
+      const ok = await agentaSessionsApi.sendPendingInputNow(projectName, targetSessionId, inputId);
+      if (ok) {
+        setRemoteRunning(true);
+      }
       setQueuedInputs((prev) => prev.filter((i) => i.id !== inputId));
       syncFromServer(targetSessionId);
     },
@@ -899,10 +1085,93 @@ export function useAgentaConversation({
       }),
     [messages, busy, turnsUsageMap, roster]
   );
+  const sessionTelemetry = useMemo(() => {
+    const cap =
+      typeof modelContextWindow === 'number' && modelContextWindow > 0
+        ? modelContextWindow
+        : 1048576;
+    let latestTurnWithUsage = null;
+    let cumulativeTokens = 0;
+    let cumulativeCost = 0;
+    let assistantTurnCount = 0;
+    let sawCompaction = false;
+
+    for (const t of turns) {
+      if (t.isUser || t.hidden) continue;
+      assistantTurnCount += 1;
+      if (
+        typeof t.copyText === 'string' &&
+        t.copyText.includes('Automatic compaction finished; context was summarized')
+      ) {
+        sawCompaction = true;
+      }
+      if (t.usage) {
+        latestTurnWithUsage = t;
+        cumulativeTokens += Number(t.usage.total || 0);
+        cumulativeCost += Number(t.usage.cost || 0);
+      }
+    }
+
+    if (!latestTurnWithUsage?.usage) {
+      return {
+        context_window: cap,
+        total_tokens: 0,
+        usage_pct: 0,
+        status: 'normal',
+        session_cumulative_tokens: 0,
+        session_cost_usd: 0,
+        turn_count: assistantTurnCount,
+        compacted: sawCompaction,
+      };
+    }
+
+    const u = latestTurnWithUsage.usage;
+    const steps = Array.isArray(latestTurnWithUsage.steps) ? latestTurnWithUsage.steps : [];
+    const toolSteps = steps.filter((s) => s.kind === 'tool' || s.kind === 'client').length;
+    const thoughtSteps = steps.filter((s) => s.kind === 'thought').length;
+    const hasAnswerText =
+      Array.isArray(latestTurnWithUsage.answerTexts) &&
+      latestTurnWithUsage.answerTexts.length > 0;
+
+    // Agenta's Pi extension sums token usage across all LLM calls in a multi-tool turn.
+    // On a 1-call turn (`toolSteps === 0`), `u.total` is the exact context window occupancy.
+    // On a multi-tool turn, divide by estimated LLM round-trips (bounded by uncached `input + output`
+    // when prefix caching is active) so a 15-tool turn never reports 15x the real window size.
+    let activeContextTokens = 0;
+    if (toolSteps === 0) {
+      activeContextTokens = Number(u.total || u.input + u.output || 0);
+    } else {
+      const estLlmCalls =
+        thoughtSteps > 0
+          ? Math.max(2, thoughtSteps + (hasAnswerText ? 1 : 0))
+          : Math.max(2, Math.min(toolSteps + 1, Math.ceil(toolSteps / 2) + 1));
+      const perCallAvg = Math.round(Number(u.total || 0) / estLlmCalls);
+      const uncachedTurnSpan = Number(u.input || 0) + Number(u.output || 0);
+      const prefixCacheActive = Number(u.total || 0) > uncachedTurnSpan * 1.25;
+      activeContextTokens = prefixCacheActive
+        ? Math.max(uncachedTurnSpan, perCallAvg)
+        : perCallAvg;
+    }
+    activeContextTokens = Math.max(0, Math.min(cap, activeContextTokens));
+    const rawPct = cap > 0 ? (activeContextTokens / cap) * 100 : 0;
+    const usagePct = Math.round(rawPct * 10) / 10;
+
+    return {
+      context_window: cap,
+      total_tokens: activeContextTokens,
+      usage_pct: usagePct,
+      status: usagePct >= 85 ? 'critical' : usagePct >= 70 ? 'warning' : 'normal',
+      session_cumulative_tokens: cumulativeTokens,
+      session_cost_usd: cumulativeCost,
+      turn_count: assistantTurnCount,
+      compacted: sawCompaction,
+    };
+  }, [turns, modelContextWindow]);
 
   return {
     messages,
     turns,
+    sessionTelemetry,
     status,
     busy,
     remoteRunning,
@@ -931,6 +1200,6 @@ export function useAgentaConversation({
     commitQueueEdit,
     removeQueuedInput,
     sendQueuedNow,
-    revalidate: () => syncFromServer(sessionId),
+    revalidate: () => syncFromServer(sessionId, { force: true }),
   };
 }

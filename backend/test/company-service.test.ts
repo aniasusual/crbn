@@ -18,10 +18,10 @@ import {
   resolveAssigneeUuid,
 } from "../src/company/templates";
 import {
-  buildBlackboardCliScript,
   buildProjectContextBundle,
   mergeCompanyContextIntoAgentsMd,
 } from "../src/company/project-context";
+import { LocalWorkspaceExecutor } from "../src/company/local-workspace-executor";
 import {
   DASHBOARD_DEPARTMENTS,
   resolveDepartmentOwnerAgent,
@@ -192,21 +192,6 @@ describe("CompanyService & Template Scaffolding", () => {
     expect(bundle.companyMd).toContain("Reddit Growth Bot (`reddit-growth-bot` / `RGB`)");
     expect(bundle.companyMd).not.toContain("Sales & Outbound Lead");
 
-    // Blackboard CLI script stamps selfAgentId and selfRole
-    const cliFile = buildBlackboardCliScript(
-      "super-analytics",
-      8000,
-      crypto.randomUUID(),
-      "ApiKey test-key",
-      {
-        selfRole: customMeta.id,
-        selfAgentId: customMeta.workflowId,
-        selfAgentName: customMeta.name,
-      }
-    );
-    expect(cliFile.path).toBe(".tools/bin/blackboard");
-    expect(cliFile.content).toContain("22222222-2222-4222-8222-222222222222");
-    expect(cliFile.content).toContain("reddit-growth-bot");
   });
 
   test("wakes up requesting agent with continuation turn when founder resolves approval", async () => {
@@ -765,7 +750,7 @@ describe("CompanyService & Template Scaffolding", () => {
       agentaProvisioner.callBlackboardApi = origCallBb;
     }
 
-    // Verify .tools/bin/crbn-release execution in a real shell subprocess
+    // Verify PRODUCT_TRUTH.json release_state is readable via LocalWorkspaceExecutor
     const bundle = await buildProjectContextBundle(tempDir, "super-analytics", "Super Analytics");
     await fs.mkdir(path.join(tempDir, "company"), { recursive: true });
     await fs.writeFile(
@@ -773,23 +758,18 @@ describe("CompanyService & Template Scaffolding", () => {
       JSON.stringify(bundle.productTruth, null, 2),
       "utf-8"
     );
-
-    const crbnReleaseFile = bundle.mountFiles.find((m) => m.path === ".tools/bin/crbn-release")!;
-    expect(crbnReleaseFile).toBeDefined();
-    const scriptPath = path.join(tempDir, "crbn-release");
-    await fs.writeFile(scriptPath, crbnReleaseFile.content, { mode: 0o755 });
-
-    const proc = Bun.spawn(["sh", scriptPath, "context"], {
-      cwd: tempDir,
-      env: { ...process.env, CRBN_BACKEND_PORT: "59998" },
-      stdout: "pipe",
-      stderr: "pipe",
+    const exec = new LocalWorkspaceExecutor({
+      projectPath: tempDir,
+      projectName: "super-analytics",
+      backendBaseUrl: "http://127.0.0.1:59998",
     });
-    const stdout = await new Response(proc.stdout).text();
-    const exitCode = await proc.exited;
-    expect(exitCode).toBe(0);
-    const parsedOut = JSON.parse(stdout);
-    expect(parsedOut.command).toBe("context");
+    const relOut = await exec.execute({
+      tool: "read",
+      input: { path: "company/PRODUCT_TRUTH.json" },
+      actorAgentId: "changelog",
+    });
+    expect(relOut.ok).toBe(true);
+    const parsedOut = JSON.parse(relOut.content[0]?.type === "text" ? relOut.content[0].text : "{}");
     expect(parsedOut.release_state).toBeDefined();
   });
 

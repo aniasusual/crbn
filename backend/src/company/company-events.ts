@@ -12,8 +12,7 @@ export type CompanyEventTopic =
   | "campaign.assets_ready"
   | "warm_threads.detected"
   | "ad.kill_switch_triggered"
-  | "margin.alert"
-  | "budget.threshold_80";
+  | "margin.alert";
 
 export interface CompanyEventRecord {
   id: string;
@@ -49,7 +48,6 @@ export const EVENT_SUBSCRIBERS_BY_TOPIC: Record<CompanyEventTopic, readonly stri
   "warm_threads.detected": ["copywriter", "sales"],
   "ad.kill_switch_triggered": ["ops", "finance"],
   "margin.alert": ["ops", "finance"],
-  "budget.threshold_80": ["ops", "finance"],
 };
 
 const MAX_RETAINED_EVENTS = 200;

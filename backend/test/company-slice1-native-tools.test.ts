@@ -142,8 +142,12 @@ describe("Slice 1 — First-Class Typed Native Bridge Tools & Canonical Domain V
     expect(isCompanyToolAllowedForRole("crbn_demo", "ops")).toBe(false);
     expect(getAllowedCompanyToolNamesForRole("ops")).toEqual([
       "blackboard",
-      "crbn_release",
       "crbn_engineering",
+      "crbn_research",
+    ]);
+    expect(getAllowedCompanyToolNamesForRole("finance")).toEqual(["blackboard"]);
+    expect(getAllowedCompanyToolNamesForRole("copywriter")).toEqual([
+      "blackboard",
       "crbn_research",
     ]);
     expect(getAllowedCompanyToolNamesForRole("sales")).toEqual([
@@ -151,10 +155,7 @@ describe("Slice 1 — First-Class Typed Native Bridge Tools & Canonical Domain V
       "crbn_research",
       "crbn_leads",
     ]);
-    expect(getAllowedCompanyToolNamesForRole("changelog")).toEqual([
-      "blackboard",
-      "crbn_release",
-    ]);
+    expect(getAllowedCompanyToolNamesForRole("changelog")).toEqual(["blackboard"]);
   });
 
   test("proxyBlackboardRequest normalizes custom artifact types (seo_strategy, video, spec) and todo task status before calling Agenta API", async () => {
@@ -380,33 +381,16 @@ describe("Slice 1 — First-Class Typed Native Bridge Tools & Canonical Domain V
     );
     expect(writtenAudio.byteLength).toBe(4);
 
-    // 5. Native `crbn_research` seo_audit evaluates PRODUCT_TRUTH.json directly
-    const seoAudit = await executor.execute({
-      tool: "crbn_research",
-      input: { source: "seo_audit" },
-      actorAgentId: "growth",
+    // 5. Native `blackboard` briefing automatically includes live `daily_spend`
+    const bbBriefing = await executor.execute({
+      tool: "blackboard",
+      input: { action: "briefing" },
+      actorAgentId: "finance",
     });
-    expect(seoAudit.ok).toBe(true);
-    expect(JSON.parse(seoAudit.content[0]?.type === "text" ? seoAudit.content[0].text : "{}").score).toBe(80);
-
-    // 6. `read` on `.tools/bin/crbn-demo` returns clean usage reference (`ok: true`) instead of failing with Access denied!
-    const readDemoCli = await executor.execute({
-      tool: "read",
-      input: { path: ".tools/bin/crbn-demo", limit: 200, offset: 1 },
-      actorAgentId: "creative",
-    });
-    expect(readDemoCli.ok).toBe(true);
-    const readDemoText = readDemoCli.content[0]?.type === "text" ? readDemoCli.content[0].text : "";
-    expect(readDemoText).toContain("crbn_demo");
-    expect(readDemoText).not.toContain("crbnlocal_");
-
-    // 7. `--help` on `.tools/bin/crbn-demo` succeeds (exit 0) even when invoked by `ops`!
-    const opsHelp = await executor.execute({
-      tool: "bash",
-      input: { command: ".tools/bin/crbn-demo --help" },
-      actorAgentId: "ops",
-    });
-    expect(opsHelp.ok).toBe(true);
-    expect(opsHelp.content[0]?.type === "text" ? opsHelp.content[0].text : "").toContain("Usage:");
+    expect(bbBriefing.ok).toBe(true);
+    expect(
+      JSON.parse(bbBriefing.content[0]?.type === "text" ? bbBriefing.content[0].text : "{}")
+        .daily_spend
+    ).toBeDefined();
   });
 });

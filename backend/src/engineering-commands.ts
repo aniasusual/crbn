@@ -25,6 +25,12 @@ import { reconnectMcpManagerServer } from "../../pi-harness/packages/coding-agen
 import { fuzzyFind } from "../../pi-harness/packages/natives/native/index.js";
 import type { AttachmentService, ImageContentBlock, RawAttachment } from "./attachment-service";
 import { ensureEngineeringSkillsBundleDir } from "./company/skills-catalog/loader";
+import {
+  listDeployCredentialStatus,
+  type DeployCredentialStatusSummary,
+} from "./deploy-credentials-service";
+import { META_FILENAME, type ProjectDeploymentInfo } from "./project-manager";
+import { renderPromptTemplate } from "./prompts/loader";
 
 export function getEngineeringCustomSkillDirectories(existing?: readonly string[]): string[] {
   const base = Array.isArray(existing) ? [...existing] : [];
@@ -123,6 +129,13 @@ const STUDIO_UI_COMMANDS: EngineeringSlashCommandItem[] = [
     name: "push",
     aliases: ["sync", "github"],
     description: "Open GitHub Sync & Push modal",
+    source: "studio",
+  },
+  {
+    name: "deploy",
+    aliases: ["redeploy", "domain"],
+    description: "Deploy frontend, backend, database, or connect a custom domain",
+    hint: "[redeploy | reconfigure | domain <hostname>]",
     source: "studio",
   },
   {
@@ -575,6 +588,43 @@ export async function tryDispatchEngineeringCommand(options: {
       };
     }
   }
+  const deployMatch = /^\/(deploy|redeploy)(?:\s+([\s\S]*))?$/i.exec(trimmed);
+  if (deployMatch) {
+    await setMode("build");
+    const verb = deployMatch[1].toLowerCase();
+    const rawArgs = (deployMatch[2] || "").trim();
+    let mode: DeployWorkflowMode = verb === "redeploy" ? "redeploy" : "initial";
+    let customDomain: string | undefined;
+    let extraNote: string | undefined;
+
+    if (/^redeploy\b/i.test(rawArgs)) {
+      mode = "redeploy";
+      extraNote = rawArgs.replace(/^redeploy\b/i, "").trim() || undefined;
+    } else if (/^(?:reconfigure|switch|change)\b/i.test(rawArgs)) {
+      mode = "reconfigure";
+      extraNote = rawArgs.replace(/^(?:reconfigure|switch|change)\b/i, "").trim() || undefined;
+    } else if (/^verify[-_\s]?domain(?:\s+(\S+))?/i.test(rawArgs)) {
+      const m = /^verify[-_\s]?domain(?:\s+(\S+))?/i.exec(rawArgs);
+      mode = "verify_domain";
+      const argDom = m?.[1]?.trim();
+      customDomain = argDom && argDom.toLowerCase() !== "current" ? argDom : undefined;
+    } else if (/^domain\s+(\S+)/i.test(rawArgs)) {
+      const m = /^domain\s+(\S+)/i.exec(rawArgs);
+      mode = "custom_domain";
+      customDomain = m?.[1]?.trim();
+    } else if (rawArgs) {
+      extraNote = rawArgs;
+    }
+
+    const workflowPrompt = await buildDeploymentWorkflowPrompt({
+      projectPath,
+      mode,
+      customDomain,
+      extraNote,
+    });
+    return { kind: "rewrite_prompt", prompt: workflowPrompt };
+  }
+
 
   if (!session) {
     return { kind: "not_command" };
@@ -698,3 +748,99 @@ export async function tryDispatchEngineeringCommand(options: {
     markdown: combinedOut || `✓ Executed \`${trimmed}\``,
   };
 }
+export type DeployWorkflowMode =
+  | "initial"
+  | "redeploy"
+  | "reconfigure"
+  | "custom_domain"
+  | "verify_domain";
+
+function formatDeployAuthSummary(
+  status: DeployCredentialStatusSummary,
+  githubRepo?: string | null
+): string {
+  const lines: string[] = [];
+  if (status.configuredEnvKeys.length > 0) {
+    lines.push(
+      `- Saved Shell Tokens: ${status.configuredEnvKeys
+        .map((k) => `\`$${k.envKey}\` (${k.scope})`)
+        .join(", ")}`
+    );
+  } else {
+    lines.push("- Saved Shell Tokens: None yet (use `deployment_credentials` to request when needed)");
+  }
+  if (status.authenticatedClis.length > 0) {
+    lines.push(
+      `- Logged-in Host CLIs: ${status.authenticatedClis
+        .map((c) => `\`${c.cli}\` (${c.provider}${c.account ? `: ${c.account}` : ""})`)
+        .join(", ")}`
+    );
+  } else {
+    lines.push("- Logged-in Host CLIs: None pre-authenticated");
+  }
+  if (githubRepo) {
+    lines.push(`- Linked GitHub Repository: \`${githubRepo}\``);
+  }
+  return lines.join("\n");
+}
+
+export async function buildDeploymentWorkflowPrompt(params: {
+  projectPath: string;
+  mode?: DeployWorkflowMode;
+  customDomain?: string;
+  extraNote?: string;
+}): Promise<string> {
+  const projectName = path.basename(params.projectPath);
+  let existingDeployment: ProjectDeploymentInfo | null = null;
+  let githubRepo: string | null = null;
+
+  const metaPath = path.join(params.projectPath, META_FILENAME);
+  if (fs.existsSync(metaPath)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(metaPath, "utf-8")) as Record<string, unknown>;
+      if (raw.deployment && typeof raw.deployment === "object" && !Array.isArray(raw.deployment)) {
+        existingDeployment = raw.deployment as ProjectDeploymentInfo;
+      }
+      if (typeof raw.github_repo === "string" && raw.github_repo.trim()) {
+        githubRepo = raw.github_repo.trim();
+      }
+    } catch {}
+  }
+
+  let effectiveMode: DeployWorkflowMode = params.mode || "initial";
+  if (effectiveMode === "initial" && existingDeployment?.live_url && !params.customDomain) {
+    effectiveMode = "redeploy";
+  }
+
+  const credStatus = await listDeployCredentialStatus(projectName);
+  const cleanDomain = params.customDomain
+    ? params.customDomain
+        .trim()
+        .toLowerCase()
+        .replace(/^https?:\/\//, "")
+        .replace(/\/.*$/, "")
+    : "";
+
+  const customDomainDirective =
+    effectiveMode === "custom_domain" && cleanDomain
+      ? `Target Custom Domain to Attach: \`${cleanDomain}\` — attach this domain on the active hosting provider, retrieve exact required DNS records (A / CNAME / TXT), verify HTTPS if already pointing, and call \`register_deployment\` with \`custom_domain\`.`
+      : effectiveMode === "verify_domain"
+      ? `Verify Custom Domain DNS & SSL: \`${
+          cleanDomain || existingDeployment?.custom_domain?.domain || ""
+        }\` — check DNS propagation and SSL certificate status on the active provider, test HTTPS reachability, and update \`register_deployment\` (\`status: "active"\` if live, or updated \`dns_records\` if still pending).`
+      : cleanDomain
+      ? `Also attach custom domain \`${cleanDomain}\` after deployment succeeds.`
+      : "";
+
+  const rendered = renderPromptTemplate("engineering/deploy-workflow.md", {
+    mode: effectiveMode,
+    customDomainDirective,
+    existingDeploymentJson: existingDeployment
+      ? JSON.stringify(existingDeployment, null, 2)
+      : "null",
+    authSummary: formatDeployAuthSummary(credStatus, githubRepo),
+  });
+
+  return params.extraNote ? `${rendered}\n\nAdditional User Request: ${params.extraNote}` : rendered;
+}
+

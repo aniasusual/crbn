@@ -277,7 +277,7 @@ const AskAnsweredSummaryCard = ({ result, fallbackQuestions }) => {
                 <div className="ask-human__question-title" style={{ fontSize: '12.5px', opacity: 0.78 }}>
                   {item.question}
                 </div>
-                <div style={{ color: '#86efac', fontSize: '12.5px', fontWeight: 500 }}>
+                <div className="ask-human__answer-value">
                   {item.answers.length > 0 ? item.answers.join(', ') : 'No selection'}
                 </div>
               </div>

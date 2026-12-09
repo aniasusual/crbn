@@ -14,6 +14,7 @@ import {
 } from "./agenta-provisioner";
 import { executeApprovedCompanyAction } from "./approval-executor";
 import { validateCompanyDeliverable } from "./artifact-validator";
+import { getDailySpendSummary } from "./governance-service";
 import {
   buildApprovalContinuationPromptImpl,
   buildTaskExecutionPromptImpl,
@@ -874,6 +875,7 @@ export async function executeBlackboardProxyRequest(
         );
       }
       payload.agents = fullRoster;
+      payload.daily_spend = await getDailySpendSummary(projectPath).catch(() => null);
       host.metricsCache.set(company.agentaProjectId, {
         expiresAt: Date.now() + 3000,
         metrics: parseBriefingMetrics(payload.metrics),

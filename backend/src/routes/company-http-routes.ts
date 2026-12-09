@@ -28,10 +28,7 @@ import {
 } from "../company/git-sync-service";
 import {
   estimateLlmCostUsd,
-  evaluatePolicyGate,
   extractLlmUsageFromPayload,
-  getDailySpendSummary,
-  loadProjectPolicyConfig,
   type SpendCategory,
 } from "../company/governance-service";
 import {
@@ -63,10 +60,8 @@ import {
   type StoryVideoSpec,
 } from "../company/media-engine";
 import { probePreviewEndpoints } from "../company/preview-port-probe";
-import {
-  buildProjectContextBundle,
-  isCliToolAllowedForRole,
-} from "../company/project-context";
+import { buildProjectContextBundle } from "../company/project-context";
+import { isCompanyToolAllowedForRole } from "../company/company-tools-domain";
 import {
   runCompanyResearch,
   type ResearchSource,
@@ -192,13 +187,6 @@ export async function handleCompanyHttpRoutes(params: {
     try {
       const project = await projectManager.getProject(projectName);
       if (req.method === "GET" && !subAction) {
-        const callerRole = req.headers.get("x-crbn-agent-role")?.trim();
-        if (callerRole && !isCliToolAllowedForRole("crbn-release", callerRole)) {
-          return Response.json(
-            { detail: `Role '${callerRole}' is not permitted to invoke crbn-release.` },
-            { status: 403, headers: CORS_HEADERS }
-          );
-        }
         const overview = await companyService.getReleaseOverview(project.path, project.name);
         return Response.json(overview, { headers: CORS_HEADERS });
       }
@@ -625,9 +613,9 @@ export async function handleCompanyHttpRoutes(params: {
     const projectName = decodeURIComponent(parts[3]);
     try {
       const callerRole = req.headers.get("x-crbn-agent-role")?.trim();
-      if (callerRole && !isCliToolAllowedForRole("crbn-demo", callerRole)) {
+      if (callerRole && !isCompanyToolAllowedForRole("crbn_demo", callerRole)) {
         return Response.json(
-          { detail: `Role '${callerRole}' is not permitted to invoke crbn-demo.` },
+          { detail: `Role '${callerRole}' is not permitted to invoke crbn_demo.` },
           { status: 403, headers: CORS_HEADERS }
         );
       }
@@ -675,9 +663,9 @@ export async function handleCompanyHttpRoutes(params: {
     const projectName = decodeURIComponent(parts[3]);
     try {
       const callerRole = req.headers.get("x-crbn-agent-role")?.trim();
-      if (callerRole && !isCliToolAllowedForRole("crbn-demo", callerRole)) {
+      if (callerRole && !isCompanyToolAllowedForRole("crbn_demo", callerRole)) {
         return Response.json(
-          { detail: `Role '${callerRole}' is not permitted to invoke crbn-demo.` },
+          { detail: `Role '${callerRole}' is not permitted to invoke crbn_demo.` },
           { status: 403, headers: CORS_HEADERS }
         );
       }
@@ -772,9 +760,9 @@ export async function handleCompanyHttpRoutes(params: {
     const projectName = decodeURIComponent(parts[3]);
     try {
       const callerRole = req.headers.get("x-crbn-agent-role")?.trim();
-      if (callerRole && !isCliToolAllowedForRole("crbn-media", callerRole)) {
+      if (callerRole && !isCompanyToolAllowedForRole("crbn_media", callerRole)) {
         return Response.json(
-          { detail: `Role '${callerRole}' is not permitted to invoke crbn-media.` },
+          { detail: `Role '${callerRole}' is not permitted to invoke crbn_media.` },
           { status: 403, headers: CORS_HEADERS }
         );
       }
@@ -850,9 +838,9 @@ export async function handleCompanyHttpRoutes(params: {
     const projectName = decodeURIComponent(parts[3]);
     try {
       const callerRole = req.headers.get("x-crbn-agent-role")?.trim();
-      if (callerRole && !isCliToolAllowedForRole("crbn-research", callerRole)) {
+      if (callerRole && !isCompanyToolAllowedForRole("crbn_research", callerRole)) {
         return Response.json(
-          { detail: `Role '${callerRole}' is not permitted to invoke crbn-research.` },
+          { detail: `Role '${callerRole}' is not permitted to invoke crbn_research.` },
           { status: 403, headers: CORS_HEADERS }
         );
       }
@@ -939,9 +927,9 @@ export async function handleCompanyHttpRoutes(params: {
       }
       if (req.method === "POST") {
         const callerRole = req.headers.get("x-crbn-agent-role")?.trim();
-        if (callerRole && !isCliToolAllowedForRole("crbn-leads", callerRole)) {
+        if (callerRole && !isCompanyToolAllowedForRole("crbn_leads", callerRole)) {
           return Response.json(
-            { detail: `Role '${callerRole}' is not permitted to invoke crbn-leads.` },
+            { detail: `Role '${callerRole}' is not permitted to invoke crbn_leads.` },
             { status: 403, headers: CORS_HEADERS }
           );
         }
@@ -1066,14 +1054,12 @@ export async function handleCompanyHttpRoutes(params: {
       const project = await projectManager.getProject(projectName);
       const body = (await req.json().catch(() => ({}))) as {
         campaign?: Partial<AdCampaignPayload>;
-        maxDailyCapUsd?: number;
         autoDispatchWiring?: boolean;
       };
       const bundle = await buildProjectContextBundle(project.path, project.name);
       const preflight = await runPreAdPreflightCheck({
         productTruth: bundle.productTruth,
         campaign: body.campaign || {},
-        maxDailyCapUsd: body.maxDailyCapUsd,
       });
       let wiringDispatch: { dispatched: boolean; queued?: boolean; reason?: string } | null = null;
       if (!preflight.passed && body.autoDispatchWiring && preflight.engineeringWiringTask) {
@@ -1450,9 +1436,9 @@ export async function handleCompanyHttpRoutes(params: {
     const projectName = decodeURIComponent(parts[3]);
     try {
       const callerRole = req.headers.get("x-crbn-agent-role")?.trim();
-      if (callerRole && !isCliToolAllowedForRole("crbn-engineering", callerRole)) {
+      if (callerRole && !isCompanyToolAllowedForRole("crbn_engineering", callerRole)) {
         return Response.json(
-          { detail: `Role '${callerRole}' is not permitted to invoke crbn-engineering.` },
+          { detail: `Role '${callerRole}' is not permitted to invoke crbn_engineering.` },
           { status: 403, headers: CORS_HEADERS }
         );
       }
@@ -1585,7 +1571,6 @@ export async function handleCompanyHttpRoutes(params: {
       outRelPath?: string;
       projectName?: string;
       agentId?: string;
-      overrideBudget?: boolean;
     };
     const validActions = {
       tts: "tts",
@@ -1596,11 +1581,11 @@ export async function handleCompanyHttpRoutes(params: {
     } as const;
     const action = validActions[body.action || "tts"] || "tts";
     const mediaCallerRole = req.headers.get("x-crbn-agent-role")?.trim();
-    if (mediaCallerRole && !isCliToolAllowedForRole("crbn-media", mediaCallerRole)) {
+    if (mediaCallerRole && !isCompanyToolAllowedForRole("crbn_media", mediaCallerRole)) {
       return Response.json(
         {
           error: "forbidden",
-          detail: `Role '${mediaCallerRole}' is not permitted to invoke crbn-media.`,
+          detail: `Role '${mediaCallerRole}' is not permitted to invoke crbn_media.`,
         },
         { status: 403, headers: CORS_HEADERS }
       );
@@ -1608,7 +1593,6 @@ export async function handleCompanyHttpRoutes(params: {
     const targetProjectName =
       body.projectName || req.headers.get("x-crbn-project") || undefined;
     let resolvedProjectPath: string | null = null;
-    let budgetSnapshot: { spentUsd: number; capUsd: number; remainingUsd: number } | null = null;
     if (targetProjectName) {
       const proj = await projectManager.getProject(targetProjectName).catch(() => null);
       if (proj) {
@@ -1620,43 +1604,6 @@ export async function handleCompanyHttpRoutes(params: {
       model: body.model,
       durationSec: body.durationSec,
     });
-    if (resolvedProjectPath) {
-      const [policy, dailySpend] = await Promise.all([
-        loadProjectPolicyConfig(resolvedProjectPath),
-        getDailySpendSummary(resolvedProjectPath),
-      ]);
-      budgetSnapshot = {
-        spentUsd: dailySpend.by_category.media,
-        capUsd: policy.daily_media_cap_usd,
-        remainingUsd: Math.max(
-          0,
-          Number((policy.daily_media_cap_usd - dailySpend.by_category.media).toFixed(2))
-        ),
-      };
-      if (
-        action !== "models" &&
-        body.overrideBudget !== true &&
-        req.headers.get("x-crbn-override-budget") !== "true"
-      ) {
-        const gate = evaluatePolicyGate({
-          action: "media_proxy",
-          policy,
-          dailySpend,
-          estimatedCostUsd: estimatedMediaCost,
-        });
-        if (!gate.allowed_autonomous) {
-          return Response.json(
-            {
-              error: "budget_cap_exceeded",
-              detail: `${gate.reason} Queue a Founder approval via '.tools/bin/blackboard approval-request' if higher spend is needed.`,
-              estimatedCostUsd: estimatedMediaCost,
-              dailySpend,
-            },
-            { status: 429, headers: CORS_HEADERS }
-          );
-        }
-      }
-    }
 
     let referenceImageBytes: Uint8Array | undefined;
     let referenceImageMimeType: string | undefined;
@@ -1693,13 +1640,7 @@ export async function handleCompanyHttpRoutes(params: {
     if (action === "models" && proxyRes.status === 200 && typeof proxyRes.body === "string") {
       try {
         const parsedCaps = JSON.parse(proxyRes.body) as Record<string, unknown>;
-        return Response.json(
-          {
-            ...parsedCaps,
-            ...(budgetSnapshot ? { dailyMediaBudget: budgetSnapshot } : {}),
-          },
-          { headers: CORS_HEADERS }
-        );
+        return Response.json(parsedCaps, { headers: CORS_HEADERS });
       } catch {}
     }
 
@@ -1867,26 +1808,6 @@ export async function handleCompanyHttpRoutes(params: {
       const meterProj = meterProjectName
         ? await projectManager.getProject(meterProjectName).catch(() => null)
         : null;
-      if (
-        meterProj &&
-        req.method === "POST" &&
-        req.headers.get("x-crbn-override-budget") !== "true"
-      ) {
-        const dailySpend = await getDailySpendSummary(meterProj.path).catch(() => null);
-        if (dailySpend?.circuit_breaker_tripped) {
-          return Response.json(
-            {
-              error: {
-                message: `Daily budget circuit breaker active ($${dailySpend.total_usd.toFixed(
-                  2
-                )} / $${dailySpend.daily_cap_usd.toFixed(2)}).`,
-                type: "budget_cap_exceeded",
-              },
-            },
-            { status: 429, headers: CORS_HEADERS }
-          );
-        }
-      }
       const [router, registry, configuredEffort] = await Promise.all([
         getOAuthLlmGatewayRouter(),
         modelsService.getRegistry(),

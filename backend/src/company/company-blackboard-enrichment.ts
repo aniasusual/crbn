@@ -206,13 +206,12 @@ export function buildApprovalContinuationPromptImpl(
     : "";
   const founderNotesLine = founderNotes ? `Founder Notes: "${founderNotes}"` : "";
   const nextStepsLine = isApproved
-    ? `Instructions: Proceed immediately to execute this approved "${actionType}" action. Once completed, publish any resulting output artifact via \`.tools/bin/blackboard artifact-create\`${
+    ? `Instructions: Proceed immediately to execute this approved "${actionType}" action. Once completed, publish any resulting output artifact via \`blackboard({ action: "artifact_create", ... })\`${
         taskId
-          ? ` and mark task ${taskId} as done via \`.tools/bin/blackboard task-update ${taskId} done\`.`
+          ? ` and mark task ${taskId} as done via \`blackboard({ action: "task_update", taskId: "${taskId}", status: "done" })\`.`
           : "."
       }`
-    : `Instructions: Do NOT execute this "${actionType}" action as-is. Review the founder's notes above, revise your draft or approach accordingly, and submit a new approval request via \`.tools/bin/blackboard approval-request\` when ready.`;
-
+    : `Instructions: Do NOT execute this "${actionType}" action as-is. Review the founder's notes above, revise your draft or approach accordingly, and submit a new approval request via \`blackboard({ action: "approval_request", ... })\` when ready.`;
   return renderPromptTemplate("runtime/approval-continuation.md", {
     verdictUpper,
     actionType,

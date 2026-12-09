@@ -351,23 +351,6 @@ describe("WP2: PRODUCT_TRUTH, Minute-0 Capture, Uncapped Delta Sync, Screenshots
     expect(bundle2.treeSummary).not.toContain("`src/modules/mod-65.ts`");
     expect(bundle2.treeSummary).toContain("`src/modules/mod-01.ts`");
 
-    // Verify `.tools/bin/crbn-release context` reads `release_state` from `company/PRODUCT_TRUTH.json`
-    const sandboxDir = path.join(tempDir, ".sandbox-check");
-    await fs.mkdir(path.join(sandboxDir, "company"), { recursive: true });
-    const truthFile = bundle2.mountFiles.find((f) => f.path === "company/PRODUCT_TRUTH.json")!;
-    const cliFile = bundle2.mountFiles.find((f) => f.path === ".tools/bin/crbn-release")!;
-    await fs.writeFile(path.join(sandboxDir, "company", "PRODUCT_TRUTH.json"), String(truthFile.content), "utf-8");
-    const cliPath = path.join(sandboxDir, "crbn-release");
-    await fs.writeFile(cliPath, String(cliFile.content), "utf-8");
-    const proc = Bun.spawn(["sh", cliPath, "context"], {
-      cwd: sandboxDir,
-      env: { ...process.env, CRBN_BACKEND_PORT: "59997" },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const cliOut = await new Response(proc.stdout).text();
-    expect(await proc.exited).toBe(0);
-    expect(JSON.parse(cliOut).release_state).toBeDefined();
   });
 
   test("captures 2x preview screenshots into .80degrees/screenshots/ and includes binary PNGs in mountFiles + PRODUCT_TRUTH", async () => {

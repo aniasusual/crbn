@@ -323,7 +323,7 @@ export const BASELINE_COMPANY_AGENTS: AgentTemplatePackage[] = [
         required: false,
         purpose: "Generate Gemini AI story B-roll clips, scene stills, human TTS voiceover, and Lyria music via /api/media-proxy",
         options: [{ kind: "internal", provider: "80degrees", integration: "media-proxy" }],
-        setup_notes: "Auto-uses your connected Google/Gemini API key; Yellow-Gate bounded by daily_media_cap_usd"
+        setup_notes: "Auto-uses your connected Google/Gemini API key under Yellow-Gate governance"
       }
     ],
     instructionsPrompt: (projectName: string) =>

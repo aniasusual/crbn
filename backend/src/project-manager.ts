@@ -9,10 +9,49 @@ import { getAugmentedEnv } from "./runtime-env";
 import { TemplateService } from "./templates/template-service";
 import { telemetry } from "./telemetry-service";
 import { companyService, type CompanyInfo, type CompanyAgentSummary, type AgentaSessionHint } from "./company/company-service";
+import { cleanupProjectDeploySecrets } from "./deploy-credentials-service";
 export type { CompanyInfo, CompanyAgentSummary, AgentaSessionHint };
 export interface ProjectCreationProgress {
   phase: "scaffolding" | "git" | "dependencies" | "preview" | "ready";
   message: string;
+}
+
+export interface DnsRecordInstruction {
+  type: "A" | "AAAA" | "CNAME" | "TXT" | "ALIAS";
+  name: string;
+  value: string;
+  purpose?: "routing" | "verification" | "ssl";
+  verified?: boolean;
+}
+
+export interface CustomDomainRecord {
+  domain: string;
+  status: "active" | "pending_dns" | "pending_ssl" | "failed";
+  url: string;
+  dns_records?: DnsRecordInstruction[];
+  provider?: string;
+  verified_at?: string | null;
+}
+
+export interface DeploymentServiceRecord {
+  role: "frontend" | "backend" | "database" | "fullstack" | "mobile";
+  provider: string;
+  url?: string | null;
+  dashboard_url?: string | null;
+  project_id?: string | null;
+}
+
+export interface ProjectDeploymentInfo {
+  status: "live" | "failed";
+  live_url: string;
+  provider_url?: string | null;
+  backend_url?: string | null;
+  github_repo_url?: string | null;
+  services: DeploymentServiceRecord[];
+  custom_domain?: CustomDomainRecord | null;
+  deployed_commit?: string | null;
+  deployed_at: string;
+  notes?: string | null;
 }
 
 export interface ProjectInfo {
@@ -23,6 +62,7 @@ export interface ProjectInfo {
   reasoning_effort?: string;
   initial_prompt?: string;
   live_url?: string | null;
+  deployment?: ProjectDeploymentInfo | null;
   status: "running" | "stopped";
   port: number | null;
   backend_port: number | null;
@@ -282,6 +322,7 @@ export class ProjectManager {
       model: model || undefined,
       ...(cleanInitialPrompt ? { initial_prompt: cleanInitialPrompt } : {}),
       live_url: null,
+      deployment: null,
       status: livePort ? "running" : "stopped",
       port: livePort,
       backend_port: liveBackendPort,
@@ -332,6 +373,10 @@ export class ProjectManager {
           live_url:
             typeof meta.live_url === "string" && meta.live_url.trim()
               ? meta.live_url.trim()
+              : null,
+          deployment:
+            meta.deployment && typeof meta.deployment === "object" && !Array.isArray(meta.deployment)
+              ? (meta.deployment as ProjectDeploymentInfo)
               : null,
           status: live ? "running" : (this.devServerManager ? "stopped" : (meta.status ?? "stopped")),
           port: live ? live.port : (this.devServerManager ? null : (meta.port ?? null)),
@@ -439,6 +484,7 @@ export class ProjectManager {
           }
         } catch {}
       }
+      await cleanupProjectDeploySecrets(validatedName).catch(() => {});
     } finally {
       companyService.finishProjectDeletion(targetProjectPath);
     }
@@ -602,6 +648,7 @@ export class ProjectManager {
       reasoning_effort: project.reasoning_effort,
       ...(project.initial_prompt ? { initial_prompt: project.initial_prompt } : {}),
       ...(project.live_url !== undefined ? { live_url: project.live_url } : {}),
+      ...(project.deployment !== undefined ? { deployment: project.deployment } : {}),
       status: project.status,
       port: project.port,
       backend_port: project.backend_port ?? null,
@@ -659,6 +706,96 @@ export class ProjectManager {
     }
     return await this.updateMeta(name, { live_url: normalized });
   }
+  async saveDeployment(
+    name: string,
+    deployment: ProjectDeploymentInfo | null
+  ): Promise<ProjectInfo> {
+    if (!deployment) {
+      return await this.updateMeta(name, {
+        deployment: null,
+        live_url: null,
+      });
+    }
+
+    const normalizeOptionalUrl = (raw?: string | null): string | null => {
+      if (typeof raw !== "string" || !raw.trim()) return null;
+      const parsed = new URL(raw.trim());
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new Error(`Deployment URL must use http:// or https:// (got "${raw}")`);
+      }
+      return parsed.toString().replace(/\/$/, "");
+    };
+
+    const primaryUrl = normalizeOptionalUrl(deployment.live_url);
+    if (!primaryUrl) {
+      throw new Error("saveDeployment requires a valid http(s) live_url");
+    }
+
+    const cleanDomainHost = deployment.custom_domain
+      ? deployment.custom_domain.domain
+          .trim()
+          .toLowerCase()
+          .replace(/^https?:\/\//, "")
+          .replace(/\/.*$/, "")
+      : "";
+    const customDomain: CustomDomainRecord | null =
+      deployment.custom_domain && cleanDomainHost
+        ? {
+            domain: cleanDomainHost,
+            status: deployment.custom_domain.status,
+            url:
+              normalizeOptionalUrl(deployment.custom_domain.url) ||
+              `https://${cleanDomainHost}`,
+            ...(Array.isArray(deployment.custom_domain.dns_records)
+              ? { dns_records: deployment.custom_domain.dns_records }
+              : {}),
+            ...(deployment.custom_domain.provider
+              ? { provider: deployment.custom_domain.provider }
+              : {}),
+            ...(deployment.custom_domain.verified_at !== undefined
+              ? { verified_at: deployment.custom_domain.verified_at }
+              : {}),
+          }
+        : null;
+
+    const providerUrl = normalizeOptionalUrl(deployment.provider_url) || primaryUrl;
+    const effectiveLiveUrl =
+      customDomain && customDomain.status === "active" ? customDomain.url : providerUrl;
+
+    const normalizedDeployment: ProjectDeploymentInfo = {
+      status: deployment.status === "failed" ? "failed" : "live",
+      live_url: effectiveLiveUrl,
+      provider_url: providerUrl,
+      backend_url: normalizeOptionalUrl(deployment.backend_url),
+      github_repo_url: normalizeOptionalUrl(deployment.github_repo_url),
+      services: (Array.isArray(deployment.services) ? deployment.services : []).map((svc) => ({
+        role: svc.role,
+        provider: String(svc.provider || "custom").trim(),
+        url: normalizeOptionalUrl(svc.url),
+        dashboard_url: normalizeOptionalUrl(svc.dashboard_url),
+        project_id:
+          typeof svc.project_id === "string" && svc.project_id.trim()
+            ? svc.project_id.trim()
+            : null,
+      })),
+      custom_domain: customDomain,
+      deployed_commit:
+        typeof deployment.deployed_commit === "string" && deployment.deployed_commit.trim()
+          ? deployment.deployed_commit.trim()
+          : null,
+      deployed_at: deployment.deployed_at || new Date().toISOString(),
+      notes:
+        typeof deployment.notes === "string" && deployment.notes.trim()
+          ? deployment.notes.trim()
+          : null,
+    };
+
+    return await this.updateMeta(name, {
+      live_url: effectiveLiveUrl,
+      deployment: normalizedDeployment,
+    });
+  }
+
 
   async updateMeta(name: string, updates: Partial<ProjectInfo>): Promise<ProjectInfo> {
     const current = await this.getProject(name);

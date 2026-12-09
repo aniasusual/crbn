@@ -24,11 +24,13 @@ import {
 } from "./product-truth";
 import { readCachedProjectScreenshots } from "./preview-capture";
 import { readCompanyStateSidecar } from "./leads-service";
-import { getLocalProxyBearerToken } from "./crbn-gateway-sync";
-import { renderCliExecutable, renderPromptTemplate } from "../prompts/loader";
-
+import { renderPromptTemplate } from "../prompts/loader";
+import {
+  isCompanyToolAllowedForAgent,
+  resolveAgentAllowedDomainTools,
+} from "./company-tools-domain";
 export interface SyncableMountFile {
-  /** Workspace-relative path (e.g. "company/COMPANY.md", ".tools/bin/crbn-release") */
+  /** Workspace-relative path (e.g. "company/COMPANY.md") */
   path: string;
   content: string | Uint8Array;
   sha256: string;
@@ -60,7 +62,6 @@ export interface BuildProjectContextOptions {
   githubLiveUrl?: string | null;
   probeDeployment?: boolean;
   fetchImpl?: typeof fetch;
-  embedCliSecrets?: boolean;
 }
 
 const IGNORED_DIRS: Record<string, true> = {
@@ -350,244 +351,6 @@ async function walkProjectFiles(rootDir: string): Promise<WalkedFileEntry[]> {
   return await walkProjectFilesFs(rootDir);
 }
 
-function buildCompanyProxyCli(
-  scriptFileName: string,
-  headerComment: string,
-  projectName: string,
-  port: number,
-  options?: { embedSecrets?: boolean }
-): string {
-  const embeddedToken = options?.embedSecrets === false ? "" : getLocalProxyBearerToken();
-  return renderCliExecutable(scriptFileName, headerComment, {
-    port,
-    projectEncoded: encodeURIComponent(projectName),
-    embeddedToken,
-  });
-}
-
-export function buildReleaseCliScript(
-  projectName: string,
-  port: number,
-  options?: { embedSecrets?: boolean }
-): string {
-  return buildCompanyProxyCli(
-    "crbn-release.mjs",
-    "80degrees Release & GitHub Context CLI (.tools/bin/crbn-release)",
-    projectName,
-    port,
-    options
-  );
-}
-
-export function buildEngineeringCliScript(
-  projectName: string,
-  port: number,
-  options?: { embedSecrets?: boolean }
-): string {
-  return buildCompanyProxyCli(
-    "crbn-engineering.mjs",
-    "80degrees Chief of Staff -> Local Engineering (pi-harness) Dispatch Bridge",
-    projectName,
-    port,
-    options
-  );
-}
-
-export function buildDemoCliScript(
-  projectName: string,
-  port: number,
-  options?: { embedSecrets?: boolean }
-): string {
-  return buildCompanyProxyCli(
-    "crbn-demo.mjs",
-    "80degrees Live-App Demo Video & Inspector CLI (.tools/bin/crbn-demo)",
-    projectName,
-    port,
-    options
-  );
-}
-
-export function buildMediaCliScript(
-  projectName: string,
-  port: number,
-  options?: { embedSecrets?: boolean }
-): string {
-  return buildCompanyProxyCli(
-    "crbn-media.mjs",
-    "80degrees Branded Creative Engine CLI (.tools/bin/crbn-media)",
-    projectName,
-    port,
-    options
-  );
-}
-
-export function buildResearchCliScript(
-  projectName: string,
-  port: number,
-  options?: { embedSecrets?: boolean }
-): string {
-  return buildCompanyProxyCli(
-    "crbn-research.mjs",
-    "80degrees Social, Competitor Ad Library & SEO/GEO Research CLI (.tools/bin/crbn-research)",
-    projectName,
-    port,
-    options
-  );
-}
-
-export function buildLeadsCliScript(
-  projectName: string,
-  port: number,
-  options?: { embedSecrets?: boolean }
-): string {
-  return buildCompanyProxyCli(
-    "crbn-leads.mjs",
-    "80degrees Deduplicated ICP Leads CLI (.tools/bin/crbn-leads)",
-    projectName,
-    port,
-    options
-  );
-}
-
-export const ALL_MANAGED_CLI_TOOL_PATHS = [
-  ".tools/bin/blackboard",
-  ".tools/bin/crbn-release",
-  ".tools/bin/crbn-engineering",
-  ".tools/bin/crbn-demo",
-  ".tools/bin/crbn-media",
-  ".tools/bin/crbn-research",
-  ".tools/bin/crbn-leads",
-] as const;
-
-const ROLE_ALLOWED_CLI_TOOLS: Record<string, readonly string[]> = {
-  ops: [
-    ".tools/bin/blackboard",
-    ".tools/bin/crbn-release",
-    ".tools/bin/crbn-engineering",
-    ".tools/bin/crbn-research",
-  ],
-  product: [
-    ".tools/bin/blackboard",
-    ".tools/bin/crbn-engineering",
-    ".tools/bin/crbn-research",
-  ],
-  growth: [
-    ".tools/bin/blackboard",
-    ".tools/bin/crbn-release",
-    ".tools/bin/crbn-engineering",
-    ".tools/bin/crbn-demo",
-    ".tools/bin/crbn-media",
-    ".tools/bin/crbn-research",
-    ".tools/bin/crbn-leads",
-  ],
-  sales: [
-    ".tools/bin/blackboard",
-    ".tools/bin/crbn-research",
-    ".tools/bin/crbn-leads",
-  ],
-  support: [
-    ".tools/bin/blackboard",
-    ".tools/bin/crbn-engineering",
-  ],
-  finance: [".tools/bin/blackboard"],
-  qa: [
-    ".tools/bin/blackboard",
-    ".tools/bin/crbn-engineering",
-    ".tools/bin/crbn-demo",
-  ],
-  copywriter: [".tools/bin/blackboard"],
-  creative: [
-    ".tools/bin/blackboard",
-    ".tools/bin/crbn-demo",
-    ".tools/bin/crbn-media",
-  ],
-  changelog: [".tools/bin/blackboard", ".tools/bin/crbn-release"],
-};
-
-/**
- * Least-privilege filter: mounts only the `.tools/bin/*` CLI binaries permitted
- * for a given agent role so Tier-2 and non-engineering agents cannot call out-of-scope CLIs.
- */
-export function getAllowedCliToolPathsForRole(agentRole?: string | null): readonly string[] {
-  const raw = (agentRole || "").trim().toLowerCase();
-  const canonical = ROLE_ALIASES[raw] || raw;
-  if (
-    canonical === "founder" ||
-    canonical === "human" ||
-    canonical === "admin" ||
-    canonical === "engineering"
-  ) {
-    return ALL_MANAGED_CLI_TOOL_PATHS;
-  }
-  return ROLE_ALLOWED_CLI_TOOLS[canonical] || [".tools/bin/blackboard"];
-}
-
-export function isCliToolAllowedForRole(
-  toolNameOrPath: string,
-  agentRole?: string | null
-): boolean {
-  const baseName = path.posix.basename(toolNameOrPath.trim().replace(/\\/g, "/"));
-  if (!baseName) return false;
-  const canonicalMountPath = `.tools/bin/${baseName}`;
-  if (!(ALL_MANAGED_CLI_TOOL_PATHS as readonly string[]).includes(canonicalMountPath)) {
-    return true;
-  }
-  return getAllowedCliToolPathsForRole(agentRole).includes(canonicalMountPath);
-}
-
-export function filterMountFilesForAgentRole(
-  mountFiles: SyncableMountFile[],
-  agentRole?: string
-): SyncableMountFile[] {
-  const allowedSet = new Set<string>(getAllowedCliToolPathsForRole(agentRole));
-  return mountFiles.filter((f) => {
-    if (!f.path.startsWith(".tools/bin/")) return true;
-    return allowedSet.has(f.path);
-  });
-}
-
-export interface BlackboardCliOptions {
-  selfRole?: string;
-  selfAgentId?: string;
-  selfAgentName?: string;
-  roleUuidMap?: Record<string, string>;
-  embedSecrets?: boolean;
-}
-
-export function buildBlackboardCliScript(
-  projectName: string,
-  port: number,
-  projId: string,
-  authHeader: string,
-  options?: BlackboardCliOptions
-): SyncableMountFile {
-  const selfRole = options?.selfRole || "";
-  const selfAgentId = options?.selfAgentId || "";
-  const selfAgentName = options?.selfAgentName || "";
-  const roleUuidMap = options?.roleUuidMap || {};
-  const embedSecrets = options?.embedSecrets !== false;
-  const embeddedAuthHeader = embedSecrets ? authHeader : "";
-  const embeddedProxyToken = embedSecrets ? getLocalProxyBearerToken() : "";
-
-  const script = renderCliExecutable(
-    "blackboard.mjs",
-    "80degrees Multi-Agent Blackboard CLI (.tools/bin/blackboard)",
-    {
-      projId,
-      projectName,
-      port,
-      embeddedAuthHeader,
-      embeddedProxyToken,
-      selfRole,
-      selfAgentId,
-      selfAgentName,
-      roleUuidMap,
-      roleAliases: ROLE_ALIASES,
-      localEngUuid: LOCAL_ENGINEERING_UUID,
-    }
-  );
-  return makeMountFile(".tools/bin/blackboard", script);
-}
 
 const GENERATED_SYSTEM_EXACT_MOUNT_PATHS_LOWER: Record<string, true> = {
   "product_truth.json": true,
@@ -922,14 +685,6 @@ export async function buildProjectContextBundle(
     departmentLines,
   })}\n`;
 
-  const activePort = Number(process.env.BACKEND_PORT || process.env.PORT || 8000);
-  const cliOpts = { embedSecrets: options?.embedCliSecrets !== false };
-  const releaseBridgeContent = buildReleaseCliScript(projectName, activePort, cliOpts);
-  const engBridgeContent = buildEngineeringCliScript(projectName, activePort, cliOpts);
-  const demoBridgeContent = buildDemoCliScript(projectName, activePort, cliOpts);
-  const mediaBridgeContent = buildMediaCliScript(projectName, activePort, cliOpts);
-  const researchBridgeContent = buildResearchCliScript(projectName, activePort, cliOpts);
-  const leadsBridgeContent = buildLeadsCliScript(projectName, activePort, cliOpts);
   const syncedLeadsSnapshot: SyncableMountFile[] =
     companyStateSidecar && companyStateSidecar.leads.length > 0
       ? [makeMountFile("company/artifacts/sales/leads.json", JSON.stringify(companyStateSidecar.leads, null, 2))]
@@ -938,12 +693,6 @@ export async function buildProjectContextBundle(
   const mountFiles: SyncableMountFile[] = [
     makeMountFile("company/PRODUCT_TRUTH.json", JSON.stringify(productTruth, null, 2)),
     makeMountFile("company/COMPANY.md", companyMd),
-    makeMountFile(".tools/bin/crbn-release", releaseBridgeContent),
-    makeMountFile(".tools/bin/crbn-engineering", engBridgeContent),
-    makeMountFile(".tools/bin/crbn-demo", demoBridgeContent),
-    makeMountFile(".tools/bin/crbn-media", mediaBridgeContent),
-    makeMountFile(".tools/bin/crbn-research", researchBridgeContent),
-    makeMountFile(".tools/bin/crbn-leads", leadsBridgeContent),
     ...syncedLeadsSnapshot,
     ...syncedScreenshotFiles,
   ];
@@ -1000,38 +749,38 @@ function buildBlackboardSectionForRole(
   const approvalActions = ROLE_ALLOWED_APPROVAL_ACTIONS[canonicalAgentId];
   const lines: string[] = [];
   if (isCoordinator) {
-    if (!primaryInstructions.includes("blackboard briefing")) {
-      lines.push("- `.tools/bin/blackboard briefing` — Situational summary & active counts");
+    if (!primaryInstructions.includes('action: "briefing"')) {
+      lines.push('- `blackboard({ action: "briefing" })` — Situational summary & active counts');
     }
     lines.push(
-      "- `.tools/bin/blackboard agents` — Active company agents & IDs",
-      "- `.tools/bin/blackboard tasks [status]` — List Kanban tasks"
+      '- `blackboard({ action: "agents" })` — Active company agents & IDs',
+      '- `blackboard({ action: "tasks", status })` — List Kanban tasks'
     );
   }
-  if (!primaryInstructions.includes("blackboard task-create")) {
+  if (!primaryInstructions.includes('action: "task_create"')) {
     lines.push(
-      '- `.tools/bin/blackboard task-create "<title>" "<desc>" [low|medium|high|urgent] [dep_uuid_csv] [assignee]`'
+      '- `blackboard({ action: "task_create", title, description, priority, dependencies, assignee })`'
     );
   }
-  if (!primaryInstructions.includes("blackboard task-update")) {
+  if (!primaryInstructions.includes('action: "task_update"')) {
     lines.push(
-      "- `.tools/bin/blackboard task-update <task_id> <backlog|in_progress|review|done|blocked> [commit_hash]`"
+      '- `blackboard({ action: "task_update", taskId, status, commitHash })`'
     );
   }
-  if (!primaryInstructions.includes("blackboard artifact-create")) {
+  if (!primaryInstructions.includes('action: "artifact_create"')) {
     lines.push(
-      '- `.tools/bin/blackboard artifact-create <bug_reproduction|live_url|launch_kit|research|git_milestone|generic> "<title>" \'<json>\' [task_id]` (or call the structured `blackboard` tool directly; list with `artifacts [type]`)'
+      '- `blackboard({ action: "artifact_create", type, title, data, taskId })` (list via `action: "artifacts"`)'
     );
-  } else if (!primaryInstructions.includes("blackboard artifacts")) {
-    lines.push("- `.tools/bin/blackboard artifacts [type]` — List existing Blackboard artifacts");
+  } else if (!primaryInstructions.includes('action: "artifacts"')) {
+    lines.push('- `blackboard({ action: "artifacts", type })` — List existing Blackboard artifacts');
   }
-  if (approvalActions && !primaryInstructions.includes("blackboard approval-request")) {
+  if (approvalActions && !primaryInstructions.includes('action: "approval_request"')) {
     lines.push(
-      `- \`.tools/bin/blackboard approval-request <${approvalActions}> '<json>' [task_id]\``
+      `- \`blackboard({ action: "approval_request", actionType: "${approvalActions}", payload, taskId })\``
     );
   }
   return lines.length > 0
-    ? `## Blackboard CLI (\`.tools/bin/blackboard\`)\n${lines.join("\n")}`
+    ? `## Blackboard Tool (\`blackboard\`)\n${lines.join("\n")}`
     : "";
 }
 
@@ -1051,7 +800,8 @@ export function mergeCompanyContextIntoAgentsMd(
   },
   bundle: ProjectContextBundle,
   existingAgentsMd?: string,
-  attachedSubagents?: AttachedSubagentSummary[]
+  attachedSubagents?: AttachedSubagentSummary[],
+  workspaceTools?: readonly string[]
 ): string {
   const canonicalAgentId =
     ROLE_ALIASES[agent.id.trim().toLowerCase()] || agent.id.trim().toLowerCase();
@@ -1081,7 +831,7 @@ export function mergeCompanyContextIntoAgentsMd(
   const rawPrimary = strippedExisting || defaultRolePrompt;
   const primaryInstructions = rawPrimary.replace(
     /- \*\*Direct Subagent Delegation \(Immediate Execution\)\*\*:[^\n]*/g,
-    "- **Direct Subagent Delegation (When Attached)**: Only invoke or claim specialist Subagents that are explicitly present in your current tool list; if none are attached, execute directly with your own tools or coordinate via `.tools/bin/blackboard`."
+    "- **Direct Subagent Delegation (When Attached)**: Only invoke or claim specialist Subagents that are explicitly present in your current tool list; if none are attached, execute directly with your own tools or coordinate via the `blackboard` tool."
   );
 
   const meaningfulPrompts = bundle.recentPrompts.filter(
@@ -1171,12 +921,21 @@ export function mergeCompanyContextIntoAgentsMd(
     projectMetaLines.push(`- **Founder Prompt**: "${truncateContextLine(bundle.initialPrompt)}"`);
   }
 
+  const effectiveTools = resolveAgentAllowedDomainTools(
+    canonicalAgentId,
+    workspaceTools
+  );
+
   const identityPayload = JSON.stringify({
     project: bundle.projectName,
     role: agent.id,
     workflowId: agent.workflowId || "",
     name: agent.name,
+    tools: effectiveTools,
   });
+
+  const hasTool = (toolName: Parameters<typeof isCompanyToolAllowedForAgent>[0]): boolean =>
+    effectiveTools.includes(toolName);
 
   const authorizedTools: string[] = [
     `- \`company/PRODUCT_TRUTH.json\`: Ground truth (stage,${
@@ -1189,54 +948,45 @@ export function mergeCompanyContextIntoAgentsMd(
     );
   }
   if (
-    isCliToolAllowedForRole("crbn-release", canonicalAgentId) &&
-    canonicalAgentId === "changelog" &&
-    !primaryInstructions.includes(".tools/bin/crbn-release")
+    hasTool("crbn_engineering") &&
+    !primaryInstructions.includes("crbn_engineering")
   ) {
     authorizedTools.push(
-      `- \`.tools/bin/crbn-release context\`: Release watermark, tags, unreleased commits, and GitHub releases/PRs.`
-    );
-  }
-  if (canonicalAgentId === "ops" && !primaryInstructions.includes(".tools/bin/crbn-engineering")) {
-    authorizedTools.push(
-      `- \`.tools/bin/crbn-engineering "<coding task>" [task_uuid]\`: Dispatch coding work to the local Engineering Agent (\`omp\`).`
+      `- \`crbn_engineering({ prompt, taskId })\`: Dispatch coding work to the local Engineering Agent.`
     );
   }
   if (
-    isCliToolAllowedForRole("crbn-demo", canonicalAgentId) &&
-    !primaryInstructions.includes(".tools/bin/crbn-demo")
+    hasTool("crbn_demo") &&
+    !primaryInstructions.includes("crbn_demo")
   ) {
     authorizedTools.push(
-      `- \`.tools/bin/crbn-demo <inspect|record|screenshot|check-preview> --route <path> --aspect <16:9|9:16> --out <company/artifacts/growth/...>\`: Inspect live DOM, capture screenshots, or record demo \`.mp4\` videos.`
+      `- \`crbn_demo({ op: "inspect" | "screenshot" | "record" | "check_preview", route, aspect, out })\`: Inspect live DOM, capture screenshots, or record demo \`.mp4\` videos.`
     );
   }
   if (
-    isCliToolAllowedForRole("crbn-media", canonicalAgentId) &&
-    !primaryInstructions.includes(".tools/bin/crbn-media")
+    hasTool("crbn_media") &&
+    !primaryInstructions.includes("crbn_media")
   ) {
     authorizedTools.push(
-      `- \`.tools/bin/crbn-media <card|carousel|tts|bg-image> --spec '<json>' --out <company/artifacts/growth/...>\`: Render branded social cards, 4:5 PNG/PDF carousels, thumbnails, and \`og:image\` graphics.`
+      `- \`crbn_media({ op: "card" | "carousel" | "tts" | "music" | "bg_image" | "ai_clip" | "compose", spec, out })\`: Render branded social cards, 4:5 PNG/PDF carousels, audio, and story videos.`
     );
   }
   if (
-    isCliToolAllowedForRole("crbn-research", canonicalAgentId) &&
-    canonicalAgentId !== "ops" &&
-    !primaryInstructions.includes(".tools/bin/crbn-research")
+    hasTool("crbn_research") &&
+    !primaryInstructions.includes("crbn_research")
   ) {
     authorizedTools.push(
-      `- \`.tools/bin/crbn-research <reddit|hn|youtube|producthunt|ad-library|serp|seo-audit> "<query>" [--limit N] [--min-days 30]\`: Cited buyer-pain, ad-library, and SEO/GEO research.`
+      `- \`crbn_research({ source: "teardown" | "diff" | "evidence" | "content" | "reddit" | "hn" | "youtube" | "producthunt" | "ad_library" | "serp", query, url })\`: Cited competitor teardowns, ad-library, and Reddit/HN/YouTube/SERP research.`
     );
   }
   if (
-    isCliToolAllowedForRole("crbn-leads", canonicalAgentId) &&
-    canonicalAgentId === "sales" &&
-    !primaryInstructions.includes(".tools/bin/crbn-leads")
+    hasTool("crbn_leads") &&
+    !primaryInstructions.includes("crbn_leads")
   ) {
     authorizedTools.push(
-      `- \`.tools/bin/crbn-leads <discover|enrich|list|upsert|sync-crm> ...\`: Discover, enrich, and manage deduplicated ICP leads.`
+      `- \`crbn_leads({ action: "discover" | "enrich" | "list" | "upsert" | "suppress", ... })\`: Discover, enrich, and manage deduplicated ICP leads in the Sales Pipeline.`
     );
   }
-
   const workspaceGuidanceBlock = renderPromptTemplate("runtime/workspace-context.md", {
     identityPayload,
     subagentSection,

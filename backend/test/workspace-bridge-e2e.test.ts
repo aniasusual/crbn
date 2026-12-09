@@ -306,7 +306,6 @@ describe("End-to-End Unified Workspace Bridge (Local Executor + Cloud WebSocket 
         "crbn_engineering",
         "crbn_leads",
         "crbn_media",
-        "crbn_release",
         "crbn_research",
         "edit",
         "find",
@@ -393,37 +392,6 @@ describe("End-to-End Unified Workspace Bridge (Local Executor + Cloud WebSocket 
       expect(JSON.parse(bashRes.content[0]?.text || "{}").product_name.toLowerCase()).toBe(
         "chairpulse"
       );
-
-      // Verify virtual `.tools/bin` ls, bash `.tools/bin` directory resolution, `read` CLI guidance, and `--help` across all 7 CLIs
-      const lsToolsRoot = await registeredTools.get("ls")!.execute("call-tools-root", {
-        path: ".tools",
-      });
-      expect(lsToolsRoot.content[0]?.text).toBe("bin/");
-      const lsToolsBin = await registeredTools.get("ls")!.execute("call-tools-bin", {
-        path: ".tools/bin",
-      });
-      expect(lsToolsBin.content[0]?.text).toContain("blackboard");
-      expect(lsToolsBin.content[0]?.text).toContain("crbn-research");
-
-      const bashLsToolsBin = await registeredTools.get("bash")!.execute("call-bash-tools-bin", {
-        command: "ls -la .tools/bin",
-      });
-      expect(bashLsToolsBin.content[0]?.text).toContain("blackboard");
-
-      for (const cli of [
-        "blackboard",
-        "crbn-leads",
-        "crbn-research",
-        "crbn-demo",
-        "crbn-media",
-        "crbn-release",
-        "crbn-engineering",
-      ]) {
-        const helpRes = await registeredTools.get("bash")!.execute(`call-help-${cli}`, {
-          command: `.tools/bin/${cli} --help`,
-        });
-        expect(helpRes.content[0]?.text).toContain("Usage:");
-      }
 
       // 6. Disconnect laptop -> next call immediately fast-fails offline again
       tunnelManager.disconnectProject(workspaceDir);

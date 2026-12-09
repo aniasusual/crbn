@@ -1532,7 +1532,6 @@ describe("Deep Rigorous Verification: Live Docker Agenta Stack + WebSocket Tunne
       expect(toolsA.sort()).toEqual([
         "bash",
         "blackboard",
-        "crbn_release",
         "edit",
         "find",
         "get_current_session",

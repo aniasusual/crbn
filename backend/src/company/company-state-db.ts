@@ -60,14 +60,6 @@ function initSchema(db: Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_spend_date ON spend_ledger(date, timestamp ASC);
 
-    CREATE TABLE IF NOT EXISTS circuit_breakers (
-      date TEXT PRIMARY KEY,
-      tripped_at TEXT NOT NULL,
-      total_usd REAL NOT NULL,
-      daily_cap_usd REAL NOT NULL,
-      paused_schedule_ids_json TEXT NOT NULL
-    );
-
     CREATE TABLE IF NOT EXISTS company_events (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       id TEXT UNIQUE NOT NULL,
@@ -196,25 +188,6 @@ function migrateLegacyJsonIfNeeded(db: Database, rootAbs: string): void {
             }
           }
 
-          // 3. Circuit breakers
-          if (obj.circuitBreakerByDay && typeof obj.circuitBreakerByDay === "object" && !Array.isArray(obj.circuitBreakerByDay)) {
-            const stmt = db.prepare(`
-              INSERT OR REPLACE INTO circuit_breakers (date, tripped_at, total_usd, daily_cap_usd, paused_schedule_ids_json)
-              VALUES (?, ?, ?, ?, ?)
-            `);
-            for (const [dateKey, val] of Object.entries(obj.circuitBreakerByDay as Record<string, unknown>)) {
-              if (!val || typeof val !== "object") continue;
-              const b = val as Record<string, unknown>;
-              stmt.run(
-                dateKey,
-                typeof b.tripped_at === "string" ? b.tripped_at : now,
-                typeof b.total_usd === "number" ? b.total_usd : 0,
-                typeof b.daily_cap_usd === "number" ? b.daily_cap_usd : 20,
-                JSON.stringify(Array.isArray(b.pausedScheduleIds) ? b.pausedScheduleIds : [])
-              );
-            }
-          }
-
           // 4. Company events & dead letters
           if (Array.isArray(obj.companyEvents)) {
             const stmt = db.prepare(`
@@ -281,7 +254,6 @@ function migrateLegacyJsonIfNeeded(db: Database, rootAbs: string): void {
             "updated_at",
             "leads",
             "spendLedger",
-            "circuitBreakerByDay",
             "companyEvents",
             "deadLetterEvents",
             "adCampaigns",
@@ -541,12 +513,6 @@ export interface DbSpendRow {
   timestamp: string;
 }
 
-export interface DbCircuitBreakerRow {
-  tripped_at: string;
-  total_usd: number;
-  daily_cap_usd: number;
-  pausedScheduleIds: string[];
-}
 
 export function dbInsertSpendRow(
   projectPath: string,
@@ -628,58 +594,6 @@ export function dbGetAllSpendRows(projectPath: string): DbSpendRow[] {
     ...(typeof r.detail === "string" ? { detail: r.detail } : {}),
     timestamp: r.timestamp,
   }));
-}
-
-export function dbGetCircuitBreakerForDate(
-  projectPath: string,
-  date: string
-): DbCircuitBreakerRow | null {
-  const db = getCompanyStateDb(projectPath);
-  const row = db
-    .query<{
-      tripped_at: string;
-      total_usd: number;
-      daily_cap_usd: number;
-      paused_schedule_ids_json: string;
-    }, [string]>(
-      "SELECT tripped_at, total_usd, daily_cap_usd, paused_schedule_ids_json FROM circuit_breakers WHERE date = ?"
-    )
-    .get(date);
-  if (!row) return null;
-  let pausedScheduleIds: string[] = [];
-  try {
-    const parsed = JSON.parse(row.paused_schedule_ids_json);
-    if (Array.isArray(parsed)) pausedScheduleIds = parsed.filter((x): x is string => typeof x === "string");
-  } catch {}
-  return {
-    tripped_at: row.tripped_at,
-    total_usd: row.total_usd,
-    daily_cap_usd: row.daily_cap_usd,
-    pausedScheduleIds,
-  };
-}
-
-export function dbUpsertCircuitBreakerForDate(
-  projectPath: string,
-  date: string,
-  record: DbCircuitBreakerRow
-): void {
-  const db = getCompanyStateDb(projectPath);
-  db.prepare(`
-    INSERT INTO circuit_breakers (date, tripped_at, total_usd, daily_cap_usd, paused_schedule_ids_json)
-    VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(date) DO UPDATE SET
-      tripped_at = excluded.tripped_at,
-      total_usd = excluded.total_usd,
-      daily_cap_usd = excluded.daily_cap_usd,
-      paused_schedule_ids_json = excluded.paused_schedule_ids_json
-  `).run(
-    date,
-    record.tripped_at,
-    record.total_usd,
-    record.daily_cap_usd,
-    JSON.stringify(record.pausedScheduleIds)
-  );
 }
 
 // ============================================================================

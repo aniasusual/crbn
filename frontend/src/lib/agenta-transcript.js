@@ -799,11 +799,19 @@ export function buildTurnViewModels(
       }
     }
 
-    const turnRow = meta.turnId ? turnsById.get(meta.turnId) : null;
+    const normTraceKey =
+      typeof meta.traceId === 'string' && meta.traceId
+        ? meta.traceId.replace(/-/g, '').toLowerCase()
+        : '';
+    const turnRow =
+      (meta.turnId && turnsById.get(meta.turnId)) ||
+      (meta.traceId && turnsById.get(meta.traceId)) ||
+      (normTraceKey && turnsById.get(normTraceKey)) ||
+      null;
     const prevUserMsg =
       i > 0 && messages[i - 1]?.role === 'user' ? messages[i - 1] : null;
     const prevUserMeta = isObj(prevUserMsg?.metadata) ? prevUserMsg.metadata : {};
-    const usage = normalizeUsageObject(meta.usage) || normalizeUsageObject(turnRow?.usage);
+    const usage = normalizeUsageObject(turnRow?.usage) || normalizeUsageObject(meta.usage);
     const durationMs = computeTurnDurationMs(turnRow);
     const runError = meta.runError || null;
     const stopped = Boolean(meta.stopped);

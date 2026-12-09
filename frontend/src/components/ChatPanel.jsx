@@ -5,8 +5,8 @@ import GitHubSyncModal from './GitHubSyncModal';
 import ChatMessage from './ChatMessage';
 import CommandApproval from './CommandApproval';
 import AskQuestionCard from './AskQuestionCard';
-import TodoCard from './TodoCard';
-import QueuedMessagesCard from './QueuedMessagesCard';
+import DeploymentCredentialCard from './DeploymentCredentialCard';
+import ComposerStatusHeader from './ComposerStatusHeader';
 import ModelSelector from './ModelSelector';
 import { findModelInCatalog } from './ReasoningEffortSelector';
 import ComposerAdvancedMenu from './ComposerAdvancedMenu';
@@ -238,6 +238,9 @@ export default function ChatPanel({
   onApproveCommand,
   onDenyCommand,
   pendingAsk = null,
+  pendingDeployCredential = null,
+  onSubmitDeployCredential = null,
+  onCancelDeployCredential = null,
   models = [],
   providers = [],
   selectedModel,
@@ -974,20 +977,24 @@ export default function ChatPanel({
   return (
     <div className={`chat-panel ${mode === 'plan' ? 'chat-panel--plan-mode' : 'chat-panel--build-mode'} ${isSessionsDrawerOpen ? 'chat-panel--drawer-open' : 'chat-panel--drawer-collapsed'}`}>
       <div className="chat-panel__mode-backdrop" aria-hidden="true" />
-      <SessionsDrawer
-        sessions={sessions}
-        activeSessionId={activeSessionId}
-        isOpen={isSessionsDrawerOpen}
-        onToggle={onToggleSessionsDrawer}
-        onCreateSession={onCreateSession}
-        onSwitchSession={onSwitchSession}
-        onDeleteSession={onDeleteSession}
-        onRenameSession={onRenameSession}
-        disabled={Boolean(isAgentRunning)}
-      />
       <div className="chat-panel__content-area">
         <div className="chat-panel__header">
           <div className="chat-panel__header-left">
+            <button
+              type="button"
+              className={`chat-panel__search-toggle-btn ${
+                isSessionsDrawerOpen ? 'chat-panel__search-toggle-btn--active' : ''
+              }`}
+              onClick={onToggleSessionsDrawer}
+              title={isSessionsDrawerOpen ? 'Hide sessions' : 'Show sessions'}
+              aria-label={isSessionsDrawerOpen ? 'Hide sessions' : 'Show sessions'}
+              aria-expanded={Boolean(isSessionsDrawerOpen)}
+            >
+              <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="3.5" />
+                <line x1="9" y1="3" x2="9" y2="21" />
+              </svg>
+            </button>
             {typeof onNavigateToAgent === 'function' ? (
               <AgentHierarchyDropdown
                 activeAgentId="engineering"
@@ -1037,8 +1044,20 @@ export default function ChatPanel({
               isAgentRunning={Boolean(isAgentRunning)}
             />
           </div>
-      </div>
-        <div className="chat-panel__window">
+        </div>
+        <div className="chat-panel__body-row">
+          <SessionsDrawer
+            sessions={sessions}
+            activeSessionId={activeSessionId}
+            isOpen={isSessionsDrawerOpen}
+            onToggle={onToggleSessionsDrawer}
+            onCreateSession={onCreateSession}
+            onSwitchSession={onSwitchSession}
+            onDeleteSession={onDeleteSession}
+            onRenameSession={onRenameSession}
+            disabled={Boolean(isAgentRunning)}
+          />
+          <div className="chat-panel__window">
       {/* Floating Apple-style Glassmorphic Chat Search Bar */}
       {isSearchOpen && (
         <div className="chat-panel__search-bar">
@@ -1242,12 +1261,6 @@ export default function ChatPanel({
       )}
 
 
-      <TodoCard
-        key={activeSessionId || 'default'}
-        phases={activeTodos?.phases || []}
-        hasOverlay={Boolean(pendingApproval || pendingPlanProposal || pendingAsk)}
-      />
-
       <CommandApproval
         request={pendingApproval}
         onApprove={onApproveCommand}
@@ -1265,11 +1278,11 @@ export default function ChatPanel({
         onSubmit={(id, payload) => onToolResponse?.(id, payload)}
         onChatInstead={(id) => onToolResponse?.(id, { kind: 'chat' })}
       />
-      <QueuedMessagesCard
-        items={queuedItems}
-        liveSteered={queuedMessages?.liveSteered || 0}
-        onRemove={onRemoveQueuedMessage}
-        hasOverlay={Boolean(pendingApproval || pendingPlanProposal || pendingAsk)}
+      <DeploymentCredentialCard
+        key={pendingDeployCredential?.id || 'none-cred'}
+        request={pendingDeployCredential}
+        onSubmit={onSubmitDeployCredential}
+        onCancel={onCancelDeployCredential}
       />
       {undoToast && (
         <div className="chat-panel__undo-toast">
@@ -1326,93 +1339,81 @@ export default function ChatPanel({
             if (e.target.files) addFiles(Array.from(e.target.files));
           }}
         />
-        {/* Plan Mode Active Banner: located ABOVE the agent status strip */}
-        {mode === 'plan' && (
-          <div className="chat-panel__plan-mode-banner">
-            <svg className="chat-panel__plan-mode-banner-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-              <polyline points="14 2 14 8 20 8"></polyline>
-              <line x1="16" y1="13" x2="8" y2="13"></line>
-              <line x1="16" y1="17" x2="8" y2="17"></line>
-            </svg>
-            <span className="chat-panel__plan-mode-banner-text">Plan mode active</span>
-          </div>
-        )}
-
-
-        {/* Status Strip above input box (Online, Offline, Generating, Awaiting, Done) */}
-        <div
-          className={`chat-panel__status-strip chat-panel__status-strip--${
-            !isConnected
-              ? 'offline'
-              : !selectedModel || !isModelReady
-              ? 'awaiting_human'
-              : agentStatus === 'generating'
-              ? 'generating'
-              : agentStatus === 'retrying'
-              ? 'retrying'
-              : agentStatus === 'awaiting_human'
-              ? 'awaiting_human'
-              : agentStatus === 'error'
-              ? 'error'
-              : agentStatus === 'done'
-              ? 'done'
-              : 'online'
-          }`}
-        >
-          <span className="chat-panel__status-strip-text">
-            {!isConnected
-              ? 'Agent is offline · Engine disconnected'
-              : !selectedModel || !isModelReady
-              ? 'No model selected · Choose a model to run this agent'
-              : agentStatus === 'generating'
-              ? 'Agent is generating...'
-              : agentStatus === 'retrying'
-              ? 'Agent is retrying...'
-              : agentStatus === 'awaiting_human'
-              ? 'Agent is awaiting human response'
-              : agentStatus === 'error'
-              ? 'Agent stopped · Error occurred'
-              : agentStatus === 'done'
-              ? 'Done'
-              : 'Agent is online'}
-          </span>
-          {!isConnected && onRefreshTab && (
-            <button
-              type="button"
-              className="chat-panel__reconnect-btn"
-              onClick={onRefreshTab}
-              title="Reconnect agent & reload project session"
-            >
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
-              </svg>
-              <span>Reconnect</span>
-            </button>
-          )}
-          {isConnected && (!selectedModel || !isModelReady) && (
-            <button
-              type="button"
-              className="chat-panel__reconnect-btn"
-              onClick={() => setIsModelSelectorOpen(true)}
-              title="Choose or connect a model"
-            >
-              <span>✦ Select model</span>
-            </button>
-          )}
-        </div>
-
-        {/* Attachment preview directly ABOVE the input box */}
-        {attachments && attachments.length > 0 && (
-          <div style={{ padding: '0 4px' }}>
-            <AttachmentRibbon attachments={attachments} onRemove={removeAttachment} />
-          </div>
-        )}
         <div
           className={`chat-panel__input-wrapper ${
             isDragging ? 'chat-panel__input-wrapper--dragging' : ''
           }`}
         >
+          <ComposerStatusHeader
+            key={activeSessionId || 'default'}
+            statusVariant={
+              !isConnected
+                ? 'offline'
+                : !selectedModel || !isModelReady
+                ? 'awaiting_human'
+                : agentStatus === 'generating'
+                ? 'generating'
+                : agentStatus === 'retrying'
+                ? 'retrying'
+                : agentStatus === 'awaiting_human'
+                ? 'awaiting_human'
+                : agentStatus === 'error'
+                ? 'error'
+                : agentStatus === 'done'
+                ? 'done'
+                : 'online'
+            }
+            statusText={
+              !isConnected
+                ? 'Agent is offline · Engine disconnected'
+                : !selectedModel || !isModelReady
+                ? 'No model selected'
+                : agentStatus === 'generating'
+                ? 'Agent is generating…'
+                : agentStatus === 'retrying'
+                ? 'Agent is retrying…'
+                : agentStatus === 'awaiting_human'
+                ? 'Awaiting human response'
+                : agentStatus === 'error'
+                ? 'Agent stopped · Error occurred'
+                : agentStatus === 'done'
+                ? 'Done'
+                : 'Agent is online'
+            }
+            action={
+              !isConnected && onRefreshTab
+                ? {
+                    label: 'Reconnect',
+                    title: 'Reconnect agent & reload project session',
+                    onClick: onRefreshTab,
+                  }
+                : isConnected && (!selectedModel || !isModelReady)
+                ? {
+                    label: '✦ Select model',
+                    title: 'Choose or connect a model',
+                    onClick: () => setIsModelSelectorOpen(true),
+                  }
+                : null
+            }
+            todoPhases={activeTodos?.phases || []}
+            queuedItems={(queuedItems || []).map((item, idx) => {
+              const isSteer = item.type === 'steering';
+              const isLiveSteered = isSteer && idx < (queuedMessages?.liveSteered || 0);
+              return {
+                id: `${item.type}-${idx}-${item.text.slice(0, 24)}`,
+                text: item.text,
+                badge: isSteer ? (isLiveSteered ? 'Sent' : 'Steer') : 'Next turn',
+                isSteer,
+                removable: Boolean(onRemoveQueuedMessage && !isLiveSteered),
+                onRemove: () => onRemoveQueuedMessage?.(item.text, item.type),
+              };
+            })}
+          />
+          {attachments && attachments.length > 0 && (
+            <div className="chat-panel__inline-attachments">
+              <AttachmentRibbon attachments={attachments} onRemove={removeAttachment} />
+            </div>
+          )}
           <EngineeringComposerAutocomplete
             trigger={activeTrigger}
             items={acItems}
@@ -1461,46 +1462,6 @@ export default function ChatPanel({
                   {activeShellSigil}
                 </span>
               )}
-              <button
-                type="button"
-                className="chat-panel__attach-btn"
-                onClick={openFilePicker}
-                title="Attach media or files"
-                aria-label="Attach files"
-              >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
-                </svg>
-              </button>
-
-              <button
-                type="button"
-                className="chat-panel__model-pill"
-                onClick={() => setIsModelSelectorOpen(true)}
-                title="Change active model"
-              >
-                <span className="chat-panel__model-pill-icon">✦</span>
-                <span className="chat-panel__model-name">
-                  {currentModelObj?.name || selectedModel || 'Select a model...'}
-                </span>
-                <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                  <polyline points="6 9 12 15 18 9"></polyline>
-                </svg>
-              </button>
-
-              <ComposerAdvancedMenu
-                variant="chat"
-                modelObj={currentModelObj}
-                models={models}
-                selectedModel={selectedModel}
-                selectedEffort={reasoningEffort}
-                onSelectEffort={onSelectReasoningEffort}
-                mcpCount={connectedMcpCount}
-                onOpenMcp={() => setIsMcpModalOpen(true)}
-                pluginsCount={activePluginsCount}
-                onOpenPlugins={() => setIsPluginsModalOpen(true)}
-              />
-
               <div className="chat-panel__mode-segmented" role="radiogroup" aria-label="Mode">
                 <button
                   type="button"
@@ -1532,14 +1493,51 @@ export default function ChatPanel({
                   <span>Plan</span>
                 </button>
               </div>
+
+              <button
+                type="button"
+                className="chat-panel__model-pill"
+                onClick={() => setIsModelSelectorOpen(true)}
+                title="Change active model"
+              >
+                <span className="chat-panel__model-pill-icon">✦</span>
+                <span className="chat-panel__model-name">
+                  {currentModelObj?.name || selectedModel || 'Select a model...'}
+                </span>
+                <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                  <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+              </button>
             </div>
 
             <div className="chat-panel__input-footer-right">
-              <span className="chat-panel__hint">
-                <kbd className="degrees-keycap">{isAgentRunning && (!input.trim() && attachments.length === 0) ? 'Esc' : '↵'}</kbd>
-              </span>
+              <button
+                type="button"
+                className="chat-panel__attach-btn"
+                onClick={openFilePicker}
+                title="Attach media or files"
+                aria-label="Attach files"
+              >
+                <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
+                </svg>
+              </button>
+
+              <ComposerAdvancedMenu
+                variant="chat"
+                modelObj={currentModelObj}
+                models={models}
+                selectedModel={selectedModel}
+                selectedEffort={reasoningEffort}
+                onSelectEffort={onSelectReasoningEffort}
+                mcpCount={connectedMcpCount}
+                onOpenMcp={() => setIsMcpModalOpen(true)}
+                pluginsCount={activePluginsCount}
+                onOpenPlugins={() => setIsPluginsModalOpen(true)}
+              />
+
               {isAgentRunning ? (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <div className="chat-panel__run-actions">
                   {(input.trim() || attachments.length > 0) && (
                     <button
                       type="submit"
@@ -1547,15 +1545,13 @@ export default function ChatPanel({
                       title="Queue message for next turn (↵)"
                       aria-label="Queue message"
                     >
-                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
-                        <line x1="8" y1="6" x2="21" y2="6"></line>
-                        <line x1="8" y1="12" x2="21" y2="12"></line>
-                        <line x1="8" y1="18" x2="21" y2="18"></line>
-                        <line x1="3" y1="6" x2="3.01" y2="6"></line>
-                        <line x1="3" y1="12" x2="3.01" y2="12"></line>
-                        <line x1="3" y1="18" x2="3.01" y2="18"></line>
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <line x1="2" y1="4" x2="11.5" y2="4" />
+                        <line x1="2" y1="8" x2="8.5" y2="8" />
+                        <line x1="2" y1="12" x2="8.5" y2="12" />
+                        <line x1="12.5" y1="8.5" x2="12.5" y2="13.5" />
+                        <line x1="10" y1="11" x2="15" y2="11" />
                       </svg>
-                      <span>Queue</span>
                     </button>
                   )}
                   <button
@@ -1566,7 +1562,6 @@ export default function ChatPanel({
                     aria-label="Stop agent"
                   >
                     <StopIcon />
-                    <span>Stop</span>
                   </button>
                 </div>
               ) : (
@@ -1575,6 +1570,7 @@ export default function ChatPanel({
                   className="chat-panel__send"
                   disabled={(!input.trim() && attachments.length === 0) || !isConnected}
                   title="Send message"
+                  aria-label="Send message"
                 >
                   <SendIcon />
                 </button>
@@ -1585,6 +1581,7 @@ export default function ChatPanel({
 
         <ContextGauge telemetry={contextTelemetry} />
       </form>
+          </div>
         </div>
 
       {/* Model Selector Modal */}

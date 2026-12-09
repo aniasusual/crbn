@@ -20,32 +20,27 @@
   color: var(--ink-3);
 }
 
-.sessions-drawer__count,
-.sessions-drawer__collapsed-badge {
+.sessions-drawer__count {
   color: var(--ink-2);
   background: var(--app-surface-card);
 }
 
-.sessions-drawer__new-btn,
-.sessions-drawer__collapsed-new-btn {
+.sessions-drawer__new-btn {
   background: var(--app-surface-card);
   color: var(--ink);
 }
 
-.sessions-drawer__new-btn:hover:not(:disabled),
-.sessions-drawer__collapsed-new-btn:hover:not(:disabled) {
+.sessions-drawer__new-btn:hover:not(:disabled) {
   background: var(--app-cta-bg);
   color: var(--app-cta-fg);
 }
 
 .sessions-drawer__toggle-btn,
-.sessions-drawer__expand-btn,
 .sessions-drawer__action-btn {
   color: var(--ink-3);
 }
 
 .sessions-drawer__toggle-btn:hover,
-.sessions-drawer__expand-btn:hover,
 .sessions-drawer__action-btn:hover {
   color: var(--ink);
   background: var(--app-surface-hover);
@@ -114,23 +109,14 @@
   color: var(--ink);
 }
 
-.chat-panel__dept-chip,
-.preview-sooth__meta-chip,
-.preview-sooth__top-chip-btn,
-.dept-stage__status-pill {
+.chat-panel__dept-chip {
   background: var(--app-surface-card);
   color: var(--ink);
 }
 
-.chat-panel__branch-chip,
-.preview-sooth__meta-chip--dim {
+.chat-panel__branch-chip {
   background: var(--app-surface);
   color: var(--ink-2);
-}
-
-.preview-sooth__top-chip-btn:hover {
-  background: var(--app-surface-hover);
-  color: var(--ink);
 }
 
 .dept-specialist-pill__initials {
@@ -196,28 +182,6 @@
   color: var(--red);
 }
 
-.chat-panel__status-strip--online,
-.chat-panel__status-strip--done {
-  background: var(--app-surface);
-  color: var(--ink-2);
-}
-
-.chat-panel__status-strip--generating {
-  background: var(--status-green-bg);
-  color: var(--status-green-fg);
-}
-
-.chat-panel__status-strip--awaiting_human,
-.chat-panel__status-strip--retrying {
-  background: var(--status-amber-bg);
-  color: var(--status-amber-fg);
-}
-
-.chat-panel__status-strip--offline,
-.chat-panel__status-strip--error {
-  background: var(--status-red-bg);
-  color: var(--status-red-fg);
-}
 
 .chat-panel__reconnect-btn {
   background: var(--app-surface-card);
@@ -269,14 +233,8 @@
 }
 
 .chat-panel__model-pill-icon,
-.crbn-adv-menu__trigger-icon,
 .crbn-effort__icon {
   color: var(--red);
-}
-
-.crbn-adv-menu__trigger-tag {
-  background: var(--app-surface-hover);
-  color: var(--ink);
 }
 
 .chat-panel__mode-segmented {
@@ -298,15 +256,6 @@
 }
 
 .chat-panel__mode-seg-btn--active-plan svg {
-  stroke: var(--red);
-}
-
-.chat-panel__plan-mode-banner {
-  background: var(--red-subtle);
-  color: var(--red);
-}
-
-.chat-panel__plan-mode-banner-icon {
   stroke: var(--red);
 }
 
@@ -593,36 +542,19 @@ omp-tool-view .tv-out,
   color: var(--ink-2);
 }
 
-/* Interactive Cards (Todo, Queue, Ask, Plan Proposal, Command Approval, Subagent) */
-.todo-card,
-.queue-card,
-.ask-card,
-.plan-proposal-card,
-.chat-msg__box--ask_human {
+/* Interactive Cards (Ask, Plan Proposal, Command Approval, Subagent) */
+.plan-proposal-card {
   background: var(--app-surface);
   color: var(--ink);
 }
 
-.todo-card__title,
-.queue-card__title,
-.ask-card__title,
 .plan-proposal-card__subtext {
   color: var(--ink-3);
 }
 
-.todo-card__preview-text,
-.todo-card__phase-name,
-.queue-card__item-text,
-.plan-proposal-card__heading,
-.ask-human__question-title,
-.ask-human__option-label {
+.plan-proposal-card__heading {
   color: var(--ink);
 }
-
-.todo-card__live-dot {
-  background: var(--red);
-}
-
 .command-approval-inline {
   background: var(--app-popover-bg);
   color: var(--ink);
@@ -647,7 +579,7 @@ omp-tool-view .tv-out,
 }
 
 /* ----------------------------------------------------------------------------
-   4. Preview Panel, Code Explorer & Floating Docks
+   4. Preview Panel, Code Explorer & Department Dock
    ---------------------------------------------------------------------------- */
 .preview-sooth {
   --sooth-bg: var(--paper);
@@ -658,55 +590,7 @@ omp-tool-view .tv-out,
   --sooth-fg-faint: var(--ink-soft);
 }
 
-.preview-sooth__badge-pill {
-  background: var(--app-popover-bg);
-  color: var(--ink-2);
-}
 
-.preview-sooth__badge-pill:hover {
-  background: var(--app-surface-hover);
-}
-
-.preview-sooth__badge-port {
-  color: var(--ink);
-}
-
-.preview-sooth__badge-port-sub {
-  color: var(--ink-3);
-}
-
-.magnetic-dock-container--glass {
-  background: var(--app-popover-bg);
-}
-
-.magnetic-dock-surface {
-  background: var(--app-surface-card);
-}
-
-.magnetic-dock-item:hover .magnetic-dock-surface {
-  background: var(--app-surface-hover);
-}
-
-.magnetic-dock-item--active .magnetic-dock-surface {
-  background: var(--app-surface-active);
-}
-
-.magnetic-dock-icon {
-  color: var(--ink-2);
-}
-
-.magnetic-dock-item:hover .magnetic-dock-icon,
-.magnetic-dock-item--active .magnetic-dock-icon {
-  color: var(--ink);
-}
-
-.magnetic-dock-active-dot,
-.dept-dock-item__active-dot {
-  background: var(--red);
-}
-
-.magnetic-dock-tooltip,
-.magnetic-dock-tooltip-arrow,
 .dept-dock-tooltip,
 .dept-dock-tooltip__arrow {
   background: var(--app-popover-bg);
@@ -723,133 +607,6 @@ omp-tool-view .tv-out,
 
 .dept-dock {
   background: var(--app-surface);
-}
-
-/* Code Explorer IDE */
-.code-ide {
-  color: var(--ink);
-}
-
-.code-ide__project-badge,
-.code-ide__subbar,
-.code-ide__status-bar {
-  color: var(--ink-3);
-}
-
-.code-ide__tool-btn,
-.code-ide__action-mini,
-.code-ide__tab,
-.code-ide__tree-node {
-  color: var(--ink-2);
-}
-
-.code-ide__tool-btn:hover,
-.code-ide__action-mini:hover,
-.code-ide__tab:hover,
-.code-ide__tree-node:hover {
-  background: var(--app-surface-hover);
-  color: var(--ink);
-}
-
-.code-ide__tab--active {
-  background: var(--app-surface-active) !important;
-  color: var(--ink) !important;
-}
-
-.code-ide__tree-node--active {
-  background: var(--red-subtle) !important;
-  color: var(--red) !important;
-}
-
-.code-ide__tree-node--active::before {
-  background: var(--red);
-}
-
-.code-ide__search-box {
-  background: var(--app-surface);
-}
-
-.code-ide__search-box:focus-within {
-  background: var(--app-surface-card);
-}
-
-.code-ide__search-input,
-.code-ide__crumb-current,
-.code-ide__pre {
-  color: var(--ink);
-}
-
-.code-ide__search-input::placeholder,
-.code-ide__gutter {
-  color: var(--ink-soft);
-}
-
-.code-ide__textarea {
-  caret-color: var(--red);
-}
-
-.code-ide__save-btn {
-  background: var(--app-surface-card);
-  color: var(--ink-2);
-}
-
-.code-ide__save-btn:hover {
-  background: var(--app-surface-hover);
-  color: var(--ink);
-}
-
-/* Warm-Paper Syntax Palette for Light & Evening Modes */
-:root[data-theme='light'] .code-ide__pre .token.comment,
-:root[data-theme='evening'] .code-ide__pre .token.comment {
-  color: var(--ink-soft);
-}
-
-:root[data-theme='light'] .code-ide__pre .token.punctuation,
-:root[data-theme='evening'] .code-ide__pre .token.punctuation {
-  color: var(--ink-3);
-}
-
-:root[data-theme='light'] .code-ide__pre .token.property,
-:root[data-theme='light'] .code-ide__pre .token.tag,
-:root[data-theme='light'] .code-ide__pre .token.boolean,
-:root[data-theme='light'] .code-ide__pre .token.number,
-:root[data-theme='light'] .code-ide__pre .token.constant,
-:root[data-theme='evening'] .code-ide__pre .token.property,
-:root[data-theme='evening'] .code-ide__pre .token.tag,
-:root[data-theme='evening'] .code-ide__pre .token.boolean,
-:root[data-theme='evening'] .code-ide__pre .token.number,
-:root[data-theme='evening'] .code-ide__pre .token.constant {
-  color: var(--red);
-}
-
-:root[data-theme='light'] .code-ide__pre .token.selector,
-:root[data-theme='light'] .code-ide__pre .token.attr-name,
-:root[data-theme='light'] .code-ide__pre .token.string,
-:root[data-theme='evening'] .code-ide__pre .token.selector,
-:root[data-theme='evening'] .code-ide__pre .token.attr-name,
-:root[data-theme='evening'] .code-ide__pre .token.string {
-  color: #2f6b3c;
-}
-
-:root[data-theme='light'] .code-ide__pre .token.keyword,
-:root[data-theme='light'] .code-ide__pre .token.atrule,
-:root[data-theme='evening'] .code-ide__pre .token.keyword,
-:root[data-theme='evening'] .code-ide__pre .token.atrule {
-  color: #5b3b8c;
-}
-
-:root[data-theme='light'] .code-ide__pre .token.function,
-:root[data-theme='light'] .code-ide__pre .token.class-name,
-:root[data-theme='evening'] .code-ide__pre .token.function,
-:root[data-theme='evening'] .code-ide__pre .token.class-name {
-  color: #8f4914;
-}
-
-:root[data-theme='light'] .code-ide__pre .token.operator,
-:root[data-theme='light'] .code-ide__pre .token.variable,
-:root[data-theme='evening'] .code-ide__pre .token.operator,
-:root[data-theme='evening'] .code-ide__pre .token.variable {
-  color: #1d5a7a;
 }
 
 /* ----------------------------------------------------------------------------
@@ -1139,7 +896,6 @@ omp-tool-view .tv-out,
   .sessions-drawer__filter-clear,
   .sessions-drawer__action-btn,
   .sessions-drawer__item--active .sessions-drawer__item-meta,
-  .sessions-drawer__expand-btn,
   .gh-connect-subtitle,
   .gh-connect-user-login,
   .gh-connect-profile-link,
@@ -1156,9 +912,6 @@ omp-tool-view .tv-out,
   .plugins-dialog-empty-desc,
   .plugins-form-desc,
   .plugins-mkt-suggestions-label,
-  .ask-card__title,
-  .ask-card__qindex,
-  .ask-card__option-desc,
   .mcp-dialog-subtitle,
   .mcp-dialog-empty-desc,
   .mcp-dialog-empty p,
@@ -1173,19 +926,6 @@ omp-tool-view .tv-out,
   .crbn-chat-menu__branch-icon,
   .crbn-chat-menu__branch-delete,
   .crbn-chat-menu__row-sub,
-  .preview-sooth__meta-chip--dim,
-  .preview-sooth__badge-port-sub,
-  .code-ide__tool-btn,
-  .code-ide__search-icon,
-  .code-ide__search-clear,
-  .code-ide__chevron,
-  .code-ide__node-action-btn,
-  .code-ide__tab-close,
-  .code-ide__subbar,
-  .code-ide__action-mini,
-  .code-ide__binary-meta,
-  .code-ide__empty-state,
-  .code-ide__status-bar,
   .gh-sync-parent-hint,
   .gh-sync-loading,
   .gh-sync-unauth-desc,
@@ -1203,9 +943,6 @@ omp-tool-view .tv-out,
   .degrees-prep-line-row--pending .degrees-prep-line-text,
   .attachment-ribbon__file-size,
   .attachment-ribbon__remove-chip-btn,
-  .queue-card__title,
-  .queue-card__chevron,
-  .queue-card__index,
   .shadcn-dialog-description,
   .shadcn-input-clear,
   .shadcn-item-description,
@@ -1225,10 +962,8 @@ omp-tool-view .tv-out,
   .chat-msg__chevron,
   .chat-msg__loader,
   .chat-msg__copy,
-  .ask-human__option-desc,
   .chat-msg__rewind-desc,
   .chat-msg__rewind-opt-desc,
-  .crbn-adv-menu__trigger-caret,
   .crbn-adv-menu__section-hint,
   .crbn-adv-menu__effort-pill,
   .crbn-adv-menu__row-sub,
@@ -1277,18 +1012,12 @@ omp-tool-view .tv-out,
   .dept-card__count,
   .dept-checklist__title--done,
   .dept-checklist__sub,
-  .dept-table th,
-  .todo-card__title,
-  .todo-card__chevron,
-  .todo-card__pindex,
-  .todo-card__task-label--done,
-  .todo-card__task-note {
+  .dept-table th {
   color: var(--ink-3);
   }
 
   .sessions-drawer__count,
   .plugin-tag--disabled,
-  .ask-card__chip,
   .mcp-status--disabled,
   .mcp-server-cmd,
   .mcp-preset-cmd,
@@ -1299,9 +1028,7 @@ omp-tool-view .tv-out,
   .apikey-item-env-badge,
   .apikey-badge-muted,
   .chat-panel__search-close-btn,
-  .models-locked-pill,
-  .todo-card__chip,
-  .todo-card__badge--dropped {
+  .models-locked-pill {
   background: var(--app-surface-card);
     color: var(--ink-3);
   }
@@ -1309,7 +1036,6 @@ omp-tool-view .tv-out,
   .sessions-drawer__new-btn,
   .sessions-drawer__toggle-btn:hover,
   .sessions-drawer__rename-input,
-  .sessions-drawer__collapsed-new-btn,
   .gh-connect-logo-badge,
   .gh-connect-help-text code,
   .plugins-dialog-reload-btn,
@@ -1321,8 +1047,6 @@ omp-tool-view .tv-out,
   .crbn-chat-menu__tree-btn,
   .crbn-chat-menu__branch-item:hover:not(.is-disabled),
   .crbn-chat-menu__row:hover:not(:disabled),
-  .code-ide__inline-input,
-  .code-ide__tab:hover,
   .gh-sync-icon-badge,
   .gh-sync-branch-badge,
   .gh-sync-select,
@@ -1343,10 +1067,8 @@ omp-tool-view .tv-out,
   .chat-msg__copy:hover,
   .chat-msg__debug-btn:hover,
   .chat-msg__branch-cancel-btn,
-  .ask-human__cancel-btn:hover,
   .compaction-divider__pill:hover,
   .chat-msg__rewind-cancel-btn,
-  .crbn-adv-menu__trigger-tag,
   .crbn-adv-menu__row:hover,
   .crbn-effort__item:hover,
   .omni-dialog-logo-badge,
@@ -1363,7 +1085,6 @@ omp-tool-view .tv-out,
   .chat-panel__empty-suggestion-pill:hover,
   .chat-panel__mcp-btn--active,
   .chat-panel__plugin-btn--active,
-  .chat-panel__plan-mode-banner,
   .models-filter-tab:hover,
   .models-provider-item:hover,
   .models-btn-outline,
@@ -1389,8 +1110,6 @@ omp-tool-view .tv-out,
   .ag-drive-tile,
   .ag-drive-code-editor,
   .ag-drive-csv-table th,
-  .dept-stage__status-pill,
-  .dept-stage__btn,
   .dept-artifact-link,
   .dept-markdown code {
   background: var(--app-surface-card);
@@ -1398,13 +1117,10 @@ omp-tool-view .tv-out,
   }
 
   .sessions-drawer__new-btn:hover:not(:disabled),
-  .sessions-drawer__collapsed-new-btn:hover:not(:disabled),
-  .magnetic-dock-active-dot,
   .gh-connect-primary-btn,
   .gh-connect-done-btn,
   .plugin-action-btn--primary,
   .plugins-dialog-btn--primary,
-  .ask-card__btn-submit,
   .mcp-dialog-btn--primary,
   .gh-sync-primary-btn,
   .gh-sync-primary-btn:hover:not(:disabled),
@@ -1413,8 +1129,6 @@ omp-tool-view .tv-out,
   .branch-tree__btn-switch:hover,
   .chat-msg__branch-submit-btn,
   .chat-msg__branch-submit-btn:hover:not(:disabled),
-  .ask-human__submit-btn,
-  .ask-human__submit-btn:hover:not(:disabled),
   .btn-approve,
   .btn-approve:hover,
   .omni-btn-primary,
@@ -1424,10 +1138,9 @@ omp-tool-view .tv-out,
   .plan-proposal-card__btn-send-refine,
   .plan-proposal-card__btn-send-refine:hover:not(:disabled),
   .apikey-btn-primary,
-  .chat-panel__send,
+  .chat-panel__send:not(.chat-panel__send--stop),
   .chat-panel__send:not(.chat-panel__send--stop):hover:not(:disabled),
   .models-btn-primary,
-  .dept-dock-item__active-dot,
   .dept-stage__btn--active {
   background: var(--app-cta-bg);
     color: var(--app-cta-fg);
@@ -1439,14 +1152,9 @@ omp-tool-view .tv-out,
   .sessions-drawer__item-meta,
   .plugins-search-input::placeholder,
   .plugins-form-input::placeholder,
-  .ask-card__other-input::placeholder,
   .mcp-form-input::placeholder,
   .mcp-form-textarea::placeholder,
   .crbn-chat-menu__row-right,
-  .code-ide__search-input::placeholder,
-  .code-ide__crumb-sep,
-  .code-ide__gutter,
-  .code-ide__empty-hint,
   .gh-sync-input::placeholder,
   .degrees-prep-line-row--pending .degrees-prep-line-state,
   .shadcn-input-search-icon,
@@ -1474,21 +1182,15 @@ omp-tool-view .tv-out,
   .plugins-search-input,
   .plugins-form-input,
   .plugins-form-select,
-  .ask-card,
-  .ask-card__other-input,
   .mcp-quick-command-input,
   .mcp-presets-search-input,
   .mcp-presets-cat-pill:hover,
   .mcp-form-input,
   .mcp-form-textarea,
-  .code-ide__tree-node:hover,
   .gh-sync-branch-tree-header:hover,
-  .queue-card,
   .shadcn-input,
   .chat-msg__box,
   .chat-msg__details,
-  .chat-msg__box--ask_human,
-  .ask-human__custom-input,
   .crbn-adv-menu__effort-pill:hover,
   .crbn-effort__pill,
   .omni-input,
@@ -1497,29 +1199,23 @@ omp-tool-view .tv-out,
   .plan-proposal-card,
   .apikey-search-input,
   .apikey-input,
-  .chat-panel__status-strip--done,
   .chat-panel__model-pill,
   .models-search-input,
   .models-provider-search-input,
   .models-input,
   .co-chat__bridge-card,
-  .ag-drive-tree-row:hover,
-  .todo-card {
+  .ag-drive-tree-row:hover {
   background: var(--app-surface);
     color: var(--ink);
   }
 
   .sessions-drawer__filter-input:focus,
-  .magnetic-dock-container--solid,
   .gh-connect-avatar,
   .gh-connect-input:focus,
   .plugins-dialog-header-icon,
   .plugins-search-input:focus,
   .plugin-card:hover,
   .plugins-form-input:focus,
-  .ask-card__option:hover,
-  .ask-card__radio-dot,
-  .ask-card__other-input:focus,
   .mcp-dialog-header-icon,
   .mcp-server-card:hover,
   .mcp-quick-command-input:focus,
@@ -1539,15 +1235,12 @@ omp-tool-view .tv-out,
   .ag-bb-select:focus,
   .ag-bb-filter-btn:hover,
   .crbn-chat-menu__divider,
-  .preview-sooth__badge-pill,
   .preview-sooth__calm-subtitle code,
   .preview-sooth__halo-ring,
-  .code-ide__search-box:focus-within,
   .gh-sync-input-prefix-wrap,
   .gh-sync-radio-card:hover,
   .gh-sync-branch-row--active,
   .degrees-prep-line-track,
-  .queue-card__item:hover,
   .shadcn-input:focus,
   .shadcn-item-card:hover,
   .shadcn-input-sm,
@@ -1557,9 +1250,6 @@ omp-tool-view .tv-out,
   .chat-msg__branch-field,
   .chat-msg--subagent-card .chat-msg__box:hover,
   .chat-msg--subagent-result .chat-msg__box:hover,
-  .ask-human__option-card:hover,
-  .ask-human__option-card--recommended,
-  .ask-human__custom-input:focus,
   .compaction-divider__line,
   .chat-msg__rewind-opt-card:hover,
   .chat-msg__rewind-opt-card--primary,
@@ -1585,11 +1275,8 @@ omp-tool-view .tv-out,
   .ag-chat-session-item.is-active,
   .ag-chat-icon-action:hover,
   .ag-dock-btn,
-  .ag-elicit-option:hover,
-  .ag-elicit-keycap,
   .ag-dock-input:focus,
   .ag-composer-staged-chip,
-  .dept-dock-item__running-ring,
   .co-mention-menu__item:hover,
   .co-mention-menu__item--active,
   .ag-spec-region-bar__icon-btn:hover,
@@ -1719,8 +1406,7 @@ omp-tool-view .tv-out,
   .ag-drive-tile:hover,
   .ag-drive-tile__preview,
   .ag-drive-context-menu__item:hover,
-  .ag-drive-context-menu__sep,
-  .todo-card__task:hover {
+  .ag-drive-context-menu__sep {
   background: var(--app-surface-card);
   }
 
@@ -1728,8 +1414,6 @@ omp-tool-view .tv-out,
   .sessions-drawer__item--active .sessions-drawer__item-title,
   .sessions-drawer__delete-confirm-text,
   .sessions-drawer__delete-ok-btn:hover,
-  .magnetic-dock-item:hover .magnetic-dock-icon,
-  .magnetic-dock-item--active .magnetic-dock-icon,
   .gh-connect-title,
   .gh-connect-user-name,
   .gh-connect-profile-link:hover,
@@ -1746,8 +1430,6 @@ omp-tool-view .tv-out,
   .plugin-card-name,
   .plugins-dialog-empty-title,
   .plugins-form-title,
-  .ask-card__question-text,
-  .ask-card__option-label,
   .mcp-dialog-title,
   .mcp-dialog-empty-title,
   .mcp-dialog-empty h4,
@@ -1763,11 +1445,6 @@ omp-tool-view .tv-out,
   .crbn-chat-menu__confirm-title,
   .crbn-chat-menu__confirm-danger:hover,
   .preview-deploy-notice__text,
-  .code-ide,
-  .code-ide__search-input,
-  .code-ide__crumb-current,
-  .code-ide__save-btn--dirty:hover,
-  .code-ide__pre,
   .gh-sync-title,
   .gh-sync-unauth-title,
   .gh-sync-info-title,
@@ -1781,8 +1458,6 @@ omp-tool-view .tv-out,
   .gh-sync-quick-link:hover,
   .degrees-prep-heading,
   .degrees-prep-line-row--active .degrees-prep-line-text,
-  .queue-card__header-toggle:hover .queue-card__chevron,
-  .queue-card__item-text,
   .shadcn-dialog-title,
   .shadcn-input-clear:hover,
   .shadcn-item-name,
@@ -1798,8 +1473,6 @@ omp-tool-view .tv-out,
   .chat-msg--assistant,
   .chat-msg__rewind-btn:hover,
   .chat-msg__branch-btn:hover,
-  .ask-human__question-title,
-  .ask-human__option-label,
   .compaction-divider__text,
   .chat-msg__rewind-title,
   .chat-msg__rewind-opt-title,
@@ -1870,25 +1543,16 @@ omp-tool-view .tv-out,
   .dept-table td,
   .dept-markdown,
   .dept-reader-title,
-  .dept-reader-body,
-  .todo-card__preview-text--active,
-  .todo-card__header-toggle:hover .todo-card__chevron,
-  .todo-card__phase-name,
-  .todo-card__task-label {
+  .dept-reader-body {
   color: var(--ink);
   }
 
   .sessions-drawer__item--active,
   .sessions-drawer__item--active:hover,
-  .magnetic-dock-item:hover .magnetic-dock-surface,
-  .magnetic-dock-separator,
-  .ask-card__option--selected,
-  .ask-card__option--selected:hover,
   .ln-toolbar-btn:hover,
   .ln-toolbar-btn.is-active,
   .ag-bb-btn--outline:hover:not(:disabled),
   .ag-bb-filter-btn--active,
-  .preview-sooth__badge-pill:hover,
   .gh-sync-select:focus,
   .gh-sync-input:focus,
   .gh-sync-radio-card--active,
@@ -1903,21 +1567,11 @@ omp-tool-view .tv-out,
   .models-card--selected:hover,
   .ag-chat-new-session-btn:hover,
   .ag-dock-btn:hover:not(:disabled),
-  .ag-adv-rail__item.is-active,
-  .todo-card__task--active,
-  .todo-card__task--active:hover {
+  .ag-adv-rail__item.is-active {
   background: var(--app-surface-hover);
   }
 
   .sessions-drawer__list::-webkit-scrollbar-thumb {
-  background: var(--app-surface-hover);
-  }
-
-  .code-ide__tree-list::-webkit-scrollbar-thumb {
-  background: var(--app-surface-hover);
-  }
-
-  .code-ide__code-scroll::-webkit-scrollbar-thumb {
   background: var(--app-surface-hover);
   }
 
@@ -1930,8 +1584,6 @@ omp-tool-view .tv-out,
   }
 
   .sessions-drawer__item:hover,
-  .magnetic-dock-container--glass,
-  .magnetic-dock-surface,
   .gh-connect-user-card,
   .gh-connect-stat-item,
   .gh-connect-tabs,
@@ -1939,7 +1591,6 @@ omp-tool-view .tv-out,
   .plugin-card,
   .plugins-dialog-empty,
   .plugins-form-card,
-  .ask-card__option,
   .mcp-dialog-empty,
   .mcp-server-card,
   .mcp-tool-item,
@@ -1954,7 +1605,6 @@ omp-tool-view .tv-out,
   .ag-bb-btn--outline,
   .ag-bb-filter-btn,
   .crbn-chat-menu__confirm,
-  .code-ide__search-box,
   .gh-sync-unauth-box,
   .gh-sync-info-banner,
   .gh-sync-radio-card,
@@ -1965,8 +1615,6 @@ omp-tool-view .tv-out,
   .gh-sync-stat-card,
   .gh-sync-last-commit,
   .degrees-prep-log-box,
-  .queue-card__header-toggle:hover,
-  .queue-card__item,
   .shadcn-item-card,
   .shadcn-tray,
   .shadcn-device-code-box,
@@ -1981,7 +1629,6 @@ omp-tool-view .tv-out,
   .chat-msg__box--thinking,
   .chat-msg--subagent-card .chat-msg__box,
   .chat-msg--subagent-result .chat-msg__box,
-  .ask-human__option-card,
   .compaction-divider__drawer,
   .chat-msg__rewind-opt-card,
   .command-box,
@@ -2017,7 +1664,6 @@ omp-tool-view .tv-out,
   .ag-turn-footer__btn:hover,
   .ag-dock-card,
   .ag-dock-card__kv-list,
-  .ag-elicit-option,
   .ag-dock-input,
   .ag-queue-row,
   .dept-dock,
@@ -2033,10 +1679,7 @@ omp-tool-view .tv-out,
   .ag-adv-revert-btn:hover,
   .ag-adv-banner,
   .ag-adv-tool-group__header,
-  .ag-drive-table__row:hover,
-  .todo-card__header-toggle:hover,
-  .todo-card__task,
-  .todo-card__task--done {
+  .ag-drive-table__row:hover {
   background: var(--app-surface);
   }
 
@@ -2049,7 +1692,6 @@ omp-tool-view .tv-out,
   }
 
   .sessions-drawer__item-title,
-  .magnetic-dock-icon,
   .gh-connect-loading,
   .gh-connect-tab,
   .gh-connect-cli-desc,
@@ -2061,9 +1703,6 @@ omp-tool-view .tv-out,
   .crbn-chat-menu__branch-item,
   .crbn-chat-menu__row:hover:not(:disabled) .crbn-chat-menu__row-right,
   .crbn-chat-menu__confirm-desc,
-  .code-ide__project-badge,
-  .code-ide__tree-node,
-  .code-ide__empty-title,
   .gh-sync-project-name,
   .gh-sync-parent-hint strong,
   .gh-sync-non-owner-desc,
@@ -2077,7 +1716,6 @@ omp-tool-view .tv-out,
   .degrees-prep-line-row--completed .degrees-prep-line-text,
   .degrees-prep-log-text,
   .attachment-ribbon__file-icon,
-  .queue-card__preview,
   .shadcn-link-button:hover,
   .shadcn-gcp-desc,
   .branch-tree__node-prompt,
@@ -2106,18 +1744,15 @@ omp-tool-view .tv-out,
   .ag-drive-pill-tab,
   .ag-drive-name-bar__label,
   .ag-drive-tree-row,
-  .dept-kpi-card__label,
-  .todo-card__preview-text {
+  .dept-kpi-card__label {
   color: var(--ink-2);
   }
 
   .sessions-drawer__action-btn:hover,
-  .sessions-drawer__expand-btn:hover,
   .gh-connect-tab--active,
   .gh-connect-cancel-btn:hover,
   .plugins-dialog-tab-badge,
   .plugins-mkt-suggestion-chip:hover,
-  .ask-card__btn-secondary:hover:not(:disabled),
   .mcp-dialog-tab-badge,
   .mcp-mode-btn:hover,
   .mcp-presets-cat-pill--active,
@@ -2127,16 +1762,9 @@ omp-tool-view .tv-out,
   .crbn-chat-menu__branch-item.is-active,
   .crbn-chat-menu__row:hover:not(:disabled) .crbn-chat-menu__row-icon,
   .crbn-chat-menu__confirm-cancel:hover,
-  .preview-sooth__top-chip-btn:hover,
-  .code-ide__tool-btn:hover,
-  .code-ide__save-btn:hover,
-  .code-ide__action-mini:hover,
   .gh-sync-active-tag,
-  .queue-card__badge--steer,
   .llm-debug-btn:hover,
   .chat-msg__user-file-chip,
-  .ask-human__badge-recommended,
-  .ask-human__other-btn:hover,
   .btn-deny:hover,
   .crbn-adv-menu__trigger:hover,
   .crbn-adv-menu__trigger.is-open,
@@ -2168,9 +1796,7 @@ omp-tool-view .tv-out,
   .co-chat__bridge-jump,
   .ag-drive-tree-row.is-selected,
   .dept-specialist-pill:hover,
-  .dept-stage__btn:hover,
-  .todo-card__dismiss-btn:hover,
-  .todo-card__badge--active {
+  .dept-stage__btn:hover {
   background: var(--app-surface-hover);
     color: var(--ink);
   }
@@ -2191,7 +1817,6 @@ omp-tool-view .tv-out,
   .crbn-chat-menu__branch-delete:hover,
   .crbn-chat-menu__confirm-danger,
   .gh-sync-alert--error,
-  .queue-card__remove-btn:hover,
   .shadcn-alert-destructive,
   .shadcn-btn-destructive-outline,
   .shadcn-btn-destructive-outline:hover,
@@ -2201,7 +1826,6 @@ omp-tool-view .tv-out,
   .apikey-btn-destructive,
   .apikey-btn-destructive:hover,
   .chat-panel__context-alert--critical,
-  .chat-panel__status-strip--error,
   .models-alert-destructive,
   .models-btn-destructive-outline,
   .models-btn-destructive-outline:hover,
@@ -2253,8 +1877,6 @@ omp-tool-view .tv-out,
   .plugin-cap-chip,
   .plugins-dialog-empty-icon,
   .plugins-mkt-suggestion-chip,
-  .ask-card__badge-rec,
-  .ask-card__btn-secondary,
   .mcp-dialog-close-btn,
   .mcp-dialog-tab,
   .mcp-dialog-empty-icon,
@@ -2264,12 +1886,10 @@ omp-tool-view .tv-out,
   .mcp-transport-btn,
   .crbn-chat-menu__row-icon,
   .crbn-chat-menu__confirm-cancel,
-  .preview-sooth__top-chip-btn,
   .gh-sync-close-btn,
   .gh-sync-unauth-icon,
   .gh-sync-tab-btn,
   .gh-sync-retarget-btn,
-  .queue-card__badge,
   .shadcn-dialog-close,
   .shadcn-badge-secondary,
   .llm-debug-btn,
@@ -2320,7 +1940,6 @@ omp-tool-view .tv-out,
   .mcp-transport-btn--active,
   .crbn-chat-menu__tree-btn:hover,
   .preview-deploy-notice__close:hover,
-  .code-ide__tab-close:hover,
   .gh-sync-close-btn:hover,
   .gh-sync-tab-btn:hover,
   .gh-sync-tab-btn--active,
@@ -2349,32 +1968,23 @@ omp-tool-view .tv-out,
   .chat-panel__search-close-btn:hover,
   .models-dialog-close:hover,
   .models-btn-outline:hover:not(:disabled),
-  .dept-specialist-pill--active,
-  .todo-card__indicator--in_progress {
+  .dept-specialist-pill--active {
   background: var(--app-surface-active);
     color: var(--ink);
   }
 
-  .sessions-drawer__collapsed-badge,
-  .ask-card__progress,
-  .queue-card__remove-btn,
   .chat-msg__thinking-content,
   .chat-msg__debug-btn,
-  .ask-human__cancel-btn,
   .crbn-adv-menu__effort-empty,
   .chat-panel__branch-chip,
   .subagent-panel__close-btn,
-  .dept-stage__mount-pill,
-  .todo-card__progress,
-  .todo-card__dismiss-btn {
+  .dept-stage__mount-pill {
   background: var(--app-surface);
     color: var(--ink-3);
   }
 
-  .magnetic-dock-item--active .magnetic-dock-surface,
   .workspace__splitter::after,
   .plugins-dialog-btn--secondary:hover,
-  .ask-card__indicator,
   .mcp-dialog-btn--secondary:hover,
   .gh-sync-cancel-btn:hover:not(:disabled),
   .degrees-prep-dim-dot,
@@ -2388,8 +1998,7 @@ omp-tool-view .tv-out,
   .models-provider-dot,
   .co-chat__channel-dot,
   .co-chat__bridge-jump:hover,
-  .dept-kpi-card__dot--neutral,
-  .todo-card__indicator {
+  .dept-kpi-card__dot--neutral {
   background: var(--app-surface-active);
   }
 
@@ -2406,10 +2015,6 @@ omp-tool-view .tv-out,
   }
 
   .plugins-category-pills.plugins-category-pills--scrolling::-webkit-scrollbar-thumb {
-  background: var(--app-surface-active);
-  }
-
-  .ask-card__body::-webkit-scrollbar-thumb {
   background: var(--app-surface-active);
   }
 
@@ -2446,10 +2051,6 @@ omp-tool-view .tv-out,
   }
 
   .gh-sync-publish-tabs-wrap::-webkit-scrollbar-thumb:hover {
-  background: var(--app-surface-active);
-  }
-
-  .queue-card__body::-webkit-scrollbar-thumb {
   background: var(--app-surface-active);
   }
 
@@ -2509,11 +2110,6 @@ omp-tool-view .tv-out,
   background: var(--app-surface-active);
   }
 
-  .todo-card__body::-webkit-scrollbar-thumb {
-  background: var(--app-surface-active);
-  }
-
-  .magnetic-dock-tooltip,
   .gh-conn-dialog-panel,
   .plugins-dialog-panel,
   .mcp-dialog-panel,
@@ -2537,7 +2133,6 @@ omp-tool-view .tv-out,
     color: var(--ink);
   }
 
-  .magnetic-dock-tooltip-arrow,
   .context-gauge__popover,
   .attachment-ribbon__video-placeholder,
   .attachment-ribbon__video-tag,
@@ -2613,7 +2208,6 @@ omp-tool-view .tv-out,
   .plugin-action-btn--update:hover,
   .plugin-installed-pill,
   .plugin-installed-check,
-  .ask-card__progress--ready,
   .mcp-dialog-banner--success,
   .mcp-status--connected,
   .mcp-preset-key-tag--free,
@@ -2635,10 +2229,7 @@ omp-tool-view .tv-out,
   .ag-mcp-status-tag--success,
   .ag-auto-status-badge,
   .ag-drive-mark--green,
-  .ag-drive-save-status--ok,
-  .todo-card__preview-text--done,
-  .todo-card__progress--ready,
-  .todo-card__chip--done {
+  .ag-drive-save-status--ok {
   color: var(--status-green-fg);
   }
 
@@ -2648,10 +2239,8 @@ omp-tool-view .tv-out,
   .plugin-category-badge--development,
   .plugin-category-badge--automation,
   .plugin-category-badge--deployment,
-  .code-ide__save-btn--dirty,
   .shadcn-prompt-label,
   .chat-msg__branch-btn,
-  .crbn-adv-menu__trigger-badge,
   .crbn-adv-menu__row-badge--mcp,
   .crbn-adv-menu__row-badge--plugin,
   .chat-panel__mcp-badge,
@@ -2694,29 +2283,18 @@ omp-tool-view .tv-out,
   .ag-mcp-tool-row__hidden-note,
   .ag-skill-tag--warning,
   .ag-perm-glyph--custom,
-  .ag-drive-mark--amber,
-  .todo-card__preview-text--blocked,
-  .todo-card__indicator--blocked,
-  .todo-card__badge--blocked {
+  .ag-drive-mark--amber {
   color: var(--status-amber-fg);
   }
 
-  .ask-card__preview,
   .crbn-chat-menu__trigger,
-  .preview-sooth__meta-chip,
-  .code-ide__tab,
-  .code-ide__save-btn,
-  .queue-card__count,
   .chat-msg__assistant-icon,
-  .ask-human__chip,
-  .ask-human__other-btn,
   .compaction-divider__pill,
   .compaction-divider__drawer-header,
   .chat-msg__reset-pill,
   .omni-preset-chip,
   .chat-panel__empty-sparkle,
   .chat-panel__empty-suggestion-pill,
-  .chat-panel__status-strip--online,
   .chat-panel__attach-btn,
   .chat-panel__mcp-btn,
   .chat-panel__plugin-btn,
@@ -2729,20 +2307,6 @@ omp-tool-view .tv-out,
   .dept-specialist-pill {
   background: var(--app-surface);
     color: var(--ink-2);
-  }
-
-  .code-ide__tree-node--active {
-  color: var(--status-blue-fg) !important;
-  }
-
-  .code-ide__tab--active {
-  background: var(--app-surface-card) !important;
-    color: var(--ink) !important;
-  }
-
-  .code-ide__empty-icon {
-  background: var(--app-surface);
-    color: var(--ink-soft);
   }
 
   .degrees-prep-screen {
@@ -2789,41 +2353,11 @@ omp-tool-view .tv-out,
     caret-color: var(--red);
   }
 
-  .ask-human__submit-btn:disabled,
-  .chat-panel__send:disabled,
-  .todo-card__indicator--abandoned {
+  .chat-panel__send:disabled {
   background: var(--app-surface-card);
     color: var(--ink-soft);
   }
 
-  .chat-panel__status-strip--offline {
-  background: var(--app-surface);
-    color: var(--status-red-fg);
-  }
-
-  .chat-panel__status-strip--generating {
-  background: var(--app-surface);
-    color: var(--status-green-fg);
-  }
-
-  .chat-panel__status-strip--awaiting_human,
-  .chat-panel__status-strip--retrying {
-  background: var(--app-surface);
-    color: var(--status-amber-fg);
-  }
-
-  .chat-panel__plan-mode-banner-icon {
-  stroke: var(--ink-2);
-  }
-
-  .chat-panel__send--queue {
-  background: var(--app-surface-active) !important;
-    color: var(--ink) !important;
-  }
-
-  .chat-panel__send--queue:hover {
-  background: var(--app-surface-active) !important;
-  }
 
   .ag-adv-submodal__btn--danger {
   color: var(--status-red-fg) !important;
@@ -2855,36 +2389,7 @@ omp-tool-view .tv-out,
    Crisp borderless differentiation between active and inactive tabs/pills
    ============================================================================ */
 
-/* 1. Code Explorer File Tabs */
-.code-ide__tab {
-  background: transparent !important;
-  color: var(--ink-3) !important;
-}
-
-.code-ide__tab:hover {
-  background: var(--app-surface) !important;
-  color: var(--ink-2) !important;
-}
-
-.code-ide__tab--active,
-.code-ide__tab--active:hover {
-  background: var(--app-tab-active) !important;
-  color: var(--ink) !important;
-  font-weight: 600 !important;
-}
-
-.code-ide__tab--active::after {
-  content: '';
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  bottom: 0;
-  height: 2px;
-  border-radius: 999px;
-  background: var(--red);
-}
-
-/* 2. Quiet Inactive Tabs inside Segmented Tracks & Pill Strips */
+/* 1. Quiet Inactive Tabs inside Segmented Tracks & Pill Strips */
 .degrees-welcome-nav-tab:not(.degrees-welcome-nav-tab--active),
 .degrees-mode-seg-btn:not(.degrees-mode-seg-btn--active):not(.degrees-mode-seg-btn--active-plan),
 .chat-panel__mode-seg-btn:not(.chat-panel__mode-seg-btn--active):not(.chat-panel__mode-seg-btn--active-plan),
@@ -2971,16 +2476,7 @@ omp-tool-view .tv-out,
   color: var(--app-cta-fg) !important;
 }
 
-/* 4. Active Preview / Code Magnetic Dock Item & Active Session Row */
-.magnetic-dock-item--active .magnetic-dock-surface,
-.magnetic-dock-item--active:hover .magnetic-dock-surface {
-  background: var(--app-cta-bg) !important;
-}
-
-.magnetic-dock-item--active .magnetic-dock-icon,
-.magnetic-dock-item--active:hover .magnetic-dock-icon {
-  color: var(--app-cta-fg) !important;
-}
+/* 4. Active Session Row */
 
 .sessions-drawer__item--active,
 .sessions-drawer__item--active:hover {

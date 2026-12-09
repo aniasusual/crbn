@@ -1,11 +1,14 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
+import { DepartmentSquircleIcon } from './DepartmentDock';
 import './AgentHierarchyDropdown.css';
 
 const CANONICAL_BASELINE_ROSTER = [
   {
     id: 'ops',
     name: 'Chief of Staff',
+    displayLabel: 'Chief of Staff',
+    roleHint: 'HQ',
     initials: 'COS',
     color: '#2563EB',
     department: 'hq',
@@ -14,6 +17,8 @@ const CANONICAL_BASELINE_ROSTER = [
   {
     id: 'product',
     name: 'Product, Research & PRD Lead',
+    displayLabel: 'Product Lead',
+    roleHint: 'PRDs & Specs',
     initials: 'PRD',
     color: '#9333EA',
     department: 'product',
@@ -22,6 +27,8 @@ const CANONICAL_BASELINE_ROSTER = [
   {
     id: 'engineering',
     name: 'Engineering Agent',
+    displayLabel: 'Engineering',
+    roleHint: 'App & Code',
     initials: 'ENG',
     color: '#0284C7',
     department: 'engineering',
@@ -31,6 +38,8 @@ const CANONICAL_BASELINE_ROSTER = [
   {
     id: 'qa',
     name: 'QA, E2E & Security Reviewer',
+    displayLabel: 'QA & Security',
+    roleHint: 'Audit & E2E',
     initials: 'QA',
     color: '#2563EB',
     department: 'engineering',
@@ -39,6 +48,8 @@ const CANONICAL_BASELINE_ROSTER = [
   {
     id: 'growth',
     name: 'Growth, SEO & Ads Lead',
+    displayLabel: 'Growth Lead',
+    roleHint: 'SEO & Launch',
     initials: 'GM',
     color: '#059669',
     department: 'growth',
@@ -47,6 +58,8 @@ const CANONICAL_BASELINE_ROSTER = [
   {
     id: 'creative',
     name: 'Demo Video & Ad Creative Producer',
+    displayLabel: 'Creative Producer',
+    roleHint: 'Video & Visuals',
     initials: 'CR',
     color: '#DB2777',
     department: 'growth',
@@ -55,6 +68,8 @@ const CANONICAL_BASELINE_ROSTER = [
   {
     id: 'copywriter',
     name: 'Social & Lifecycle Copywriter',
+    displayLabel: 'Copywriter',
+    roleHint: 'Social & Email',
     initials: 'CW',
     color: '#D97706',
     department: 'growth',
@@ -63,6 +78,8 @@ const CANONICAL_BASELINE_ROSTER = [
   {
     id: 'changelog',
     name: 'Release Manager',
+    displayLabel: 'Release Manager',
+    roleHint: 'Changelog',
     initials: 'RM',
     color: '#0F766E',
     department: 'growth',
@@ -71,6 +88,8 @@ const CANONICAL_BASELINE_ROSTER = [
   {
     id: 'sales',
     name: 'Sales, Prospecting & Proposals Lead',
+    displayLabel: 'Sales Lead',
+    roleHint: 'Pipeline',
     initials: 'SO',
     color: '#EA580C',
     department: 'sales',
@@ -79,6 +98,8 @@ const CANONICAL_BASELINE_ROSTER = [
   {
     id: 'support',
     name: 'Support & Bug Triage Lead',
+    displayLabel: 'Support Lead',
+    roleHint: 'Triage & Care',
     initials: 'CS',
     color: '#7C3AED',
     department: 'support',
@@ -87,12 +108,18 @@ const CANONICAL_BASELINE_ROSTER = [
   {
     id: 'finance',
     name: 'Finance, Billing & Legal Ops Lead',
+    displayLabel: 'Finance & Ops',
+    roleHint: 'Billing & Spend',
     initials: 'FIN',
     color: '#475569',
     department: 'finance',
     parentId: 'ops',
   },
 ];
+
+const DEFAULT_SEED_NAMES_BY_ID = new Map(
+  CANONICAL_BASELINE_ROSTER.map((item) => [item.id, item.name])
+);
 
 const LEAD_DEPT_BY_AGENT_ID = {
   ops: 'hq',
@@ -117,6 +144,17 @@ const CHILD_SORT_PRIORITY = {
   finance: 10,
 };
 
+function resolveCleanLabel(node) {
+  const lower = String(node?.id || '').toLowerCase();
+  const seedDefault = DEFAULT_SEED_NAMES_BY_ID.get(lower);
+  const rawName = String(node?.name || '').trim();
+  // If user renamed the agent to a custom name, honor it; otherwise use concise studio label
+  if (rawName && seedDefault && rawName !== seedDefault) {
+    return rawName;
+  }
+  return node?.displayLabel || rawName || node?.id || 'Agent';
+}
+
 export function buildAgentHierarchyRows(liveAgents = []) {
   const byId = new Map();
   for (const base of CANONICAL_BASELINE_ROSTER) {
@@ -133,8 +171,9 @@ export function buildAgentHierarchyRows(liveAgents = []) {
           ...prev,
           ...raw,
           id: prev.id,
+          displayLabel: prev.displayLabel,
+          roleHint: prev.roleHint,
           parentId: raw.parentId || prev.parentId,
-          // Keep changelog grouped under its Growth parent channel when selected
           department:
             lower === 'changelog'
               ? 'growth'
@@ -146,6 +185,8 @@ export function buildAgentHierarchyRows(liveAgents = []) {
         byId.set(lower, {
           id,
           name: raw.name || id,
+          displayLabel: raw.name || id,
+          roleHint: raw.category || 'Custom',
           initials:
             raw.initials ||
             String(raw.name || id)
@@ -191,7 +232,7 @@ export function buildAgentHierarchyRows(liveAgents = []) {
   const resolveNavigationTarget = (node) => {
     const idLower = String(node.id).toLowerCase();
     if (LEAD_DEPT_BY_AGENT_ID[idLower]) {
-      return { targetDept: LEAD_DEPT_BY_AGENT_ID[idLower], targetAgentId: null };
+      return { targetDept: LEAD_DEPT_BY_AGENT_ID[idLower], targetAgentId: node.id };
     }
     if (idLower === 'qa') {
       return { targetDept: 'engineering', targetAgentId: 'qa' };
@@ -209,8 +250,11 @@ export function buildAgentHierarchyRows(liveAgents = []) {
     visited.add(idLower);
 
     const nav = resolveNavigationTarget(node);
+    const isLead = Boolean(LEAD_DEPT_BY_AGENT_ID[idLower]);
     rows.push({
       ...node,
+      cleanLabel: resolveCleanLabel(node),
+      isLead,
       depth,
       ancestorContinuesMask,
       isLastSibling,
@@ -262,14 +306,14 @@ export default function AgentHierarchyDropdown({
   const updatePosition = useCallback(() => {
     if (!triggerRef.current) return;
     const rect = triggerRef.current.getBoundingClientRect();
-    const menuWidth = 296;
+    const menuWidth = 276;
     let left = rect.left;
     if (left + menuWidth > window.innerWidth - 12) {
       left = Math.max(12, window.innerWidth - menuWidth - 12);
     }
     setCoords({
       top: rect.bottom + 6,
-      left: Math.max(12, left),
+      left: Math.max(10, left),
     });
   }, []);
 
@@ -308,42 +352,50 @@ export default function AgentHierarchyDropdown({
       activeRowRef.current.scrollIntoView({ block: 'nearest' });
     }
   }, [open]);
+
+  const activeDeptId = activeNode?.targetDept || activeNode?.department || 'hq';
+
   return (
     <div className="co-agent-tree">
       <button
         ref={triggerRef}
         type="button"
-        className={`chat-panel__dept-chip co-agent-tree__trigger ${
-          open ? 'is-open' : ''
-        }`}
+        className={`co-agent-tree__trigger ${open ? 'is-open' : ''}`}
         onClick={() => {
           if (!open) updatePosition();
           setOpen((v) => !v);
         }}
         aria-haspopup="listbox"
         aria-expanded={open}
-        title="Switch agent"
+        title={`${activeNode?.name || 'Chief of Staff'} — switch agent`}
       >
-        <span
-          className={`chat-panel__dept-dot ${
-            busy
-              ? 'co-chat__channel-dot--busy'
-              : online
-              ? 'is-online'
-              : ''
-          }`}
+        <DepartmentSquircleIcon
+          id={activeDeptId}
+          size={18}
+          className="co-agent-tree__trigger-emblem"
         />
         <span className="co-agent-tree__trigger-name">
-          {activeNode?.name || 'Chief of Staff'}
+          {activeNode?.cleanLabel || activeNode?.name || 'Chief of Staff'}
         </span>
+        {(busy || !online) && (
+          <span
+            className={`co-agent-tree__status-dot ${
+              busy ? 'is-busy' : 'is-offline'
+            }`}
+            aria-hidden="true"
+          />
+        )}
         <svg
           className={`co-agent-tree__chevron ${open ? 'is-open' : ''}`}
-          width="10"
-          height="10"
+          width="9.5"
+          height="9.5"
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
           strokeWidth="2.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
         >
           <polyline points="6 9 12 15 18 9" />
         </svg>
@@ -356,70 +408,80 @@ export default function AgentHierarchyDropdown({
             className="co-agent-tree__popover"
             style={{ top: `${coords.top}px`, left: `${coords.left}px` }}
             role="listbox"
-            aria-label="Agents"
+            aria-label="Workspace agents"
           >
-            <div className="co-agent-tree__header">
-              <span className="co-agent-tree__title">Agents</span>
-              <span className="co-agent-tree__count">{treeRows.length}</span>
-            </div>
-            <div className="co-agent-tree__divider" />
             <div className="co-agent-tree__list">
-              {treeRows.map((row) => {
-                const isActive = String(row.id).toLowerCase() === activeLower;
+              {treeRows.map((row, idx) => {
+                const rowLower = String(row.id).toLowerCase();
+                const isActive = rowLower === activeLower;
+                const isRoot = rowLower === 'ops';
+                const isNestedSpecialist = !row.isLead;
+                const nextRow = treeRows[idx + 1];
+                const isEndOfSpecialistGroup = !nextRow || nextRow.isLead;
                 return (
-                  <button
-                    key={row.id}
-                    ref={isActive ? activeRowRef : null}
-                    type="button"
-                    role="option"
-                    aria-selected={isActive}
-                    className={`co-agent-tree__row ${
-                      isActive ? 'is-active' : ''
-                    }`}
-                    onClick={() => {
-                      setOpen(false);
-                      onNavigate?.(row.targetDept, row.targetAgentId, row);
-                    }}
-                  >
-                    {row.depth > 0 && (
-                      <span className="co-agent-tree__guides" aria-hidden="true">
-                        {row.ancestorContinuesMask.map((continues, gIdx) => (
+                  <div key={row.id} className="co-agent-tree__item-wrap">
+                    <button
+                      ref={isActive ? activeRowRef : null}
+                      type="button"
+                      role="option"
+                      aria-selected={isActive}
+                      className={`co-agent-tree__row ${
+                        isActive ? 'is-active' : ''
+                      } ${isNestedSpecialist ? 'is-specialist' : 'is-lead'}`}
+                      onClick={() => {
+                        setOpen(false);
+                        onNavigate?.(row.targetDept, row.targetAgentId, row);
+                      }}
+                    >
+                      {row.isLead ? (
+                        <DepartmentSquircleIcon
+                          id={row.targetDept || row.department || 'hq'}
+                          size={20}
+                          className="co-agent-tree__row-emblem"
+                        />
+                      ) : (
+                        <span className="co-agent-tree__sub-indent" aria-hidden="true">
                           <span
-                            key={gIdx}
-                            className={`co-agent-tree__guide-col ${
-                              continues ? 'has-line' : ''
+                            className={`co-agent-tree__sub-branch ${
+                              isEndOfSpecialistGroup ? 'is-last' : ''
                             }`}
                           />
-                        ))}
-                        <span
-                          className={`co-agent-tree__branch ${
-                            row.isLastSibling ? 'is-last' : ''
-                          }`}
-                        />
+                          <span className="co-agent-tree__badge">{row.initials}</span>
+                        </span>
+                      )}
+
+                      <span className="co-agent-tree__label">
+                        {row.cleanLabel || row.name}
                       </span>
+
+                      {isActive ? (
+                        <span className="co-agent-tree__check" aria-hidden="true">
+                          <svg
+                            viewBox="0 0 24 24"
+                            width="12.5"
+                            height="12.5"
+                            stroke="currentColor"
+                            strokeWidth="2.5"
+                            fill="none"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            <polyline points="20 6 9 17 4 12" />
+                          </svg>
+                        </span>
+                      ) : row.roleHint ? (
+                        <span className="co-agent-tree__hint">{row.roleHint}</span>
+                      ) : null}
+                    </button>
+
+                    {isRoot && (
+                      <div
+                        className="co-agent-tree__divider"
+                        role="separator"
+                        aria-hidden="true"
+                      />
                     )}
-
-                    <span className="co-agent-tree__badge">{row.initials}</span>
-
-                    <span className="co-agent-tree__label">{row.name}</span>
-
-                    {isActive && (
-                      <span className="co-agent-tree__check" aria-hidden="true">
-                        <svg
-                          viewBox="0 0 24 24"
-                          width="12"
-                          height="12"
-                          stroke="currentColor"
-                          strokeWidth="2.4"
-                          fill="none"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        >
-                          <polyline points="20 6 9 17 4 12" />
-                        </svg>
-                      </span>
-                    )}
-                  </button>
+                  </div>
                 );
               })}
             </div>

@@ -22,6 +22,13 @@ export const DEFAULT_ENGINEERING_COMMANDS = [
     source: 'studio',
   },
   {
+    name: 'deploy',
+    aliases: ['redeploy', 'domain'],
+    description: 'Deploy frontend, backend, database, or connect a custom domain',
+    hint: '[redeploy | reconfigure | domain <hostname>]',
+    source: 'studio',
+  },
+  {
     name: 'compact',
     description: 'Summarize and compact conversation context to free tokens',
     hint: '[instructions]',

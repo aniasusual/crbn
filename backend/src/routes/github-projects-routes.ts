@@ -518,6 +518,51 @@ export async function handleGithubAndProjectsRoutes(params: {
       );
     }
   }
+  if (url.pathname.match(/^\/api\/projects\/[^/]+\/deployment$/) && req.method === "GET") {
+    const parts = url.pathname.split("/");
+    const projectName = decodeURIComponent(parts[3]);
+    try {
+      const project = await projectManager.getProject(projectName);
+      return Response.json(
+        {
+          project: project.name,
+          live_url: project.live_url ?? null,
+          deployment: project.deployment ?? null,
+        },
+        { headers: CORS_HEADERS }
+      );
+    } catch (err) {
+      return Response.json(
+        { detail: err instanceof Error ? err.message : String(err) },
+        { status: 404, headers: CORS_HEADERS }
+      );
+    }
+  }
+
+  if (url.pathname.match(/^\/api\/projects\/[^/]+\/deployment$/) && req.method === "DELETE") {
+    const parts = url.pathname.split("/");
+    const projectName = decodeURIComponent(parts[3]);
+    try {
+      const updated = await projectManager.saveDeployment(projectName, null);
+      const payload = {
+        type: "deployment_updated",
+        project: updated.name,
+        deployment: null,
+        live_url: null,
+        timestamp: new Date().toISOString(),
+      };
+      for (const send of activeSockets) {
+        send(payload);
+      }
+      return Response.json({ status: "cleared", deployment: null }, { headers: CORS_HEADERS });
+    } catch (err) {
+      return Response.json(
+        { detail: err instanceof Error ? err.message : String(err) },
+        { status: 404, headers: CORS_HEADERS }
+      );
+    }
+  }
+
 
   if (url.pathname.match(/^\/api\/projects\/[^/]+\/chat$/) && req.method === "GET") {
     const parts = url.pathname.split("/");

@@ -121,8 +121,6 @@ export interface AdKillSwitchEvaluation {
   campaign_status: StagedAdCampaignStatus;
 }
 
-const DEFAULT_DAILY_AD_BUDGET_CAP_USD = 20;
-
 const REQUIRED_PIXEL_BY_PLATFORM: Record<AdPlatform, string> = {
   meta_ads: "meta_pixel",
   google_ads: "google_ads",
@@ -134,16 +132,10 @@ const REQUIRED_PIXEL_BY_PLATFORM: Record<AdPlatform, string> = {
 export async function runPreAdPreflightCheck(params: {
   productTruth: ProductTruth;
   campaign: Partial<AdCampaignPayload>;
-  maxDailyCapUsd?: number;
   fetchImpl?: typeof fetch;
 }): Promise<PreAdPreflightResult> {
   const truth = params.productTruth;
   const campaign = params.campaign || {};
-  const maxDailyCap =
-    typeof params.maxDailyCapUsd === "number" && params.maxDailyCapUsd > 0
-      ? params.maxDailyCapUsd
-      : DEFAULT_DAILY_AD_BUDGET_CAP_USD;
-
   const checks: PreAdPreflightCheckItem[] = [];
   const missingEngineeringItems: string[] = [];
 
@@ -235,16 +227,15 @@ export async function runPreAdPreflightCheck(params: {
     );
   }
 
-  // 5. Daily budget cap & kill-switch rules
+  // 5. Campaign daily budget & kill-switch rules
   const dailyBudget = Number(campaign.daily_budget_usd);
-  const budgetOk =
-    Number.isFinite(dailyBudget) && dailyBudget > 0 && dailyBudget <= maxDailyCap;
+  const budgetOk = Number.isFinite(dailyBudget) && dailyBudget > 0;
   checks.push({
-    id: "daily_budget_cap",
+    id: "daily_budget",
     passed: budgetOk,
     message: budgetOk
-      ? `Daily budget $${dailyBudget.toFixed(2)}/day is within the $${maxDailyCap.toFixed(2)}/day cap.`
-      : `Daily budget (${Number.isFinite(dailyBudget) ? `$${dailyBudget}` : "missing"}) must be > $0 and <= $${maxDailyCap}/day cap.`,
+      ? `Campaign daily budget is set ($${dailyBudget.toFixed(2)}/day).`
+      : `Campaign daily_budget_usd (${Number.isFinite(dailyBudget) ? `$${dailyBudget}` : "missing"}) must be > $0.`,
   });
 
   const ks = campaign.kill_switch;

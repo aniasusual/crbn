@@ -11,11 +11,9 @@ import {
   LocalWorkspaceExecutor,
   validateGitCommandForRole,
 } from "../src/company/local-workspace-executor";
+import { isCompanyToolAllowedForRole } from "../src/company/company-tools-domain";
 import {
-  buildBlackboardCliScript,
   buildProjectContextBundle,
-  filterMountFilesForAgentRole,
-  isCliToolAllowedForRole,
   mergeCompanyContextIntoAgentsMd,
 } from "../src/company/project-context";
 import { BASELINE_COMPANY_AGENTS } from "../src/company/templates";
@@ -119,17 +117,18 @@ describe("Agent 1 — changelog (Release Manager) Native-Git & Watermark Pipelin
       bundle
     );
     expect(md).toContain("# Release Manager — Chairpulse");
-    expect(md).toContain(".tools/bin/crbn-release context");
+    expect(md).toContain("PRODUCT_TRUTH.json");
     expect(md).toContain("Native Read-Only Git");
     expect(md).toContain("publish_release");
     expect(md).not.toContain("GIT_HISTORY.md");
     expect(md).not.toContain("CODEBASE_MAP.md");
     expect(md).not.toContain("crbn-project");
     expect(md).not.toContain("COMPANY.md");
-    expect(md).not.toContain(".tools/bin/crbn-demo");
-    expect(md).not.toContain(".tools/bin/crbn-research");
+    expect(md).not.toContain("crbn_demo");
+    expect(md).not.toContain("crbn_research");
+    expect(md).not.toContain(".tools/bin");
     // Out-of-scope Blackboard commands & Red-Gate actions for other departments must NOT clutter changelog
-    expect(md).not.toContain("blackboard briefing");
+    expect(md).not.toContain('action: "briefing"');
     expect(md).not.toContain("deploy_prod");
     expect(md).not.toContain("send_campaign");
     expect(md).not.toContain("refund");
@@ -137,15 +136,8 @@ describe("Agent 1 — changelog (Release Manager) Native-Git & Watermark Pipelin
     const promptOccurrences = md.split("dental clinic SMS recall").length - 1;
     expect(promptOccurrences).toBe(1);
     expect(md.length).toBeLessThan(2600);
-    const bbScript = buildBlackboardCliScript("chairpulse", 8000, crypto.randomUUID(), "ApiKey test");
-    const mountedBins = filterMountFilesForAgentRole([...bundle.mountFiles, bbScript], "changelog")
-      .filter((f) => f.path.startsWith(".tools/bin/"))
-      .map((f) => f.path)
-      .sort();
-    expect(mountedBins).toEqual([".tools/bin/blackboard", ".tools/bin/crbn-release"]);
-    expect(isCliToolAllowedForRole("crbn-release", "changelog")).toBe(true);
-    expect(isCliToolAllowedForRole("crbn-engineering", "changelog")).toBe(false);
-
+    expect(isCompanyToolAllowedForRole("blackboard", "changelog")).toBe(true);
+    expect(isCompanyToolAllowedForRole("crbn_engineering", "changelog")).toBe(false);
     const executor = new LocalWorkspaceExecutor({ projectPath: tempDir, projectName: "chairpulse" });
     await executor.execute({ tool: "ls", input: { path: "company" }, actorAgentId: "changelog" });
 
@@ -230,19 +222,18 @@ describe("Agent 1 — changelog (Release Manager) Native-Git & Watermark Pipelin
       });
       expect(gitTagList.ok).toBe(true);
 
-      // 2. `.tools/bin/crbn-release context` returns watermark + unreleased git log + connected GitHub PRs/releases
-      const relCtx = await executor.execute({
-        tool: "bash",
-        input: { command: ".tools/bin/crbn-release context" },
+      // 2. `company/PRODUCT_TRUTH.json` + `/releases` endpoint expose release watermark & connected GitHub PRs/releases
+      const readTruth = await executor.execute({
+        tool: "read",
+        input: { path: "company/PRODUCT_TRUTH.json" },
         actorAgentId: "changelog",
       });
-      expect(relCtx.ok).toBe(true);
-      const parsedCtx = JSON.parse(relCtx.content[0]?.type === "text" ? relCtx.content[0].text : "{}");
-      expect(parsedCtx.release_state.suggested_git_range).toBe(`${initSha}..HEAD`);
-      expect(parsedCtx.release_state.unreleased_commit_count).toBe(2);
-      expect(parsedCtx.github.connected).toBe(true);
-      expect(parsedCtx.github.recent_merged_prs[0]?.number).toBe(12);
-
+      expect(readTruth.ok).toBe(true);
+      const parsedTruth = JSON.parse(
+        readTruth.content[0]?.type === "text" ? readTruth.content[0].text : "{}"
+      );
+      expect(parsedTruth.release_state.suggested_git_range).toBe(`${initSha}..HEAD`);
+      expect(parsedTruth.release_state.unreleased_commit_count).toBe(2);
       // 3. Mutating git commands, --output tricks, nested sh -c, and .git/config reads are ALL blocked for changelog
       for (const blockedCmd of [
         "git reset --hard HEAD~1",
@@ -268,11 +259,24 @@ describe("Agent 1 — changelog (Release Manager) Native-Git & Watermark Pipelin
       // Engineering retains full git mutation capability
       expect(validateGitCommandForRole("git commit -m 'feat: ship'", "engineering").allowed).toBe(true);
 
-      // 4. Quoted "git commit" / "git reset" inside Blackboard JSON payload must NOT false-positive!
+      // 4. Structured `blackboard` artifact_create stamps caller identity and handles git strings cleanly without shell escaping!
       const pubRes = await executor.execute({
-        tool: "bash",
+        tool: "blackboard",
         input: {
-          command: `.tools/bin/blackboard artifact-create generic "v0.2.0 Release Notes" '{"artifact_kind":"release_notes","version":"v0.2.0","commit_range":"${commit1Sha}..${commit2Sha}","end_commit":"${commit2Sha}","summary":"Added git commit timeline and git reset guard","features":["SMS waitlist auto-fill"],"improvements":[],"fixes":[],"markdown_path":"company/CHANGELOG.md"}'`,
+          action: "artifact_create",
+          type: "generic",
+          title: "v0.2.0 Release Notes",
+          data: {
+            artifact_kind: "release_notes",
+            version: "v0.2.0",
+            commit_range: `${commit1Sha}..${commit2Sha}`,
+            end_commit: commit2Sha,
+            summary: "Added git commit timeline and git reset guard",
+            features: ["SMS waitlist auto-fill"],
+            improvements: [],
+            fixes: [],
+            markdown_path: "company/CHANGELOG.md",
+          },
         },
         actorAgentId: "changelog",
       });

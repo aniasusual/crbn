@@ -11,7 +11,10 @@
   border: none;
   box-shadow: none;
   flex-shrink: 0;
-  transition: width 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  transition:
+    width 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+    margin-right 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 0.16s ease;
   user-select: none;
   overflow: hidden;
   z-index: 5;
@@ -20,20 +23,23 @@
 }
 
 .sessions-drawer--open {
-  width: 266px;
-  padding: 8px 0 14px 10px;
+  width: 244px;
+  margin-right: 8px;
+  opacity: 1;
 }
 
 .sessions-drawer--collapsed {
-  width: 48px;
-  padding: 8px 0 14px 8px;
+  width: 0;
+  margin-right: 0;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .sessions-drawer__content {
   display: flex;
   flex-direction: column;
   height: 100%;
-  width: 256px;
+  width: 244px;
   background: var(--app-surface);
   border-radius: 16px;
   border: none;
@@ -418,72 +424,3 @@
   color: #ffffff;
 }
 
-/* Collapsed Mini Rail */
-.sessions-drawer__collapsed-bar {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  height: 100%;
-  width: 40px;
-  padding: 9px 0;
-  gap: 8px;
-  background: var(--app-surface);
-  border-radius: 14px;
-  box-sizing: border-box;
-}
-
-.sessions-drawer__expand-btn,
-.sessions-drawer__collapsed-new-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: none;
-  border-radius: 9999px;
-  cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease, transform 0.14s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.sessions-drawer__expand-btn {
-  background: transparent;
-  color: var(--ink-3);
-}
-
-.sessions-drawer__expand-btn:hover {
-  color: var(--ink);
-  background: var(--app-surface-hover);
-}
-
-.sessions-drawer__collapsed-new-btn {
-  background: var(--app-surface-card);
-  color: var(--ink);
-}
-
-.sessions-drawer__collapsed-new-btn:hover:not(:disabled) {
-  background: var(--app-cta-bg);
-  color: var(--app-cta-fg);
-  transform: translateY(-0.5px);
-}
-
-.sessions-drawer__collapsed-new-btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
-
-.sessions-drawer__collapsed-badge {
-  font-size: 10px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-2);
-  background: var(--app-surface-card);
-  border: none;
-  border-radius: 9999px;
-  min-width: 22px;
-  height: 22px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 5px;
-}

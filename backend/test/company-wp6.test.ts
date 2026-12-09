@@ -22,7 +22,7 @@ import { companyService } from "../src/company/company-service";
 import { agentaProvisioner } from "../src/company/agenta-provisioner";
 import { buildProjectContextBundle } from "../src/company/project-context";
 
-describe("WP6: Company Vault Write-ACLs, Event Bus Loop Breaker, Policy Engine & Spend Circuit Breaker", () => {
+describe("WP6: Company Vault Write-ACLs, Event Bus Loop Breaker, Policy Engine & Spend Ledger", () => {
   let tempDir: string;
 
   beforeEach(async () => {
@@ -59,16 +59,18 @@ describe("WP6: Company Vault Write-ACLs, Event Bus Loop Breaker, Policy Engine &
       productTruth: bundle.productTruth,
     });
     const policiesPath = path.join(tempDir, ".80degrees", "vault", "00-charter", "POLICIES.md");
-    await fs.writeFile(policiesPath, "# Custom Founder Policy\ndaily_cap_usd: 10\ndaily_media_cap_usd: 2\n", "utf-8");
+    await fs.writeFile(
+      policiesPath,
+      "# Custom Founder Policy\nyellow_budget_reallocation_pct: 20\n",
+      "utf-8"
+    );
     await ensureLocalCompanyVaultSeeded({
       projectPath: tempDir,
       companyName: "ChairPulse",
       productTruth: bundle.productTruth,
     });
     const parsed = await loadProjectPolicyConfig(tempDir);
-    expect(parsed.daily_cap_usd).toBe(10);
-    expect(parsed.daily_media_cap_usd).toBe(2);
-
+    expect(parsed.yellow_budget_reallocation_pct).toBe(20);
     // Direct ACL unit checks
     expect(checkVaultWritePermission("00-charter/POLICIES.md", "ops").allowed).toBe(false);
     expect(checkVaultWritePermission("01-product/PRICING.md", "growth").allowed).toBe(false);
@@ -94,14 +96,18 @@ describe("WP6: Company Vault Write-ACLs, Event Bus Loop Breaker, Policy Engine &
       "chairpulse",
       "/mount-agent-ops/files?path=00-charter/POLICIES.md",
       "PUT",
-      { content: "daily_cap_usd: 99999" },
+      { content: "yellow_budget_reallocation_pct: 99" },
       "ops"
     );
     expect(deniedPolicies.status).toBe(403);
 
     // Verify re-running ensureLocalCompanyVaultSeeded is create-only and never overwrites custom founder edits
     const policiesAbs = path.join(tempDir, ".80degrees", "vault", "00-charter", "POLICIES.md");
-    await fs.writeFile(policiesAbs, "# Custom Founder Policies\ndaily_cap_usd: 99\n", "utf-8");
+    await fs.writeFile(
+      policiesAbs,
+      "# Custom Founder Policies\nyellow_budget_reallocation_pct: 25\n",
+      "utf-8"
+    );
     const reseeded = await ensureLocalCompanyVaultSeeded({
       projectPath: tempDir,
       companyName: "ChairPulse",
@@ -109,7 +115,9 @@ describe("WP6: Company Vault Write-ACLs, Event Bus Loop Breaker, Policy Engine &
       productTruth: bundle.productTruth,
     });
     expect(reseeded.length).toBe(9);
-    expect(await fs.readFile(policiesAbs, "utf-8")).toContain("daily_cap_usd: 99");
+    expect(await fs.readFile(policiesAbs, "utf-8")).toContain(
+      "yellow_budget_reallocation_pct: 25"
+    );
   });
 
   test("routes company_events to department subscribers and halts infinite loops at hop_count = 5", async () => {
@@ -152,23 +160,24 @@ describe("WP6: Company Vault Write-ACLs, Event Bus Loop Breaker, Policy Engine &
     expect(log.deadLetters.length).toBe(1);
   });
 
-  test("evaluates Green/Yellow/Red policies, tracks spend_ledger, and pauses Agenta trigger schedules on daily_cap_usd breach", async () => {
-    const policy = parsePoliciesMarkdown("daily_cap_usd: 10\ndaily_media_cap_usd: 3\nyellow_budget_reallocation_pct: 15\n");
-    expect(policy.daily_cap_usd).toBe(10);
+  test("evaluates Green/Yellow/Red policies and tracks spend_ledger by category and agent", async () => {
+    const policy = parsePoliciesMarkdown("yellow_budget_reallocation_pct: 15\n");
+    expect(policy.yellow_budget_reallocation_pct).toBe(15);
 
-    // Seed custom POLICIES.md ($10 daily cap)
     await fs.mkdir(path.join(tempDir, ".80degrees", "vault", "00-charter"), { recursive: true });
     await fs.writeFile(
       path.join(tempDir, ".80degrees", "vault", "00-charter", "POLICIES.md"),
-      "daily_cap_usd: 10\ndaily_media_cap_usd: 3\nyellow_budget_reallocation_pct: 15\n",
+      "yellow_budget_reallocation_pct: 15\n",
       "utf-8"
     );
 
     // Green / Yellow / Red predicates
     expect(evaluatePolicyGate({ action: "read_codebase", policy }).tier).toBe("green");
     expect(evaluatePolicyGate({ action: "publish_post", policy }).tier).toBe("red");
+    expect(evaluatePolicyGate({ action: "media_proxy", policy }).tier).toBe("yellow");
     expect(
-      evaluatePolicyGate({ action: "budget_reallocation", policy, reallocationPct: 10 }).allowed_autonomous
+      evaluatePolicyGate({ action: "budget_reallocation", policy, reallocationPct: 10 })
+        .allowed_autonomous
     ).toBe(true);
     const overRealloc = evaluatePolicyGate({
       action: "budget_reallocation",
@@ -178,73 +187,23 @@ describe("WP6: Company Vault Write-ACLs, Event Bus Loop Breaker, Policy Engine &
     expect(overRealloc.tier).toBe("red");
     expect(overRealloc.upgraded_to_red).toBe(true);
 
-    // Mock Agenta trigger schedules so daily_cap_usd breach pauses active schedules automatically
-    const stoppedScheduleIds: string[] = [];
-    const origProxyTriggers = companyService.proxyTriggersRequest.bind(companyService);
-    companyService.proxyTriggersRequest = (async (_pPath, _pName, subPath, method) => {
-      if (subPath === "/schedules/query" && method === "POST") {
-        return {
-          status: 200,
-          data: {
-            schedules: [
-              { id: "sched-growth-daily", status: "active" },
-              { id: "sched-already-stopped", status: "stopped" },
-              { id: "sched-sales-cron", status: "running" },
-            ],
-          },
-        };
-      }
-      const stopMatch = subPath.match(/^\/schedules\/([^/]+)\/stop$/);
-      if (stopMatch && method === "POST") {
-        stoppedScheduleIds.push(stopMatch[1]);
-        return { status: 200, data: { schedule: { id: stopMatch[1], status: "stopped" } } };
-      }
-      return { status: 200, data: {} };
-    }) as typeof companyService.proxyTriggersRequest;
+    await companyService.recordCompanySpend(tempDir, "chairpulse", {
+      agentId: "growth",
+      category: "llm",
+      amountUsd: 8.5,
+      tokens: 180_000,
+    });
+    await companyService.recordCompanySpend(tempDir, "chairpulse", {
+      agentId: "creative",
+      category: "media",
+      amountUsd: 2.0,
+    });
 
-    try {
-      // 1. Spend $8.50 (85% of $10 cap) -> crosses 80% threshold, emits budget.threshold_80, does NOT trip breaker yet
-      const s1 = await companyService.recordCompanySpend(tempDir, "chairpulse", {
-        agentId: "growth",
-        category: "llm",
-        amountUsd: 8.5,
-        tokens: 180_000,
-      });
-      expect(s1.justCrossed80).toBe(true);
-      expect(s1.justTrippedBreaker).toBe(false);
-      expect(stoppedScheduleIds).toEqual([]);
-
-      // Yellow-gate media call pushing total over $10 upgrades to Red
-      const mediaGate = evaluatePolicyGate({
-        action: "media_proxy",
-        policy,
-        dailySpend: s1.summary,
-        estimatedCostUsd: 2.0,
-      });
-      expect(mediaGate.tier).toBe("red");
-      expect(mediaGate.upgraded_to_red).toBe(true);
-
-      // 2. Additional $2.00 spend ($10.50 total >= $10 cap) -> trips circuit breaker & stops active schedules!
-      const s2 = await companyService.recordCompanySpend(tempDir, "chairpulse", {
-        agentId: "creative",
-        category: "media",
-        amountUsd: 2.0,
-      });
-      expect(s2.justTrippedBreaker).toBe(true);
-      expect(s2.summary.circuit_breaker_tripped).toBe(true);
-      expect(stoppedScheduleIds).toEqual(["sched-growth-daily", "sched-sales-cron"]);
-      expect(s2.summary.paused_schedule_ids).toEqual(["sched-growth-daily", "sched-sales-cron"]);
-
-      const persistedSummary = await getDailySpendSummary(tempDir);
-      expect(persistedSummary.circuit_breaker_tripped).toBe(true);
-      expect(persistedSummary.by_category.llm).toBe(8.5);
-      expect(persistedSummary.by_category.media).toBe(2.0);
-
-      const evts = await listCompanyEvents(tempDir);
-      expect(evts.events.some((e) => e.topic === "budget.threshold_80")).toBe(true);
-      expect(evts.events.some((e) => e.topic === "margin.alert")).toBe(true);
-    } finally {
-      companyService.proxyTriggersRequest = origProxyTriggers;
-    }
+    const persistedSummary = await getDailySpendSummary(tempDir);
+    expect(persistedSummary.total_usd).toBe(10.5);
+    expect(persistedSummary.by_category.llm).toBe(8.5);
+    expect(persistedSummary.by_category.media).toBe(2.0);
+    expect(persistedSummary.by_agent.growth).toBe(8.5);
+    expect(persistedSummary.by_agent.creative).toBe(2.0);
   });
 });
