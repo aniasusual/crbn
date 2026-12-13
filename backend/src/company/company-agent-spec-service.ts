@@ -1,3 +1,4 @@
+import { signWorkspaceAgentIdentity } from "./workspace-identity-auth";
 import * as crypto from "node:crypto";
 import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
@@ -18,12 +19,12 @@ import {
   invalidateCrbnGatewaySyncCache,
   mergeWorkspaceBridgeSandboxCredentials,
 } from "./crbn-gateway-sync";
-import { getCoreDb, isPostgresConfigured } from "./db";
 import {
   buildProjectContextBundle,
   COMPANY_CONTEXT_END_MARKER,
   COMPANY_CONTEXT_START_MARKER,
   mergeCompanyContextIntoAgentsMd,
+  type ProjectContextBundle,
 } from "./project-context";
 import {
   BASELINE_COMPANY_AGENTS,
@@ -71,6 +72,8 @@ export async function getCompanyAgentSpec(params: {
   }
   interface PersistedCompanyRecord {
     agentaProjectId?: string;
+    name?: string;
+    tagline?: string;
     agentaApiKey?: string;
     agents?: CompanyAgentSummary[];
     defaultModel?: string;
@@ -81,6 +84,7 @@ export async function getCompanyAgentSpec(params: {
     workflow_revisions?: Array<{
       workflow_variant_id?: string;
       variant_id?: string;
+      message?: string;
       data?: {
         parameters?: {
           agent?: AgentParamsRecord;
@@ -115,6 +119,7 @@ export async function getCompanyAgentSpec(params: {
   let liveAgentParams: AgentParamsRecord | null = null;
   let liveWorkflowVariantId: string | null = null;
   let liveWorkflowRevisionId: string | null = null;
+  let liveRevisionMessage = "";
   if (projId && workflowId && isValidUuid(workflowId) && workflowId !== LOCAL_ENGINEERING_UUID) {
     try {
       const headers: Record<string, string> = {
@@ -143,31 +148,25 @@ export async function getCompanyAgentSpec(params: {
         if (rev?.workflow_variant_id) liveWorkflowVariantId = rev.workflow_variant_id;
         else if (rev?.variant_id) liveWorkflowVariantId = rev.variant_id;
         if (rev?.id) liveWorkflowRevisionId = rev.id;
+        if (typeof rev?.message === "string") liveRevisionMessage = rev.message.trim();
         if (rev?.data?.parameters?.agent) {
           liveAgentParams = rev.data.parameters.agent;
         }
       }
     } catch {}
-    if (!liveAgentParams && isPostgresConfigured()) {
-      try {
-        const dbCore = getCoreDb();
-        const rows = (await dbCore`
-          SELECT data->'parameters'->'agent' as agent_params
-          FROM workflow_revisions
-          WHERE artifact_id = ${workflowId} AND deleted_at IS NULL
-          ORDER BY created_at DESC
-          LIMIT 1
-        `) as unknown as Array<{ agent_params?: AgentParamsRecord }>;
-        if (rows?.[0]?.agent_params) {
-          liveAgentParams = rows[0].agent_params;
-        }
-      } catch {}
-    }
   }
 
   let bundleFiles: Array<{ name: string; path: string; time: string; content: string }> = [];
+  let resolvedBundle: ProjectContextBundle | null = null;
   try {
-    const bundle = await buildProjectContextBundle(projectPath, projectName);
+    const bundle = await buildProjectContextBundle(
+      projectPath,
+      projectName,
+      company.name,
+      company.tagline,
+      company.agents
+    );
+    resolvedBundle = bundle;
     bundleFiles = [
       {
         name: "PRODUCT_TRUTH.json",
@@ -301,20 +300,34 @@ export async function getCompanyAgentSpec(params: {
   }
   const isAllowedPolicy = (val: string | undefined): val is string =>
     Boolean(val && ["allow_reads", "allow", "ask", "deny"].includes(val));
-  const resolvedPolicy =
-    (typeof savedSpec.permissionPolicy === "string" && isAllowedPolicy(savedSpec.permissionPolicy)
-      ? savedSpec.permissionPolicy
-      : undefined) ||
-    (isAllowedPolicy(savedRunnerDefault) ? savedRunnerDefault : undefined) ||
-    (isAllowedPolicy(livePolicy) ? livePolicy : undefined) ||
-    "allow";
+  const preferLiveAgentaRevision = Boolean(
+    liveAgentParams &&
+      liveWorkflowRevisionId &&
+      savedSpec.syncedRevisionId !== liveWorkflowRevisionId
+  );
+  const resolvedPolicy = preferLiveAgentaRevision
+    ? (isAllowedPolicy(livePolicy) ? livePolicy : undefined) ||
+      (typeof savedSpec.permissionPolicy === "string" && isAllowedPolicy(savedSpec.permissionPolicy)
+        ? savedSpec.permissionPolicy
+        : undefined) ||
+      (isAllowedPolicy(savedRunnerDefault) ? savedRunnerDefault : undefined) ||
+      "allow"
+    : (typeof savedSpec.permissionPolicy === "string" && isAllowedPolicy(savedSpec.permissionPolicy)
+        ? savedSpec.permissionPolicy
+        : undefined) ||
+      (isAllowedPolicy(savedRunnerDefault) ? savedRunnerDefault : undefined) ||
+      (isAllowedPolicy(livePolicy) ? livePolicy : undefined) ||
+      "allow";
   const hasConfiguredTools =
     Array.isArray(savedSpec.tools) || Array.isArray(liveAgentParams?.tools);
-  const resolvedTools = Array.isArray(savedSpec.tools)
-    ? savedSpec.tools
-    : Array.isArray(liveAgentParams?.tools)
-    ? liveAgentParams.tools
-    : [];
+  const resolvedTools =
+    preferLiveAgentaRevision && Array.isArray(liveAgentParams?.tools)
+      ? liveAgentParams.tools
+      : Array.isArray(savedSpec.tools)
+      ? savedSpec.tools
+      : Array.isArray(liveAgentParams?.tools)
+      ? liveAgentParams.tools
+      : [];
   const derivedRefSlugs = resolvedTools
     .filter(
       (t): t is Record<string, unknown> =>
@@ -327,11 +340,124 @@ export async function getCompanyAgentSpec(params: {
     )
     .map((t) => (typeof t.slug === "string" ? t.slug.trim() : ""))
     .filter(Boolean);
-  const resolvedSubagents = Array.isArray(savedSpec.subagents)
-    ? savedSpec.subagents
-    : hasConfiguredTools
-    ? derivedRefSlugs
+  const resolvedSubagents =
+    preferLiveAgentaRevision && hasConfiguredTools
+      ? derivedRefSlugs
+      : Array.isArray(savedSpec.subagents)
+      ? savedSpec.subagents
+      : hasConfiguredTools
+      ? derivedRefSlugs
+      : null;
+  const canonicalRoleKey = (agentEntry?.id || agentId).trim().toLowerCase();
+  const isBaselineRole = BASELINE_COMPANY_AGENTS.some((b) => b.id === canonicalRoleKey);
+  const isSystemManagedRevision =
+    !liveRevisionMessage ||
+    liveRevisionMessage === "Initial commit" ||
+    liveRevisionMessage === "Configure company instructions" ||
+    liveRevisionMessage === "Configure company instructions and model connection" ||
+    liveRevisionMessage === "Baseline company agent setup" ||
+    liveRevisionMessage === "Company baseline configuration" ||
+    liveRevisionMessage === "Baseline configuration" ||
+    liveRevisionMessage.startsWith("Attach shared ") ||
+    liveRevisionMessage.startsWith("Remove shared ") ||
+    liveRevisionMessage.startsWith("Sync ") ||
+    liveRevisionMessage.startsWith("Load template") ||
+    liveRevisionMessage.startsWith("Loaded from template");
+
+  const resolvedSkillsValue = (() => {
+    const baselineSkills = BASELINE_COMPANY_AGENTS.find(
+      (b) => b.id === canonicalRoleKey
+    )?.defaultSkills;
+    return preferLiveAgentaRevision && Array.isArray(liveAgentParams?.skills)
+      ? Array.isArray(savedSpec.skills)
+        ? liveAgentParams.skills
+        : mergeDefaultAgentSkills(liveAgentParams.skills, baselineSkills)
+      : Array.isArray(savedSpec.skills)
+      ? savedSpec.skills
+      : mergeDefaultAgentSkills(
+          Array.isArray(liveAgentParams?.skills) ? liveAgentParams.skills : [],
+          baselineSkills
+        );
+  })();
+
+  const resolvedWorkspaceToolsValue = resolveAgentAllowedDomainTools(
+    agentEntry?.id || agentId,
+    savedSpec.workspaceTools,
+    preferLiveAgentaRevision && Array.isArray(liveAgentParams?.skills)
+      ? liveAgentParams.skills
+      : Array.isArray(savedSpec.skills)
+      ? savedSpec.skills
+      : liveAgentParams?.skills
+  );
+
+  const baselineTplForRole = BASELINE_COMPANY_AGENTS.find((b) => b.id === canonicalRoleKey);
+  const baselineRoleAgentsMd = baselineTplForRole
+    ? baselineTplForRole
+        .instructionsPrompt(
+          resolvedBundle?.companyName || company.name || projectName,
+          resolvedBundle?.description
+        )
+        .trim()
     : null;
+
+  const strippedAgentsMd = (() => {
+    const rawSaved = typeof savedSpec.agentsMd === "string" ? savedSpec.agentsMd.trim() : "";
+    const isLegacyFallbackStub =
+      rawSaved.includes(".tools/bin/blackboard") ||
+      (rawSaved.includes("## Role & Mission") && rawSaved.includes("## Starter Workflows"));
+    const hasExplicitSavedMd = rawSaved.length > 0 && !isLegacyFallbackStub;
+    if (!hasExplicitSavedMd && isBaselineRole && isSystemManagedRevision) {
+      return null;
+    }
+    if (isLegacyFallbackStub && isBaselineRole) {
+      return null;
+    }
+    const raw = preferLiveAgentaRevision
+      ? liveAgentsMd ??
+        (typeof savedSpec.agentsMd === "string" ? savedSpec.agentsMd : undefined) ??
+        null
+      : (typeof savedSpec.agentsMd === "string" ? savedSpec.agentsMd : undefined) ??
+        liveAgentsMd ??
+        null;
+    if (typeof raw !== "string") return null;
+    let cleaned = raw.trim();
+    if (
+      cleaned.includes(COMPANY_CONTEXT_START_MARKER) &&
+      cleaned.includes(COMPANY_CONTEXT_END_MARKER)
+    ) {
+      const sIdx = cleaned.indexOf(COMPANY_CONTEXT_START_MARKER);
+      const eIdx = cleaned.indexOf(COMPANY_CONTEXT_END_MARKER) + COMPANY_CONTEXT_END_MARKER.length;
+      cleaned = (cleaned.slice(0, sIdx) + cleaned.slice(eIdx))
+        .replace(/^(?:\s*---\s*)+/, "")
+        .trim();
+    }
+    return cleaned || null;
+  })();
+
+  const fullBuiltAgentsMd = resolvedBundle
+    ? mergeCompanyContextIntoAgentsMd(
+        {
+          id: agentEntry?.id || agentId,
+          workflowId: workflowId || "",
+          name: agentEntry?.name || agentId,
+          role: agentEntry?.role,
+          description: agentEntry?.role,
+        },
+        resolvedBundle,
+        strippedAgentsMd || undefined,
+        undefined,
+        resolvedWorkspaceToolsValue
+      )
+    : null;
+
+  const builtContextBlock = (() => {
+    if (!fullBuiltAgentsMd) return null;
+    const sIdx = fullBuiltAgentsMd.indexOf(COMPANY_CONTEXT_START_MARKER);
+    if (sIdx < 0) return null;
+    const eIdx = fullBuiltAgentsMd.indexOf(COMPANY_CONTEXT_END_MARKER);
+    if (eIdx < sIdx) return null;
+    return fullBuiltAgentsMd.slice(sIdx, eIdx + COMPANY_CONTEXT_END_MARKER.length).trim();
+  })();
 
   return {
     agentId,
@@ -368,49 +494,34 @@ export async function getCompanyAgentSpec(params: {
             }
           : {}),
       },
-    agentsMd: (() => {
-      const raw =
-        (typeof savedSpec.agentsMd === "string" ? savedSpec.agentsMd : undefined) ??
-        liveAgentsMd ??
-        null;
-      if (typeof raw !== "string") return null;
-      let cleaned = raw.trim();
-      if (
-        cleaned.includes(COMPANY_CONTEXT_START_MARKER) &&
-        cleaned.includes(COMPANY_CONTEXT_END_MARKER)
-      ) {
-        const sIdx = cleaned.indexOf(COMPANY_CONTEXT_START_MARKER);
-        const eIdx = cleaned.indexOf(COMPANY_CONTEXT_END_MARKER) + COMPANY_CONTEXT_END_MARKER.length;
-        cleaned = (cleaned.slice(0, sIdx) + cleaned.slice(eIdx))
-          .replace(/^(?:\s*---\s*)+/, "")
-          .trim();
-      }
-      return cleaned || null;
-    })(),
+    defaultAgentsMd: baselineRoleAgentsMd,
+    agentsMd: strippedAgentsMd ?? baselineRoleAgentsMd ?? null,
+    fullBuiltAgentsMd,
+    builtContextBlock,
     hasConfiguredTools,
     tools: resolvedTools,
-    integrations: Array.isArray(savedSpec.integrations) ? savedSpec.integrations : [],
-    subagents: resolvedSubagents,
-    mcpServers: Array.isArray(savedSpec.mcpServers)
-      ? savedSpec.mcpServers
-      : Array.isArray(liveAgentParams?.mcps)
-      ? liveAgentParams.mcps
+    integrations: preferLiveAgentaRevision
+      ? resolvedTools
+      : Array.isArray(savedSpec.integrations)
+      ? savedSpec.integrations
       : [],
-    skills: Array.isArray(savedSpec.skills)
-      ? savedSpec.skills
-      : mergeDefaultAgentSkills(
-          Array.isArray(liveAgentParams?.skills) ? liveAgentParams.skills : [],
-          BASELINE_COMPANY_AGENTS.find((b) => b.id === (agentEntry?.id || agentId).toLowerCase())
-            ?.defaultSkills
-        ),
-    workspaceTools: resolveAgentAllowedDomainTools(
-      agentEntry?.id || agentId,
-      savedSpec.workspaceTools
-    ),
+    subagents: resolvedSubagents,
+    mcpServers:
+      preferLiveAgentaRevision && Array.isArray(liveAgentParams?.mcps)
+        ? liveAgentParams.mcps
+        : Array.isArray(savedSpec.mcpServers)
+        ? savedSpec.mcpServers
+        : Array.isArray(liveAgentParams?.mcps)
+        ? liveAgentParams.mcps
+        : [],
+    skills: resolvedSkillsValue,
+    workspaceTools: resolvedWorkspaceToolsValue,
     workspaceToolsCatalog: WORKSPACE_TOOLS_CATALOG,
     permissionPolicy: resolvedPolicy,
     runner:
-      savedSpec.runner && typeof savedSpec.runner === "object"
+      preferLiveAgentaRevision && liveAgentParams?.runner
+        ? liveAgentParams.runner
+        : savedSpec.runner && typeof savedSpec.runner === "object"
         ? savedSpec.runner
         : liveAgentParams?.runner || {
             permissions: {
@@ -550,14 +661,56 @@ export async function updateCompanyAgentSpec(params: {
     ...cleanPatch,
     updatedAt: new Date().toISOString(),
   };
+  if ("reasoningEffort" in cleanPatch) {
+    const rawEff =
+      typeof cleanPatch.reasoningEffort === "string" ? cleanPatch.reasoningEffort.trim() : "";
+    if (rawEff) {
+      nextSpec.reasoningEffort = rawEff.toLowerCase();
+    } else {
+      delete nextSpec.reasoningEffort;
+    }
+  }
+  if ("skills" in cleanPatch && Array.isArray(cleanPatch.skills)) {
+    nextSpec.customSkillsConfigured = true;
+  }
   let seededFirstDefaultModel = false;
-  if ("modelId" in cleanPatch) {
+  if (cleanPatch.hasCustomModel === false) {
+    delete nextSpec.modelId;
+    delete nextSpec.llm;
+    delete nextSpec.hasCustomModel;
+  } else if ("modelId" in cleanPatch) {
     const trimmedModel =
       typeof cleanPatch.modelId === "string"
         ? canonicalizeCrbnGatewayModelId(cleanPatch.modelId)
         : "";
-    if (trimmedModel) {
+    const existingCustomModel =
+      typeof existingSpec.modelId === "string" && existingSpec.modelId.trim()
+        ? canonicalizeCrbnGatewayModelId(existingSpec.modelId)
+        : "";
+    const currentWorkspaceDefault =
+      typeof company.defaultModel === "string" && company.defaultModel.trim()
+        ? canonicalizeCrbnGatewayModelId(company.defaultModel)
+        : "";
+    const MODEL_PATCH_KEYS = new Set([
+      "modelId",
+      "provider",
+      "mode",
+      "slug",
+      "namespace",
+      "llm",
+      "hasCustomModel",
+    ]);
+    const hasNonModelFields = Object.keys(cleanPatch).some((k) => !MODEL_PATCH_KEYS.has(k));
+    const isAccidentalInheritedModelEcho =
+      cleanPatch.hasCustomModel !== true &&
+      hasNonModelFields &&
+      !existingCustomModel &&
+      Boolean(currentWorkspaceDefault) &&
+      trimmedModel === currentWorkspaceDefault;
+
+    if (trimmedModel && !isAccidentalInheritedModelEcho) {
       nextSpec.modelId = trimmedModel;
+      nextSpec.hasCustomModel = true;
       if (!("llm" in cleanPatch) || !cleanPatch.llm) {
         delete nextSpec.llm;
       }
@@ -568,6 +721,7 @@ export async function updateCompanyAgentSpec(params: {
     } else {
       delete nextSpec.modelId;
       delete nextSpec.llm;
+      delete nextSpec.hasCustomModel;
     }
   }
   company.agentSpecs[agentId] = nextSpec;
@@ -744,10 +898,15 @@ export async function updateCompanyAgentSpec(params: {
             typeof prevInstructionsObj.agents_md === "string" ? prevInstructionsObj.agents_md : "";
           const effectiveWorkspaceTools = resolveAgentAllowedDomainTools(
             agentEntry?.id || agentId,
-            nextSpec.workspaceTools
+            nextSpec.workspaceTools,
+            Array.isArray(nextSpec.skills) ? nextSpec.skills : prevAgent.skills
           );
           let committedAgentsMd: string | undefined;
-          if (typeof nextSpec.agentsMd === "string" || "workspaceTools" in cleanPatch) {
+          if (
+            typeof nextSpec.agentsMd === "string" ||
+            "workspaceTools" in cleanPatch ||
+            "skills" in cleanPatch
+          ) {
             const baseSourceMd =
               typeof nextSpec.agentsMd === "string"
                 ? nextSpec.agentsMd
@@ -789,12 +948,17 @@ export async function updateCompanyAgentSpec(params: {
                   effectiveWorkspaceTools
                 );
               } else {
+                const fallbackRole = agentEntry?.id || agentId;
                 const prevCtxBlock = `${COMPANY_CONTEXT_START_MARKER}\n<!-- CRBN_AGENT_IDENTITY: ${JSON.stringify({
                   project: projectName,
-                  role: agentEntry?.id || agentId,
+                  role: fallbackRole,
                   workflowId,
                   name: agentEntry?.name || agentId,
                   tools: effectiveWorkspaceTools,
+                  sig: signWorkspaceAgentIdentity({
+                    project: projectName,
+                    role: fallbackRole,
+                  }),
                 })} -->\n${COMPANY_CONTEXT_END_MARKER}`;
                 committedAgentsMd = baseSourceMd
                   ? `${baseSourceMd}\n\n---\n\n${prevCtxBlock}`
@@ -921,11 +1085,358 @@ export async function updateCompanyAgentSpec(params: {
             const commitErr = await commitRes.text().catch(() => `HTTP ${commitRes.status}`);
             throw new Error(`Agenta rejected workflow revision commit for '${agentId}': ${commitErr}`);
           }
+          const commitJson: unknown = await commitRes.json().catch(() => null);
+          const committedRevId =
+            isPlainRecord(commitJson) &&
+            isPlainRecord(commitJson.workflow_revision) &&
+            typeof commitJson.workflow_revision.id === "string"
+              ? commitJson.workflow_revision.id
+              : undefined;
+          if (committedRevId && company.agentSpecs) {
+            nextSpec.syncedRevisionId = committedRevId;
+            company.agentSpecs[agentId] = nextSpec;
+            await writeCompanyFileSafe(companyFilePath, company, ["agentSpecs"]);
+          }
         }
       }
   }
 
   return await getCompanyAgentSpec({ projectPath, projectName, agentId, modelsService });
+}
+
+export function upsertGatewayConnectionToolEntry(
+  existingTools: unknown[],
+  params: {
+    provider?: string;
+    integration: string;
+    connectionSlug: string;
+    defaultPermission?: "allow" | "ask" | "allow_reads" | "deny";
+  }
+): Array<Record<string, unknown>> {
+  const provider = (params.provider || "composio").trim().toLowerCase() || "composio";
+  const integration = params.integration.trim().toLowerCase();
+  const slug = params.connectionSlug.trim();
+  const base: Array<Record<string, unknown>> = Array.isArray(existingTools)
+    ? existingTools.filter(isPlainRecord)
+    : [];
+  if (!integration || !slug) return base;
+
+  let matched = false;
+  const updated = base.map((entry) => {
+    if (entry.type !== "gateway_connection" || !isPlainRecord(entry.connection)) {
+      return entry;
+    }
+    const entryProv = String(entry.connection.provider || "composio").trim().toLowerCase();
+    const entryInt = String(entry.connection.integration || "").trim().toLowerCase();
+    if (entryProv !== provider || entryInt !== integration) {
+      return entry;
+    }
+    matched = true;
+    const existingPolicy = isPlainRecord(entry.policy) ? entry.policy : null;
+    const existingPerms =
+      existingPolicy && isPlainRecord(existingPolicy.permissions)
+        ? existingPolicy.permissions
+        : { default: params.defaultPermission || "allow", tools: {} };
+    return {
+      ...entry,
+      type: "gateway_connection",
+      connection: {
+        ...entry.connection,
+        provider,
+        integration,
+        slug,
+      },
+      policy: {
+        ...(existingPolicy || {}),
+        permissions: existingPerms,
+      },
+    };
+  });
+
+  if (matched) return updated;
+
+  const baseWithAgentaTools =
+    updated.length > 0
+      ? updated
+      : [
+          {
+            type: "agenta_tools",
+            tools: {
+              get_current_session: "allow",
+              rename_session: "allow",
+            },
+          },
+        ];
+
+  return [
+    ...baseWithAgentaTools,
+    {
+      type: "gateway_connection",
+      connection: {
+        provider,
+        integration,
+        slug,
+      },
+      policy: {
+        permissions: {
+          default: params.defaultPermission || "allow",
+          tools: {},
+        },
+      },
+    },
+  ];
+}
+
+export interface BindCompanyIntegrationAcrossTeamResult {
+  provider: string;
+  integration: string;
+  connectionSlug: string;
+  boundAgentIds: string[];
+  specsByAgentId: Record<string, Record<string, unknown>>;
+}
+
+export async function bindCompanyIntegrationAcrossTeam(params: {
+  projectPath: string;
+  projectName: string;
+  provider?: string;
+  integration: string;
+  connectionSlug: string;
+  targetAgentIds?: string[];
+  modelsService?: ModelsService;
+  writeCompanyFileSafe: (
+    companyFilePath: string,
+    companyPayload: Record<string, unknown>,
+    ownedTopLevelKeys?: string[]
+  ) => Promise<void>;
+}): Promise<BindCompanyIntegrationAcrossTeamResult> {
+  const {
+    projectPath,
+    projectName,
+    integration,
+    connectionSlug,
+    targetAgentIds,
+    modelsService,
+    writeCompanyFileSafe,
+  } = params;
+  const provider = (params.provider || "composio").trim().toLowerCase() || "composio";
+  const cleanIntegration = integration.trim().toLowerCase();
+  const cleanSlug = connectionSlug.trim();
+  if (!cleanIntegration || !cleanSlug) {
+    throw new Error("Both 'integration' and 'connectionSlug' are required.");
+  }
+
+  const companyFilePath = path.join(projectPath, ".80degrees_company.json");
+  if (!fsSync.existsSync(companyFilePath)) {
+    return {
+      provider,
+      integration: cleanIntegration,
+      connectionSlug: cleanSlug,
+      boundAgentIds: [],
+      specsByAgentId: {},
+    };
+  }
+
+  let company: StoredCompanyRecord = {};
+  try {
+    const parsed: unknown = JSON.parse(await fs.readFile(companyFilePath, "utf-8"));
+    if (isPlainRecord(parsed)) company = parsed as StoredCompanyRecord;
+  } catch {}
+
+  if (!company.agentSpecs || typeof company.agentSpecs !== "object") {
+    company.agentSpecs = {};
+  }
+
+  const filterSet =
+    Array.isArray(targetAgentIds) && targetAgentIds.length > 0
+      ? new Set(targetAgentIds.map((id) => id.trim().toLowerCase()).filter(Boolean))
+      : null;
+
+  const candidateAgents = (Array.isArray(company.agents) ? company.agents : []).filter((ag) => {
+    if (!ag || typeof ag.id !== "string") return false;
+    const idLower = ag.id.trim().toLowerCase();
+    if (!idLower || idLower === "engineering" || ag.workflowId === LOCAL_ENGINEERING_UUID) {
+      return false;
+    }
+    if (filterSet && !filterSet.has(idLower)) return false;
+    return true;
+  });
+
+  if (candidateAgents.length === 0) {
+    return {
+      provider,
+      integration: cleanIntegration,
+      connectionSlug: cleanSlug,
+      boundAgentIds: [],
+      specsByAgentId: {},
+    };
+  }
+
+  const projId = company.agentaProjectId;
+  const apiKey = company.agentaApiKey || "";
+  const apiUrl = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
+  const canCommitRemote = Boolean(
+    projId && !isSyntheticTestId(projId) && isValidUuid(projId) && apiKey
+  );
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(apiKey ? { Authorization: `ApiKey ${apiKey}` } : {}),
+  };
+
+  const latestRevByWorkflowId = new Map<
+    string,
+    NonNullable<RevisionCommitQueryResponse["workflow_revisions"]>[number]
+  >();
+
+  if (canCommitRemote && projId) {
+    const validWfIds = candidateAgents
+      .map((a) => a.workflowId)
+      .filter(
+        (wfId): wfId is string =>
+          typeof wfId === "string" && isValidUuid(wfId) && wfId !== LOCAL_ENGINEERING_UUID
+      );
+    if (validWfIds.length > 0) {
+      try {
+        const qRes = await fetch(
+          `${apiUrl}/workflows/revisions/query?project_id=${encodeURIComponent(projId)}`,
+          {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              workflow_refs: validWfIds.map((id) => ({ id })),
+              grouping: { by: "artifact", get: "latest" },
+            }),
+            signal: AbortSignal.timeout(5000),
+          }
+        );
+        if (qRes.ok) {
+          const qData = (await qRes.json()) as RevisionCommitQueryResponse;
+          for (const rev of qData.workflow_revisions || []) {
+            if (rev && typeof rev === "object" && "workflow_id" in rev && typeof rev.workflow_id === "string" && rev.workflow_id) {
+              latestRevByWorkflowId.set(rev.workflow_id, rev);
+            }
+          }
+        }
+      } catch {}
+    }
+  }
+
+  const boundAgentIds: string[] = [];
+  await Promise.allSettled(
+    candidateAgents.map(async (ag) => {
+      const agId = ag.id;
+      const savedSpec = isPlainRecord(company.agentSpecs?.[agId])
+        ? (company.agentSpecs![agId] as Record<string, unknown>)
+        : {};
+      const latestRev =
+        typeof ag.workflowId === "string" ? latestRevByWorkflowId.get(ag.workflowId) : undefined;
+      const prevAgent = latestRev?.data?.parameters?.agent;
+
+      const existingTools =
+        Array.isArray(savedSpec.tools) && savedSpec.tools.length > 0
+          ? savedSpec.tools
+          : Array.isArray(prevAgent?.tools)
+          ? prevAgent.tools
+          : [];
+
+      const nextTools = upsertGatewayConnectionToolEntry(existingTools, {
+        provider,
+        integration: cleanIntegration,
+        connectionSlug: cleanSlug,
+      });
+
+      company.agentSpecs![agId] = {
+        ...savedSpec,
+        tools: nextTools,
+        integrations: nextTools,
+      };
+      boundAgentIds.push(agId);
+
+      const variantId = latestRev?.workflow_variant_id || latestRev?.variant_id;
+      if (
+        canCommitRemote &&
+        projId &&
+        ag.workflowId &&
+        latestRev?.data?.parameters &&
+        prevAgent &&
+        variantId
+      ) {
+        const alreadyIdentical = JSON.stringify(prevAgent.tools) === JSON.stringify(nextTools);
+        if (alreadyIdentical) {
+          if (
+            "id" in latestRev &&
+            typeof latestRev.id === "string" &&
+            latestRev.id &&
+            company.agentSpecs?.[agId]
+          ) {
+            (company.agentSpecs[agId] as Record<string, unknown>).syncedRevisionId = latestRev.id;
+          }
+        } else {
+          const bindCommitRes = await fetch(
+            `${apiUrl}/workflows/revisions/commit?project_id=${encodeURIComponent(projId)}`,
+            {
+              method: "POST",
+              headers,
+              body: JSON.stringify({
+                workflow_revision: {
+                  workflow_id: ag.workflowId,
+                  workflow_variant_id: variantId,
+                  slug: `rev-${agId}-${Date.now().toString(36)}`,
+                  name: "default",
+                  data: {
+                    ...latestRev.data,
+                    parameters: {
+                      ...latestRev.data.parameters,
+                      agent: {
+                        ...prevAgent,
+                        tools: nextTools,
+                      },
+                    },
+                  },
+                  message: `Attach shared ${cleanIntegration} (${cleanSlug}) integration across company team`,
+                },
+              }),
+              signal: AbortSignal.timeout(5000),
+            }
+          ).catch(() => null);
+          if (bindCommitRes?.ok) {
+            const bindCommitJson: unknown = await bindCommitRes.json().catch(() => null);
+            const bindRevId =
+              isPlainRecord(bindCommitJson) &&
+              isPlainRecord(bindCommitJson.workflow_revision) &&
+              typeof bindCommitJson.workflow_revision.id === "string"
+                ? bindCommitJson.workflow_revision.id
+                : undefined;
+            if (bindRevId && company.agentSpecs?.[agId]) {
+              (company.agentSpecs[agId] as Record<string, unknown>).syncedRevisionId = bindRevId;
+            }
+          }
+        }
+      }
+    })
+  );
+
+  await writeCompanyFileSafe(companyFilePath, company, ["agentSpecs"]);
+
+  const specsByAgentId: Record<string, Record<string, unknown>> = {};
+  await Promise.allSettled(
+    boundAgentIds.map(async (agId) => {
+      const spec = await getCompanyAgentSpec({
+        projectPath,
+        projectName,
+        agentId: agId,
+        modelsService,
+      });
+      specsByAgentId[agId] = spec;
+    })
+  );
+
+  return {
+    provider,
+    integration: cleanIntegration,
+    connectionSlug: cleanSlug,
+    boundAgentIds,
+    specsByAgentId,
+  };
 }
 
 export async function createCustomCompanyAgentRecord(params: {

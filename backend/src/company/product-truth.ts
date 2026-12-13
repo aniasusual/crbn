@@ -82,6 +82,11 @@ export interface ProductTruth {
   founder_initial_prompt: string | null;
   target_buyer: string | null;
   core_pain: string | null;
+  monetization_model?: string | null;
+  core_wedge?: string | null;
+  brand_voice?: string | null;
+  north_star_goal?: string | null;
+  growth_guardrails?: string[];
   brand_tokens: ProductTruthBrandTokens;
   verified_routes: ProductTruthRoute[];
   verified_features: string[];
@@ -92,17 +97,6 @@ export interface ProductTruth {
   recent_commits: ProductTruthCommit[];
   release_state: ProductTruthReleaseState;
   screenshots: string[];
-}
-
-export interface AntiSlopViolation {
-  gate: "banned_slop" | "stage_guard" | "unverified_pricing";
-  message: string;
-  match?: string;
-}
-
-export interface AntiSlopValidationResult {
-  valid: boolean;
-  violations: AntiSlopViolation[];
 }
 
 export interface ExtractProductTruthInput {
@@ -296,6 +290,36 @@ function discoverRepoConfigLiveUrl(
   return null;
 }
 
+export function isMeaningfulUserPrompt(raw?: string | null): boolean {
+  if (typeof raw !== "string") return false;
+  const normalized = raw
+    .trim()
+    .replace(/[.!?,;:]+$/g, "")
+    .trim();
+  if (!normalized) return false;
+  const tokens = normalized.split(/\s+/).filter((t) => /[a-z0-9]{2,}/i.test(t));
+  return tokens.length >= 2 || normalized.length >= 16;
+}
+
+export function isUnmodifiedStarterTemplateSource(relPath: string, content: string): boolean {
+  const lower = relPath.replace(/\\/g, "/").toLowerCase();
+  if (content.includes("TEMPORARY PREVIEW PLACEHOLDER: The agent will replace this with your application.")) {
+    return true;
+  }
+  if (content.includes("STARTER BACKEND: Adapt or replace these mock routes and data store")) {
+    return true;
+  }
+  if (
+    lower === "src/index.css" &&
+    content.includes("80degrees Production Design System & Living Token Foundation") &&
+    content.includes("--bg-main: #06080d;") &&
+    content.includes("--primary: #6366f1;")
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function extractBrandTokens(
   sourceFiles: Array<{ relPath: string; content: string }>
 ): ProductTruthBrandTokens {
@@ -308,6 +332,16 @@ function extractBrandTokens(
 
   for (const file of sourceFiles) {
     const lower = file.relPath.toLowerCase();
+    if (isUnmodifiedStarterTemplateSource(file.relPath, file.content)) {
+      continue;
+    }
+    if (
+      (lower === "index.html" || lower === "public/index.html") &&
+      (/<title>\s*80degrees\s*[—–-]\s*Web Preview\s*<\/title>/i.test(file.content) ||
+        /<title>\s*3D Game Preview\s*<\/title>/i.test(file.content))
+    ) {
+      continue;
+    }
     if (
       !logoMountPath &&
       lower.endsWith(".svg") &&
@@ -326,7 +360,7 @@ function extractBrandTokens(
       }
       if (!background) {
         const m =
-          content.match(/--(?:color-)?(?:background|bg|surface|paper)(?:-primary)?\s*:\s*(#[0-9a-fA-F]{3,8}|rgb[a]?\([^)]+\)|hsl[a]?\([^)]+\))/i) ||
+          content.match(/--(?:color-)?(?:background|bg|surface|paper)(?:-primary|-main)?\s*:\s*(#[0-9a-fA-F]{3,8}|rgb[a]?\([^)]+\)|hsl[a]?\([^)]+\))/i) ||
           content.match(/background\s*:\s*["'](#[0-9a-fA-F]{3,8})["']/i);
         if (m?.[1]) background = m[1].trim();
       }
@@ -426,6 +460,7 @@ function extractRoutesAndFeatures(
   for (const file of sourceFiles) {
     const rel = file.relPath;
     const lower = rel.toLowerCase();
+    if (isUnmodifiedStarterTemplateSource(rel, file.content)) continue;
     const isCode = /\.(tsx|jsx|ts|js|mjs|cjs|html)$/.test(lower);
     if (!isCode) continue;
 
@@ -820,92 +855,6 @@ export async function extractProductTruth(
   };
 }
 
-export const BANNED_SLOP_PHRASES = [
-  "unlock",
-  "seamless",
-  "seamlessly",
-  "revolutionary",
-  "game-changing",
-  "game changing",
-  "elevate",
-  "supercharge",
-  "in today's fast-paced world",
-  "next-gen",
-  "cutting-edge",
-  "delve into",
-] as const;
-
-const SHIPPED_LAUNCH_CLAIM_PATTERNS = [
-  /\bnow live\b/i,
-  /\bjust launched\b/i,
-  /\btry it today\b/i,
-  /\bsign up now\b/i,
-  /\bavailable now\b/i,
-  /\bwe just shipped\b/i,
-];
-
-export function validateAgainstProductTruth(
-  text: string,
-  truth: ProductTruth
-): AntiSlopValidationResult {
-  const violations: AntiSlopViolation[] = [];
-  const raw = String(text || "");
-
-  // Gate 1: Banned AI slop lexicon
-  for (const phrase of BANNED_SLOP_PHRASES) {
-    const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const re = new RegExp(`\\b${escaped}\\b`, "i");
-    const match = raw.match(re);
-    if (match) {
-      violations.push({
-        gate: "banned_slop",
-        message: `Remove generic AI filler word/phrase "${match[0]}". Use concrete product language.`,
-        match: match[0],
-      });
-    }
-  }
-
-  // Gate 2: Idea-stage guard (forbid shipped/live launch claims when stage === "idea_only")
-  if (truth.stage === "idea_only") {
-    for (const pattern of SHIPPED_LAUNCH_CLAIM_PATTERNS) {
-      const match = raw.match(pattern);
-      if (match) {
-        violations.push({
-          gate: "stage_guard",
-          message: `Project stage is "idea_only"; cannot claim shipped/live availability ("${match[0]}").`,
-          match: match[0],
-        });
-      }
-    }
-  }
-
-  // Gate 3: Pricing verification (reject unverified subscription prices absent from pricing_tiers)
-  const verifiedPrices = new Set(
-    truth.pricing_tiers
-      .map((t) => {
-        const num = t.price.match(/\$[0-9,.]+/);
-        return num ? num[0].replace(/,/g, "") : null;
-      })
-      .filter((x): x is string => Boolean(x))
-  );
-
-  for (const m of raw.matchAll(/(\$[0-9][0-9,.]*)\s*(?:\/(?:mo|month|yr|year|seat|user|chair))/gi)) {
-    const normalizedPrice = m[1].replace(/,/g, "");
-    if (!verifiedPrices.has(normalizedPrice)) {
-      violations.push({
-        gate: "unverified_pricing",
-        message: `Claimed price "${m[0]}" is not present in PRODUCT_TRUTH.json pricing_tiers.`,
-        match: m[0],
-      });
-    }
-  }
-
-  return {
-    valid: violations.length === 0,
-    violations,
-  };
-}
-
 export async function readInitialPromptFromMetaOrChat(
   projectPath: string
 ): Promise<{ initialPrompt?: string; manualLiveUrl?: string | null }> {
@@ -923,7 +872,7 @@ export async function readInitialPromptFromMetaOrChat(
         liveUrl?: unknown;
       };
       const rawPrompt = meta.initial_prompt ?? meta.initialPrompt;
-      if (typeof rawPrompt === "string" && rawPrompt.trim()) {
+      if (typeof rawPrompt === "string" && isMeaningfulUserPrompt(rawPrompt)) {
         initialPrompt = rawPrompt.trim();
       }
       const rawUrl = meta.live_url ?? meta.liveUrl;
@@ -978,7 +927,7 @@ export async function readInitialPromptFromMetaOrChat(
             (typeof ev.prompt === "string" && ev.prompt) ||
             "";
           const clean = candidate.trim();
-          if (clean && clean.toLowerCase() !== "continue") {
+          if (isMeaningfulUserPrompt(clean)) {
             initialPrompt = clean;
             break;
           }

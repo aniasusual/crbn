@@ -44,7 +44,7 @@ describe("CompanyService & Template Scaffolding", () => {
     await fs.rm(tempDir, { recursive: true, force: true });
   });
 
-  test("initializes company and scaffolds all 10 baseline Agenta packages (+ local engineering = 11 roster)", async () => {
+  test("initializes company with all 10 baseline Agenta agents (+ local engineering = 11 roster) without dead local plugin files", async () => {
     const company = await companyService.initializeCompany(tempDir, "super-analytics");
 
     expect(company.name).toBe("Super Analytics");
@@ -83,27 +83,8 @@ describe("CompanyService & Template Scaffolding", () => {
     expect(companyJson.agents.length).toBe(10);
     expect(companyJson.templateAgents.length).toBe(10);
 
-    // Verify each agent has valid Agenta-native package structure
-    for (const agentId of expectedIds) {
-      const agentDir = path.join(tempDir, "company", "agents", agentId);
-      const pluginJsonPath = path.join(agentDir, "plugin.json");
-      const agentsJsonPath = path.join(agentDir, "ai.agenta", "agents.json");
-      const agentsMdPath = path.join(agentDir, "ai.agenta", "agents", agentId, "AGENTS.md");
-      const setupMdPath = path.join(agentDir, "ai.agenta", "agents", agentId, "SETUP.md");
-
-      expect(fsSync.existsSync(pluginJsonPath)).toBe(true);
-      expect(fsSync.existsSync(agentsJsonPath)).toBe(true);
-      expect(fsSync.existsSync(agentsMdPath)).toBe(true);
-      expect(fsSync.existsSync(setupMdPath)).toBe(true);
-
-      const pluginJson = JSON.parse(await fs.readFile(pluginJsonPath, "utf-8"));
-      expect(pluginJson.name).toBe(agentId);
-      expect(pluginJson.extensions?.["ai.agenta"]?.manifest).toBe("./ai.agenta/agents.json");
-
-      const agentsJson = JSON.parse(await fs.readFile(agentsJsonPath, "utf-8"));
-      expect(agentsJson.entry).toBe(agentId);
-      expect(agentsJson.agents[agentId]).toBeDefined();
-    }
+    // Obsolete local company/agents/* plugin packages are no longer written to disk
+    expect(fsSync.existsSync(path.join(tempDir, "company", "agents"))).toBe(false);
   }, 30000);
 
   test("handles existing company project idempotently without creating duplicates", async () => {
@@ -931,7 +912,9 @@ describe("CompanyService & Template Scaffolding", () => {
     }) as typeof agentaProvisioner.provisionCompanyAgents;
 
     try {
-      await companyService.syncCompanyContext(tempDir, "super-analytics");
+      await companyService.syncCompanyContext(tempDir, "super-analytics", undefined, {
+        localOnly: false,
+      });
     } finally {
       agentaProvisioner.provisionCompanyAgents = origProvision;
     }

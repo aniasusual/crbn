@@ -1,0 +1,175 @@
+/* =========================================================
+   80degrees — BuildCompanyControl & Post-Deploy Nudge Popover
+   Borderless, Shadowless Studio Glass matching DeployStatusControl
+   across Light · Evening · Dark atmospheres
+   ========================================================= */
+
+.build-co-ctl {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.build-co-ctl__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 8px;
+  box-shadow: none;
+  background: var(--app-surface-card);
+  color: var(--ink);
+  font-family: var(--font-sans, 'Plus Jakarta Sans', -apple-system, sans-serif);
+  font-size: 11.75px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.14s ease, color 0.14s ease, opacity 0.14s ease, transform 0.12s ease;
+}
+
+.build-co-ctl__btn:hover:not(:disabled) {
+  background: var(--app-surface-hover);
+}
+
+.build-co-ctl__btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.build-co-ctl__btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.build-co-ctl__btn--primary {
+  background: var(--user-bubble-bg, #b8431f);
+  color: var(--user-bubble-fg, #faf8f2);
+}
+
+.build-co-ctl__btn--primary:hover:not(:disabled) {
+  background: var(--user-bubble-hover, #a13818);
+  color: var(--user-bubble-fg, #faf8f2);
+}
+
+.build-co-ctl__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.build-co-ctl__dot--nudge {
+  background: var(--user-bubble-fg, #faf8f2);
+  animation: buildCoNudgePulse 1.9s ease-in-out infinite;
+}
+
+@keyframes buildCoNudgePulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.22);
+    opacity: 0.55;
+  }
+}
+
+/* =========================================================
+   Post-Deploy Nudge Card (Matches .dept-lock-pop Card DNA)
+   ========================================================= */
+
+.build-co-nudge-pop {
+  position: fixed;
+  z-index: 9999;
+  width: 316px;
+  padding: 16px;
+  border: none;
+  border-radius: 16px;
+  box-shadow: none;
+  background: var(--app-popover-bg);
+  backdrop-filter: blur(32px) saturate(190%);
+  -webkit-backdrop-filter: blur(32px) saturate(190%);
+  color: var(--ink);
+  font-family: var(--font-sans, 'Plus Jakarta Sans', -apple-system, sans-serif);
+  box-sizing: border-box;
+  animation: buildCoPopFadeIn 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes buildCoPopFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.build-co-nudge-pop__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.build-co-nudge-pop__title {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+
+.build-co-nudge-pop__desc {
+  margin: 0 0 12px 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+
+.build-co-nudge-pop__actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.build-co-nudge-pop__dismiss {
+  height: 32px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 9px;
+  background: var(--app-surface);
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.build-co-nudge-pop__dismiss:hover {
+  background: var(--app-surface-hover);
+  color: var(--ink);
+}
+
+.build-co-nudge-pop__cta {
+  flex: 1;
+  height: 32px;
+  padding: 0 13px;
+  border: none;
+  border-radius: 9px;
+  background: var(--app-cta-bg);
+  color: var(--app-cta-fg);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, opacity 0.14s ease;
+}
+
+.build-co-nudge-pop__cta:hover {
+  background: var(--app-cta-hover);
+}

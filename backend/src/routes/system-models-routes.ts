@@ -28,6 +28,7 @@ export async function handleSystemAndModelsRoutes(params: {
     updateService,
     activeBridges,
     notifyBridgesOfProviderChange,
+    extractAgentaSessionHint,
   } = ctx;
 
   if (url.pathname === "/api/system/models-and-hardware" && req.method === "GET") {
@@ -138,7 +139,7 @@ export async function handleSystemAndModelsRoutes(params: {
     const projName = url.searchParams.get("project")?.trim() || "";
     const proj = projName ? await projectManager.getProject(projName).catch(() => null) : null;
     const [catalogAuth, vaultSlugs] = await Promise.all([
-      resolveAgentaCatalogAuth(proj?.path, proj?.name),
+      resolveAgentaCatalogAuth(proj?.path, proj?.name, extractAgentaSessionHint(req)),
       proj ? getProjectAgentaVaultSlugs(proj.path, modelsService) : Promise.resolve(undefined),
     ]);
     const liveHarnesses = await fetchLiveAgentaHarnesses(

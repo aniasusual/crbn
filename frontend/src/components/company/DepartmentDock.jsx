@@ -1,4 +1,5 @@
-import React, { useRef, useState, useCallback, useId } from 'react';
+import React, { useRef, useState, useCallback, useId, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   motion,
   useMotionValue,
@@ -599,9 +600,37 @@ export function DepartmentSquircleIcon({ id, size = 32, className = '' }) {
    Spring-Magnified macOS Sonoma Dock Item
    ========================================================================== */
 
+const LOCKED_DEPT_DESCRIPTIONS = {
+  hq: 'Coordinates all 6 departments and executes goals from your codebase.',
+  product: 'Market research, conversion audits, and implementation-ready specs.',
+  growth: 'Buyer discovery, real-UI demo videos, and multi-channel launch kits.',
+  sales: 'ICP lead discovery, account enrichment, and personalized outreach.',
+  support: 'Code-verified customer triage and reproducible bug escalations.',
+  finance: 'Unit economics, daily spend guardrails, billing, and compliance.',
+};
+
+const LockBadgeIcon = () => (
+  <svg
+    viewBox="0 0 16 16"
+    width="8.5"
+    height="8.5"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2.1"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <rect x="3.25" y="7.25" width="9.5" height="6.5" rx="1.6" />
+    <path d="M5.25 7.25V5a2.75 2.75 0 0 1 5.5 0v2.25" />
+  </svg>
+);
+
 function DepartmentDockButton({
   item,
   isActive,
+  isLocked = false,
+  isPopupOpen = false,
   status = {},
   mouseY,
   iconSize,
@@ -609,6 +638,7 @@ function DepartmentDockButton({
   magneticDistance,
   reducedMotion,
   onSelect,
+  onOpenLockedPopup,
 }) {
   const buttonRef = useRef(null);
   const [hovered, setHovered] = useState(false);
@@ -633,21 +663,29 @@ function DepartmentDockButton({
   const rawLiftX = useTransform(smoothScale, (s) => (s - 1) * 5);
   const smoothLiftX = useSpring(rawLiftX, springCfg);
 
-  const badgeCount = Number(status.badge || 0);
-  const isRunning = Boolean(status.isRunning);
-  const hasUnread = Boolean(status.hasUnread) && !isActive && badgeCount === 0 && !isRunning;
+  const badgeCount = isLocked ? 0 : Number(status.badge || 0);
+  const isRunning = !isLocked && Boolean(status.isRunning);
+  const hasUnread = !isLocked && Boolean(status.hasUnread) && !isActive && badgeCount === 0 && !isRunning;
 
   return (
     <motion.button
       ref={buttonRef}
       type="button"
-      className={`dept-dock-item ${isActive ? 'dept-dock-item--active' : ''}`}
-      aria-label={item.label}
+      className={`dept-dock-item ${isActive ? 'dept-dock-item--active' : ''} ${
+        isLocked ? 'dept-dock-item--locked' : ''
+      }`}
+      aria-label={isLocked ? `${item.label} (Locked)` : item.label}
       aria-current={isActive ? 'page' : undefined}
+      aria-expanded={isLocked ? isPopupOpen : undefined}
       onClick={() => {
         setFocused(false);
         setHovered(false);
-        onSelect(item.id);
+        if (isLocked) {
+          const rect = buttonRef.current?.getBoundingClientRect();
+          onOpenLockedPopup?.(item, rect || null);
+          return;
+        }
+        onSelect?.(item.id);
       }}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
@@ -666,6 +704,11 @@ function DepartmentDockButton({
 
       <DepartmentSquircleIcon id={item.id} size={null} />
 
+      {isLocked && (
+        <span className="dept-dock-item__lock-badge" aria-hidden="true">
+          <LockBadgeIcon />
+        </span>
+      )}
       {isRunning && (
         <span
           className="dept-dock-item__running-ring"
@@ -682,7 +725,7 @@ function DepartmentDockButton({
       {hasUnread && <span className="dept-dock-item__unread-dot" />}
 
       <AnimatePresence initial={false}>
-        {(hovered || focused) && (
+        {(hovered || focused) && !isPopupOpen && (
           <div className="dept-dock-tooltip-wrap">
             <motion.div
               role="tooltip"
@@ -694,7 +737,9 @@ function DepartmentDockButton({
             >
               <span className="dept-dock-tooltip__title">{item.label}</span>
               <span className="dept-dock-tooltip__sub">
-                {item.id === 'engineering'
+                {isLocked
+                  ? 'Locked · Click to preview & unlock'
+                  : item.id === 'engineering'
                   ? 'Engineering Chat & Live Preview'
                   : item.id === 'hq'
                   ? 'Chief of Staff & Company Board'
@@ -717,12 +762,57 @@ export default function DepartmentDock({
   activeDepartment = 'engineering',
   onSelectDepartment,
   departmentStates = {},
+  isCompanyLocked = false,
+  isAgentRunning = false,
+  onOpenCompanyOnboarding = null,
   iconSize = 38,
   maxScale = 1.24,
   magneticDistance = 110,
 }) {
   const mouseY = useMotionValue(Infinity);
   const reducedMotion = useReducedMotion() ?? false;
+  const [lockedPopup, setLockedPopup] = useState(null);
+  const popupRef = useRef(null);
+
+  useEffect(() => {
+    if (!isCompanyLocked) {
+      setLockedPopup(null);
+    }
+  }, [isCompanyLocked]);
+
+  useEffect(() => {
+    if (!lockedPopup) return undefined;
+    const onPointerDown = (e) => {
+      if (popupRef.current && !popupRef.current.contains(e.target)) {
+        setLockedPopup(null);
+      }
+    };
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setLockedPopup(null);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [lockedPopup]);
+
+  const handleOpenLockedPopup = useCallback((item, rect) => {
+    setLockedPopup((prev) => {
+      if (prev?.item?.id === item.id) return null;
+      const popHeight = 196;
+      const rawTop = rect ? rect.top + rect.height / 2 - popHeight / 2 : 140;
+      const clampedTop = Math.max(
+        12,
+        Math.min(rawTop, (typeof window !== 'undefined' ? window.innerHeight : 800) - popHeight - 12)
+      );
+      const left = rect ? rect.right + 14 : 76;
+      return { item, top: clampedTop, left };
+    });
+  }, []);
 
   const handleMouseMove = useCallback(
     (e) => {
@@ -736,31 +826,88 @@ export default function DepartmentDock({
   }, [mouseY]);
 
   return (
-    <nav className="dept-dock-rail" aria-label="Company Departments">
-      <div
-        className="dept-dock"
-        onMouseMove={reducedMotion ? undefined : handleMouseMove}
-        onMouseLeave={handleMouseLeave}
-      >
-        {DEPARTMENT_DOCK_ITEMS.map((item) => (
-          <React.Fragment key={item.id}>
-            <DepartmentDockButton
-              item={item}
-              isActive={activeDepartment === item.id}
-              status={departmentStates[item.id]}
-              mouseY={mouseY}
-              iconSize={iconSize}
-              maxScale={maxScale}
-              magneticDistance={magneticDistance}
-              reducedMotion={reducedMotion}
-              onSelect={onSelectDepartment}
-            />
-            {item.dividerAfter && (
-              <div className="dept-dock__divider" role="separator" aria-hidden="true" />
-            )}
-          </React.Fragment>
-        ))}
-      </div>
-    </nav>
+    <>
+      <nav className="dept-dock-rail" aria-label="Company Departments">
+        <div
+          className="dept-dock"
+          onMouseMove={reducedMotion ? undefined : handleMouseMove}
+          onMouseLeave={handleMouseLeave}
+        >
+          {DEPARTMENT_DOCK_ITEMS.map((item) => {
+            const itemLocked = Boolean(isCompanyLocked && !item.isEngineering);
+            return (
+              <React.Fragment key={item.id}>
+                <DepartmentDockButton
+                  item={item}
+                  isActive={!itemLocked && activeDepartment === item.id}
+                  isLocked={itemLocked}
+                  isPopupOpen={lockedPopup?.item?.id === item.id}
+                  status={departmentStates[item.id]}
+                  mouseY={mouseY}
+                  iconSize={iconSize}
+                  maxScale={maxScale}
+                  magneticDistance={magneticDistance}
+                  reducedMotion={reducedMotion}
+                  onSelect={onSelectDepartment}
+                  onOpenLockedPopup={handleOpenLockedPopup}
+                />
+                {item.dividerAfter && (
+                  <div className="dept-dock__divider" role="separator" aria-hidden="true" />
+                )}
+              </React.Fragment>
+            );
+          })}
+        </div>
+      </nav>
+
+      {lockedPopup && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              ref={popupRef}
+              className="dept-lock-pop"
+              style={{ top: `${lockedPopup.top}px`, left: `${lockedPopup.left}px` }}
+              role="dialog"
+              aria-label={`${lockedPopup.item.label} preview`}
+            >
+              <div className="dept-lock-pop__head">
+                <DepartmentSquircleIcon id={lockedPopup.item.id} size={30} />
+                <div className="dept-lock-pop__titles">
+                  <div className="dept-lock-pop__title-row">
+                    <span className="dept-lock-pop__title">{lockedPopup.item.label}</span>
+                    <span className="dept-lock-pop__pill">
+                      <LockBadgeIcon />
+                      <span>Locked</span>
+                    </span>
+                  </div>
+                  <span className="dept-lock-pop__lead">{lockedPopup.item.leadName}</span>
+                </div>
+              </div>
+              <p className="dept-lock-pop__desc">
+                {LOCKED_DEPT_DESCRIPTIONS[lockedPopup.item.id] || lockedPopup.item.leadRole}
+              </p>
+              <div className="dept-lock-pop__footer">
+                <button
+                  type="button"
+                  className="dept-lock-pop__cta"
+                  disabled={Boolean(isAgentRunning)}
+                  title={
+                    isAgentRunning
+                      ? 'Wait for the current build step to finish'
+                      : 'Unlock Executive HQ & all 6 departments'
+                  }
+                  onClick={() => {
+                    const deptId = lockedPopup.item.id;
+                    setLockedPopup(null);
+                    onOpenCompanyOnboarding?.(deptId);
+                  }}
+                >
+                  Build Your Company
+                </button>
+              </div>
+            </div>,
+            document.body
+          )
+        : null}
+    </>
   );
 }

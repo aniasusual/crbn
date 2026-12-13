@@ -1,3 +1,4 @@
+import { signWorkspaceAgentIdentity } from "./workspace-identity-auth";
 import * as fs from "node:fs/promises";
 import * as fsSync from "node:fs";
 import * as path from "node:path";
@@ -18,12 +19,13 @@ import {
 } from "./dashboard-schema";
 import {
   extractProductTruth,
+  isMeaningfulUserPrompt,
   readInitialPromptFromMetaOrChat,
   type ProductTruth,
   type ProductTruthCommit,
 } from "./product-truth";
 import { readCachedProjectScreenshots } from "./preview-capture";
-import { readCompanyStateSidecar } from "./leads-service";
+import { listLeads, readCompanyReleaseState } from "./leads-service";
 import { renderPromptTemplate } from "../prompts/loader";
 import {
   isCompanyToolAllowedForAgent,
@@ -36,6 +38,19 @@ export interface SyncableMountFile {
   sha256: string;
 }
 
+export interface ProjectOnboardingProfile {
+  northStar?: string;
+  audience?: string;
+  audienceDetail?: string;
+  wedges?: string[];
+  voice?: string;
+  monetization?: string;
+  stage?: string;
+  guardrails?: string[];
+  priorities?: string[];
+  instructions?: string;
+}
+
 export interface ProjectContextBundle {
   companyName: string;
   projectName: string;
@@ -44,6 +59,8 @@ export interface ProjectContextBundle {
   htmlTitle?: string;
   htmlDescription?: string;
   initialPrompt?: string;
+  founderGoal?: string;
+  onboardingProfile?: ProjectOnboardingProfile;
   recentPrompts: Array<{ step: number; prompt: string; commit: string; timestamp: string }>;
   recentCommits: ProductTruthCommit[];
   techStack: string[];
@@ -61,6 +78,8 @@ export interface BuildProjectContextOptions {
   blackboardLiveUrl?: string | null;
   githubLiveUrl?: string | null;
   probeDeployment?: boolean;
+  founderGoal?: string | null;
+  onboardingProfile?: ProjectOnboardingProfile | null;
   fetchImpl?: typeof fetch;
 }
 
@@ -157,6 +176,11 @@ const GENERIC_TITLES: Record<string, true> = {
   "vite + react + ts": true,
   "react app": true,
   "80degrees-fullstack-app": true,
+  "80degrees — web preview": true,
+  "80degrees - web preview": true,
+  "80degrees – web preview": true,
+  "3d game preview": true,
+  "standing by": true,
   "autonomous company application": true,
   document: true,
 };
@@ -383,6 +407,121 @@ export function isGeneratedSystemMountPath(mountPath: string): boolean {
   return GENERATED_SYSTEM_MOUNT_PREFIXES_LOWER.some((prefix) => lower.startsWith(prefix));
 }
 
+/**
+ * Universal, stack-agnostic check verifying whether a project contains any real user work
+ * or imported source files beyond an untouched starter template scaffold.
+ */
+export async function inspectProjectHasRealContent(projectPath: string): Promise<boolean> {
+  const walkedFiles = await walkProjectFiles(projectPath);
+  if (walkedFiles.length === 0) {
+    return false;
+  }
+  if (!fsSync.existsSync(path.join(projectPath, ".git"))) {
+    return true;
+  }
+
+  const [gitSubjectsRaw, gitRemoteRaw, gitPorcelainRaw] = await Promise.all([
+    runGitCommand(projectPath, ["log", "-n", "15", "--pretty=format:%s"]),
+    runGitCommand(projectPath, ["remote"]),
+    runGitCommand(projectPath, ["status", "--porcelain"]),
+  ]);
+
+  const dirtyAppPaths = gitPorcelainRaw
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => line.replace(/^[MADRCU?!]{1,2}\s+/, "").replace(/^"|"$/g, ""))
+    .filter((rel) => {
+      const base = path.basename(rel);
+      if (Object.hasOwn(IGNORED_FILES, base)) return false;
+      if (
+        rel.startsWith(".80degrees") ||
+        rel === "company" ||
+        rel.startsWith("company/") ||
+        rel.startsWith(".agents/") ||
+        rel === ".agents" ||
+        rel.startsWith(".omp/") ||
+        rel.startsWith(".crbn/")
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+  const nonBadgeDirtyPaths: string[] = [];
+  for (const rel of dirtyAppPaths) {
+    if (rel.toLowerCase() === "index.html") {
+      try {
+        const html = await fs.readFile(path.join(projectPath, rel), "utf-8");
+        if (
+          /<title>\s*80degrees\s*[—–-]\s*Web Preview\s*<\/title>/i.test(html) ||
+          /<title>\s*3D Game Preview\s*<\/title>/i.test(html)
+        ) {
+          continue;
+        }
+      } catch {}
+    }
+    nonBadgeDirtyPaths.push(rel);
+  }
+  if (nonBadgeDirtyPaths.length > 0) {
+    return true;
+  }
+
+  if (gitRemoteRaw.trim().length > 0) {
+    return true;
+  }
+
+  try {
+    const metaPath = path.join(projectPath, ".80degrees_meta.json");
+    if (fsSync.existsSync(metaPath)) {
+      const meta = JSON.parse(await fs.readFile(metaPath, "utf-8")) as { template?: unknown };
+      if (meta.template === "local_import") {
+        return true;
+      }
+    }
+  } catch {}
+
+  const subjects = gitSubjectsRaw
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const hasNonScaffoldCommit = subjects.some((msg) => {
+    const low = msg.toLowerCase();
+    return (
+      low !== "initial project state" &&
+      low !== "initial repository state" &&
+      low !== "initial commit" &&
+      !low.startsWith("chore: initial")
+    );
+  });
+  if (hasNonScaffoldCommit) {
+    return true;
+  }
+
+  try {
+    const cpPath = path.join(projectPath, ".80degrees_checkpoints.json");
+    if (fsSync.existsSync(cpPath)) {
+      const cpData = JSON.parse(await fs.readFile(cpPath, "utf-8")) as {
+        steps?: Array<{ prompt?: string; step_number?: number }>;
+      };
+      const steps = Array.isArray(cpData.steps) ? cpData.steps : [];
+      const hasUserStep = steps.some(
+        (s) =>
+          (typeof s.step_number === "number" && s.step_number > 0) ||
+          (s.prompt &&
+            s.prompt !== "Initial Project State" &&
+            s.prompt !== "Initial Repository State" &&
+            isMeaningfulUserPrompt(s.prompt))
+      );
+      if (hasUserStep) {
+        return true;
+      }
+    }
+  } catch {}
+
+  return false;
+}
+
 export async function buildProjectContextBundle(
   projectPath: string,
   projectName: string,
@@ -391,13 +530,60 @@ export async function buildProjectContextBundle(
   activeAgents?: Array<Partial<ResolvedAgentMeta>>,
   options?: BuildProjectContextOptions
 ): Promise<ProjectContextBundle> {
-  const rawInputName = (companyName || projectName).trim();
+  let persistedName: string | undefined;
+  let persistedTagline: string | undefined;
+  let persistedGoal: string | undefined;
+  let persistedAgents: Array<Partial<ResolvedAgentMeta>> | undefined;
+  let persistedProfile: ProjectOnboardingProfile | undefined;
+  try {
+    const compFile = path.join(projectPath, ".80degrees_company.json");
+    if (fsSync.existsSync(compFile)) {
+      const rawComp = JSON.parse(await fs.readFile(compFile, "utf-8")) as {
+        name?: unknown;
+        tagline?: unknown;
+        founderGoal?: unknown;
+        onboardingProfile?: unknown;
+        agents?: unknown;
+      };
+      if (typeof rawComp.name === "string" && rawComp.name.trim()) {
+        persistedName = rawComp.name.trim();
+      }
+      if (typeof rawComp.tagline === "string" && rawComp.tagline.trim()) {
+        persistedTagline = rawComp.tagline.trim();
+      }
+      if (typeof rawComp.founderGoal === "string" && rawComp.founderGoal.trim()) {
+        persistedGoal = rawComp.founderGoal.trim();
+      }
+      if (
+        rawComp.onboardingProfile &&
+        typeof rawComp.onboardingProfile === "object" &&
+        !Array.isArray(rawComp.onboardingProfile)
+      ) {
+        persistedProfile = rawComp.onboardingProfile as ProjectOnboardingProfile;
+      }
+      if (Array.isArray(rawComp.agents)) {
+        persistedAgents = rawComp.agents as Array<Partial<ResolvedAgentMeta>>;
+      }
+    }
+  } catch {}
+
+  const effectiveCompanyNameInput = companyName || persistedName;
+  const effectiveTaglineInput = taglineInput ?? persistedTagline;
+  const effectiveActiveAgents = activeAgents ?? persistedAgents;
+  const onboardingProfile = options?.onboardingProfile || persistedProfile || undefined;
+  const founderGoal =
+    (typeof options?.founderGoal === "string" && options.founderGoal.trim()) ||
+    persistedGoal ||
+    undefined;
+  const rawInputName = (effectiveCompanyNameInput || projectName).trim();
   let formattedCompanyName =
+    effectiveCompanyNameInput?.trim() ||
     rawInputName
       .split(/[-_]+/)
       .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
       .join(" ")
-      .trim() || projectName;
+      .trim() ||
+    projectName;
   let pkgDesc = "";
   let scripts: Record<string, string> = {};
   const techStackSet = new Set<string>();
@@ -496,7 +682,8 @@ export async function buildProjectContextBundle(
         (s) =>
           s.prompt &&
           s.prompt !== "Initial Project State" &&
-          s.prompt.toLowerCase() !== "continue"
+          s.prompt !== "Initial Repository State" &&
+          isMeaningfulUserPrompt(s.prompt)
       );
       hasUserCheckpoints = userSteps.length > 0;
       if (!initialPrompt && userSteps[0]?.prompt) {
@@ -541,8 +728,8 @@ export async function buildProjectContextBundle(
     `Full-stack application for ${formattedCompanyName}`;
 
   const tagline =
-    taglineInput && !taglineInput.startsWith("Autonomous business ")
-      ? taglineInput
+    effectiveTaglineInput && !effectiveTaglineInput.startsWith("Autonomous business ")
+      ? effectiveTaglineInput
       : htmlTitle || resolvedDescription.slice(0, 120);
   // 5. Walk project source files & read high-signal files for deterministic PRODUCT_TRUTH.json extraction
   const walkedFiles = await walkProjectFiles(projectPath);
@@ -577,7 +764,7 @@ export async function buildProjectContextBundle(
   );
 
   // 6. Lightweight commit list + release state sidecar for PRODUCT_TRUTH.json (agents run native git directly for full diffs/logs)
-  const [gitCommitsRaw, gitPorcelainRaw, companyStateSidecar] = await Promise.all([
+  const [gitCommitsRaw, gitPorcelainRaw, releaseState, projectLeads] = await Promise.all([
     runGitCommand(projectPath, [
       "log",
       "-n",
@@ -587,7 +774,8 @@ export async function buildProjectContextBundle(
       "--pretty=format:%h%x1f%ad%x1f%s%x1e",
     ]),
     runGitCommand(projectPath, ["status", "--porcelain"]),
-    readCompanyStateSidecar(projectPath).catch(() => null),
+    readCompanyReleaseState(projectPath).catch(() => null),
+    listLeads(projectPath, { includeDisqualified: true }).catch(() => []),
   ]);
   const isWorkingTreeDirty = gitPorcelainRaw
     .split("\n")
@@ -626,10 +814,30 @@ export async function buildProjectContextBundle(
     manualLiveUrl: metaAndChat.manualLiveUrl,
     blackboardLiveUrl: options?.blackboardLiveUrl,
     githubLiveUrl: options?.githubLiveUrl,
-    releaseState: companyStateSidecar?.releaseState || null,
+    releaseState: releaseState || null,
     probeDeployment: options?.probeDeployment,
     fetchImpl: options?.fetchImpl,
   });
+  if (onboardingProfile?.audience && !productTruth.target_buyer) {
+    productTruth.target_buyer = onboardingProfile.audienceDetail
+      ? `${onboardingProfile.audience} — ${onboardingProfile.audienceDetail}`
+      : onboardingProfile.audience;
+  }
+  if (onboardingProfile?.wedges && onboardingProfile.wedges.length > 0) {
+    productTruth.core_wedge = onboardingProfile.wedges.join(" · ");
+  }
+  if (onboardingProfile?.voice) {
+    productTruth.brand_voice = onboardingProfile.voice;
+  }
+  if (onboardingProfile?.northStar) {
+    productTruth.north_star_goal = onboardingProfile.northStar;
+  }
+  if (onboardingProfile?.guardrails && onboardingProfile.guardrails.length > 0) {
+    productTruth.growth_guardrails = onboardingProfile.guardrails;
+  }
+  if (onboardingProfile?.monetization) {
+    productTruth.monetization_model = onboardingProfile.monetization;
+  }
 
   const techStack = Array.from(techStackSet);
   const milestoneLines =
@@ -643,12 +851,50 @@ export async function buildProjectContextBundle(
           .map((c) => `- \`${c.hash}\` (${c.date}): ${c.message}`)
           .join("\n")
       : "- Initial project scaffolding";
-  const roster = getCompanyRoster(activeAgents);
+  const roster = getCompanyRoster(effectiveActiveAgents);
   const departmentLines = roster
     .map((ag) => `- **${ag.name} (\`${ag.id}\` / \`${ag.initials}\`)**: ${ag.role}`)
     .join("\n");
 
   const optionalMetaLines: string[] = [];
+  if (onboardingProfile?.northStar) {
+    optionalMetaLines.push(`- **30-Day North Star Goal**: ${onboardingProfile.northStar}`);
+  }
+  if (onboardingProfile?.audience) {
+    const audLabel = onboardingProfile.audienceDetail
+      ? `${onboardingProfile.audience} (${onboardingProfile.audienceDetail})`
+      : onboardingProfile.audience;
+    optionalMetaLines.push(`- **Target Audience**: ${audLabel}`);
+  }
+  if (onboardingProfile?.wedges && onboardingProfile.wedges.length > 0) {
+    optionalMetaLines.push(
+      `- **Core Product Wedge (Why We Win)**: ${onboardingProfile.wedges.join(" · ")}`
+    );
+  }
+  if (onboardingProfile?.voice) {
+    optionalMetaLines.push(`- **Public Brand Voice & Tone**: ${onboardingProfile.voice}`);
+  }
+  if (onboardingProfile?.monetization) {
+    optionalMetaLines.push(`- **Monetization Model**: ${onboardingProfile.monetization}`);
+  }
+  if (onboardingProfile?.stage) {
+    optionalMetaLines.push(`- **Founder-Reported Stage**: ${onboardingProfile.stage}`);
+  }
+  if (onboardingProfile?.guardrails && onboardingProfile.guardrails.length > 0) {
+    optionalMetaLines.push(
+      `- **Founder Boundaries & Guardrails**: ${onboardingProfile.guardrails.join(" · ")}`
+    );
+  }
+  if (onboardingProfile?.priorities && onboardingProfile.priorities.length > 0) {
+    optionalMetaLines.push(
+      `- **Immediate Priorities**: ${onboardingProfile.priorities.join(" · ")}`
+    );
+  }
+  if (onboardingProfile?.instructions) {
+    optionalMetaLines.push(`- **Founder Instructions**: "${onboardingProfile.instructions}"`);
+  } else if (founderGoal) {
+    optionalMetaLines.push(`- **Founder's Stated Situation & Goal**: "${founderGoal}"`);
+  }
   if (productTruth.deployment.url) {
     optionalMetaLines.push(
       `- **Live Deployment**: ${productTruth.deployment.url} (\`${productTruth.deployment.status}\`, source: \`${productTruth.deployment.source}\`)`
@@ -686,8 +932,8 @@ export async function buildProjectContextBundle(
   })}\n`;
 
   const syncedLeadsSnapshot: SyncableMountFile[] =
-    companyStateSidecar && companyStateSidecar.leads.length > 0
-      ? [makeMountFile("company/artifacts/sales/leads.json", JSON.stringify(companyStateSidecar.leads, null, 2))]
+    projectLeads.length > 0
+      ? [makeMountFile("company/artifacts/sales/leads.json", JSON.stringify(projectLeads, null, 2))]
       : [];
 
   const mountFiles: SyncableMountFile[] = [
@@ -705,6 +951,8 @@ export async function buildProjectContextBundle(
     htmlTitle,
     htmlDescription,
     initialPrompt,
+    ...(founderGoal ? { founderGoal } : {}),
+    ...(onboardingProfile ? { onboardingProfile } : {}),
     recentPrompts,
     recentCommits: productTruth.recent_commits,
     techStack,
@@ -747,41 +995,28 @@ function buildBlackboardSectionForRole(
 ): string {
   const isCoordinator = canonicalAgentId === "ops" || canonicalAgentId === "growth";
   const approvalActions = ROLE_ALLOWED_APPROVAL_ACTIONS[canonicalAgentId];
-  const lines: string[] = [];
+  const opsList: string[] = [];
   if (isCoordinator) {
-    if (!primaryInstructions.includes('action: "briefing"')) {
-      lines.push('- `blackboard({ action: "briefing" })` — Situational summary & active counts');
-    }
-    lines.push(
-      '- `blackboard({ action: "agents" })` — Active company agents & IDs',
-      '- `blackboard({ action: "tasks", status })` — List Kanban tasks'
-    );
+    if (!primaryInstructions.includes('action: "briefing"')) opsList.push("`briefing`");
+    opsList.push("`agents`", "`tasks`");
   }
-  if (!primaryInstructions.includes('action: "task_create"')) {
-    lines.push(
-      '- `blackboard({ action: "task_create", title, description, priority, dependencies, assignee })`'
-    );
-  }
-  if (!primaryInstructions.includes('action: "task_update"')) {
-    lines.push(
-      '- `blackboard({ action: "task_update", taskId, status, commitHash })`'
-    );
-  }
+  if (!primaryInstructions.includes('action: "task_create"')) opsList.push("`task_create`");
+  if (!primaryInstructions.includes('action: "task_update"')) opsList.push("`task_update`");
   if (!primaryInstructions.includes('action: "artifact_create"')) {
-    lines.push(
-      '- `blackboard({ action: "artifact_create", type, title, data, taskId })` (list via `action: "artifacts"`)'
-    );
+    opsList.push("`artifact_create`", "`artifacts`");
   } else if (!primaryInstructions.includes('action: "artifacts"')) {
-    lines.push('- `blackboard({ action: "artifacts", type })` — List existing Blackboard artifacts');
+    opsList.push("`artifacts`");
+  }
+  const lines: string[] = [];
+  if (opsList.length > 0) {
+    lines.push(`- Actions: ${opsList.join(", ")} (full schema in \`blackboard\` tool).`);
   }
   if (approvalActions && !primaryInstructions.includes('action: "approval_request"')) {
     lines.push(
-      `- \`blackboard({ action: "approval_request", actionType: "${approvalActions}", payload, taskId })\``
+      `- Approvals: \`blackboard({ action: "approval_request", actionType: "${approvalActions}", payload, taskId })\`.`
     );
   }
-  return lines.length > 0
-    ? `## Blackboard Tool (\`blackboard\`)\n${lines.join("\n")}`
-    : "";
+  return lines.length > 0 ? `## Blackboard (\`blackboard\`)\n${lines.join("\n")}` : "";
 }
 
 function truncateContextLine(text: string, maxChars = 360): string {
@@ -834,17 +1069,19 @@ export function mergeCompanyContextIntoAgentsMd(
     "- **Direct Subagent Delegation (When Attached)**: Only invoke or claim specialist Subagents that are explicitly present in your current tool list; if none are attached, execute directly with your own tools or coordinate via the `blackboard` tool."
   );
 
-  const meaningfulPrompts = bundle.recentPrompts.filter(
-    (m) =>
-      m.prompt &&
-      m.prompt !== "Initial Project State" &&
-      !/^con(?:ti|it)nue$/i.test(m.prompt.trim())
-  );
+  const meaningfulPrompts = bundle.recentPrompts.filter((m) => {
+    const p = (m.prompt || "").trim();
+    if (!p || p === "Initial Project State" || /^con(?:ti|it)nue$/i.test(p)) return false;
+    if (/^(?:\d+\)\s*run\s+bash|\d+\)\s*call\s+`?crbn_|use\s+crbn_media\s*\(do\s+not\s+edit)/i.test(p)) {
+      return false;
+    }
+    return true;
+  });
   const recentMilestonesPreview =
     meaningfulPrompts.length > 0
       ? meaningfulPrompts
-          .slice(-5)
-          .map((m) => `  - Step ${m.step} (\`${m.commit || "latest"}\`): ${truncateContextLine(m.prompt, 120)}`)
+          .slice(-3)
+          .map((m) => `  - Step ${m.step} (\`${m.commit || "latest"}\`): ${truncateContextLine(m.prompt, 110)}`)
           .join("\n")
       : "";
 
@@ -895,11 +1132,11 @@ export function mergeCompanyContextIntoAgentsMd(
     .join("\n");
 
   const subagentSection = subagentRosterLines
-    ? `## Attached Subagents (Direct Tool Delegation)\nOnly the following specialist subagents are attached and callable as tools:\n${subagentRosterLines}\n- Call independent subagents in parallel when a request spans multiple domains.\n- Answer subagent clarifying questions from workspace files yourself; ask the founder only when human business input is required.`
+    ? `## Attached Subagents (Direct Tool Delegation)\nCallable specialist subagent tools (invoke independent subagents in parallel; answer code-verifiable subagent questions yourself before asking the founder):\n${subagentRosterLines}`
     : "";
   const ownedDept = canonicalAgentId === "creative" ? null : primaryDashboardForAgentId(agent.id);
   const dashboardSection = ownedDept
-    ? `## Live Department Dashboard (\`${dashboardMountPathFor(ownedDept)}\`)\n- Keep \`${dashboardMountPathFor(ownedDept)}\` (\`title\`, \`summary\`, \`updatedAt\`, \`kpis[]\`, \`sections[]\`) updated and save deliverables under \`company/artifacts/${ownedDept}/\`.\n- Write concise, founder-facing dashboard copy: 1-sentence summary, short KPI values (<=16 chars), human deliverable titles, and no raw UUIDs, commit hashes, or JSON sidecar manifests.`
+    ? `## Live Department Dashboard (\`${dashboardMountPathFor(ownedDept)}\`)\n- Keep \`${dashboardMountPathFor(ownedDept)}\` scannable in 5s: \`summary\` <= 18 plain-English words; \`kpis\` <= 3 key metrics (labels/values <= 14 chars, no filler counts); \`sections\` <= 2 sections (<= 5 items each, save files in \`company/artifacts/${ownedDept}/${ownedDept === "hq" ? "`, no duplicate task tables" : "`"}).`
     : "";
 
   const truth = bundle.productTruth;
@@ -909,15 +1146,76 @@ export function mergeCompanyContextIntoAgentsMd(
       : `- **STAGE RULE (\`${truth.stage}\`)**: Claim **only** features, routes, and pricing verified in \`company/PRODUCT_TRUTH.json\` or workspace source files. Never invent capabilities or use AI filler buzzwords.`;
 
   const projectMetaLines: string[] = [];
+  if (bundle.onboardingProfile?.northStar) {
+    projectMetaLines.push(
+      `- **30-Day North Star Goal**: ${truncateContextLine(bundle.onboardingProfile.northStar)}`
+    );
+  }
+  if (bundle.onboardingProfile?.audience) {
+    const audLabel = bundle.onboardingProfile.audienceDetail
+      ? `${bundle.onboardingProfile.audience} (${bundle.onboardingProfile.audienceDetail})`
+      : bundle.onboardingProfile.audience;
+    projectMetaLines.push(`- **Target Audience**: ${truncateContextLine(audLabel)}`);
+  }
+  if (bundle.onboardingProfile?.wedges && bundle.onboardingProfile.wedges.length > 0) {
+    projectMetaLines.push(
+      `- **Core Product Wedge**: ${truncateContextLine(bundle.onboardingProfile.wedges.join(" · "))}`
+    );
+  }
+  if (bundle.onboardingProfile?.voice) {
+    projectMetaLines.push(
+      `- **Public Voice & Tone**: ${truncateContextLine(bundle.onboardingProfile.voice)}`
+    );
+  }
+  if (bundle.onboardingProfile?.monetization) {
+    projectMetaLines.push(
+      `- **Monetization Model**: ${truncateContextLine(bundle.onboardingProfile.monetization)}`
+    );
+  }
+  if (bundle.onboardingProfile?.stage) {
+    projectMetaLines.push(
+      `- **Founder-Reported Stage**: ${truncateContextLine(bundle.onboardingProfile.stage)}`
+    );
+  }
+  if (
+    bundle.onboardingProfile?.guardrails &&
+    bundle.onboardingProfile.guardrails.length > 0
+  ) {
+    projectMetaLines.push(
+      `- **Founder Boundaries (MUST OBEY)**: ${truncateContextLine(bundle.onboardingProfile.guardrails.join(" · "))}`
+    );
+  }
+  if (
+    bundle.onboardingProfile?.priorities &&
+    bundle.onboardingProfile.priorities.length > 0
+  ) {
+    projectMetaLines.push(
+      `- **Immediate Priorities**: ${truncateContextLine(bundle.onboardingProfile.priorities.join(" · "))}`
+    );
+  }
+  if (bundle.onboardingProfile?.instructions) {
+    projectMetaLines.push(
+      `- **Founder Instructions**: "${truncateContextLine(bundle.onboardingProfile.instructions)}"`
+    );
+  } else if (bundle.founderGoal) {
+    projectMetaLines.push(
+      `- **Founder's Current Situation & Goal**: "${truncateContextLine(bundle.founderGoal)}"`
+    );
+  }
   if (truth.deployment.url) {
     projectMetaLines.push(
       `- **Live Deployment**: ${truth.deployment.url} (\`${truth.deployment.status}\`, source: \`${truth.deployment.source}\`)`
     );
   }
+  const isScratchDiagnosticPrompt =
+    Boolean(bundle.initialPrompt) &&
+    /^(?:do\s+not\s+edit\s+src\/|\d+\)\s*run\s+bash|\d+\)\s*call\s+`?crbn_|use\s+crbn_media\s*\(do\s+not\s+edit)/i.test(
+      bundle.initialPrompt!.trim()
+    );
   const descAlreadyContainsPrompt =
     Boolean(bundle.initialPrompt) &&
     bundle.description.toLowerCase().includes(bundle.initialPrompt!.slice(0, 40).toLowerCase());
-  if (bundle.initialPrompt && !descAlreadyContainsPrompt) {
+  if (bundle.initialPrompt && !descAlreadyContainsPrompt && !isScratchDiagnosticPrompt) {
     projectMetaLines.push(`- **Founder Prompt**: "${truncateContextLine(bundle.initialPrompt)}"`);
   }
 
@@ -932,6 +1230,10 @@ export function mergeCompanyContextIntoAgentsMd(
     workflowId: agent.workflowId || "",
     name: agent.name,
     tools: effectiveTools,
+    sig: signWorkspaceAgentIdentity({
+      project: bundle.projectName,
+      role: agent.id,
+    }),
   });
 
   const hasTool = (toolName: Parameters<typeof isCompanyToolAllowedForAgent>[0]): boolean =>
@@ -968,7 +1270,7 @@ export function mergeCompanyContextIntoAgentsMd(
     !primaryInstructions.includes("crbn_media")
   ) {
     authorizedTools.push(
-      `- \`crbn_media({ op: "card" | "carousel" | "tts" | "music" | "bg_image" | "ai_clip" | "compose", spec, out })\`: Render branded social cards, 4:5 PNG/PDF carousels, audio, and story videos.`
+      `- \`crbn_media({ op: "card" | "carousel" | "image" | "bg_image" | "tts" | "music" | "ai_clip" | "compose", spec, out })\`: Render branded social cards, 4:5 PNG/PDF carousels, AI images, audio, and story videos.`
     );
   }
   if (

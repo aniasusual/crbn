@@ -63,6 +63,13 @@ describe("Task 6 — Event Bus Producer Coverage & Atomic Task Execution Checkou
 
     try {
       // 1. PRD artifact emits spec.approved -> subscribers ["ops", "engineering"]
+      const prdDiskPath = path.join(tempDir, "company", "artifacts", "product", "prd-sms-backfill.md");
+      await fs.mkdir(path.dirname(prdDiskPath), { recursive: true });
+      await fs.writeFile(
+        prdDiskPath,
+        "# 2-Way SMS Waitlist Backfill PRD\n\nImplements 2-tap SMS reply handler on `/api/sms/webhook`.\n",
+        "utf-8"
+      );
       const prdRes = await companyService.proxyBlackboardRequest(tempDir, "/artifacts", "POST", {
         type: "spec",
         title: "2-Way SMS Waitlist Backfill PRD",

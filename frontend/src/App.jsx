@@ -1179,6 +1179,9 @@ function StudioApp({ authUser, onSignOut, theme, setTheme }) {
             name: cleanName,
             template: templateId || 'node_react',
             model: globalDefaultModel,
+            ...(typeof prompt === 'string' && prompt.trim()
+              ? { initial_prompt: prompt.trim() }
+              : {}),
           }),
         });
 

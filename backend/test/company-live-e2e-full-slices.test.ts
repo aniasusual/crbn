@@ -8,7 +8,6 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { startCrbnGatewayServer } from "../../gateway/src/server";
-import { getCoreDb } from "../src/company/db";
 import { readCompanyStateSidecar } from "../src/company/leads-service";
 
 const AGENTA_API_URL = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
@@ -633,20 +632,21 @@ describe.skipIf(!liveFullStackUp)("Rigorous Full-Stack Live E2E Jobs (Slices 1, 
     const growthSse = await growthRes.text();
     expect(growthSse).toContain("Completed native SEO audit");
 
-    // Verify custom `seo_strategy` artifact persisted in live Agenta Postgres without HTTP 422!
-    const dbCore = getCoreDb();
-    const artRows = await dbCore`
-      SELECT type, title, data
-      FROM blackboard_artifacts
-      WHERE project_id = ${companyProjectId}
-        AND title = 'PulseStudio Technical SEO & GEO Audit'
-    `;
-    expect(artRows.length).toBe(1);
-    expect(artRows[0]?.type).toBe("generic");
-    const artData =
-      typeof artRows[0]?.data === "string" ? JSON.parse(artRows[0].data) : artRows[0]?.data;
-    expect(artData?.artifact_kind).toBe("seo_strategy");
-
+    // Verify custom `seo_strategy` artifact persisted in live Agenta via Blackboard HTTP API without HTTP 422!
+    const bbArtsRes = await fetch(
+      `http://127.0.0.1:${backendPort}/api/projects/pulse-studio/company/blackboard/artifacts`,
+      { headers: authHeaders }
+    );
+    expect(bbArtsRes.status).toBe(200);
+    const bbArtsBody = (await bbArtsRes.json()) as {
+      artifacts?: Array<{ type?: string; title?: string; data?: Record<string, unknown> }>;
+    };
+    const seoArt = (bbArtsBody.artifacts || []).find(
+      (a) => a.title === "PulseStudio Technical SEO & GEO Audit"
+    );
+    expect(seoArt).toBeDefined();
+    expect(seoArt?.type).toBe("generic");
+    expect(seoArt?.data?.artifact_kind).toBe("seo_strategy");
     // Verify LinearOps lead persisted in SQLite company state on Mac disk
     expect(fsSync.existsSync(path.join(workspaceDir, ".80degrees", "company.sqlite"))).toBe(true);
     const stateSidecar = await readCompanyStateSidecar(workspaceDir);
@@ -1032,16 +1032,18 @@ describe.skipIf(!liveFullStackUp)("Rigorous Full-Stack Live E2E Jobs (Slices 1, 
     );
     expect(childCardStat.size).toBeGreaterThan(2_000);
 
-    // And child's Blackboard artifact is persisted in live Agenta Postgres!
-    const dbCore = getCoreDb();
-    const childArtRows = await dbCore`
-      SELECT id, title
-      FROM blackboard_artifacts
-      WHERE project_id = ${companyProjectId}
-        AND title = 'Delegated Child Launch Asset'
-    `;
-    expect(childArtRows.length).toBe(1);
-
+    // And child's Blackboard artifact is persisted in live Agenta via Blackboard HTTP API!
+    const childBbArtsRes = await fetch(
+      `http://127.0.0.1:${backendPort}/api/projects/pulse-studio/company/blackboard/artifacts`,
+      { headers: authHeaders }
+    );
+    expect(childBbArtsRes.status).toBe(200);
+    const childBbArtsBody = (await childBbArtsRes.json()) as {
+      artifacts?: Array<{ id?: string; title?: string }>;
+    };
+    expect(
+      (childBbArtsBody.artifacts || []).some((a) => a.title === "Delegated Child Launch Asset")
+    ).toBe(true);
     // --- PART B: Live Parent Abort Cancellation Propagation ---
     const childCancelEntered = Promise.withResolvers<void>();
     const childCancelRelease = Promise.withResolvers<void>();

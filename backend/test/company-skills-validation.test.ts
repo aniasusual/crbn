@@ -309,6 +309,20 @@ describe("Multi-file WireSkill validation, deep cloning, and stock conflict stri
       expect(templateLoadCalls).toBe(0);
       expect(createdWorkflows).toHaveLength(BASELINE_COMPANY_AGENTS.length);
 
+      // Every newly created baseline workflow commits exactly 1 revision (zero redundant v0/v2 round-trips)
+      for (const wf of createdWorkflows) {
+        const wfRevs = committedRevisionsByWf.get(wf.id) || [];
+        expect(wfRevs).toHaveLength(1);
+      }
+      const opsCreated = createdWorkflows.find((w) => w.name === "Chief of Staff");
+      expect(opsCreated).toBeDefined();
+      const opsRevData = (committedRevisionsByWf.get(opsCreated!.id)?.[0] as Record<string, unknown>)?.data as
+        | { parameters?: { agent?: { tools?: Array<{ type?: string }> } } }
+        | undefined;
+      const opsRefTools = (opsRevData?.parameters?.agent?.tools || []).filter(
+        (t) => t.type === "reference"
+      );
+      expect(opsRefTools).toHaveLength(6);
       const growthCreated = createdWorkflows.find((w) => w.name === "Growth, SEO & Ads Lead");
       expect(growthCreated).toBeDefined();
       const crbnMeta = growthCreated?.meta.crbn;

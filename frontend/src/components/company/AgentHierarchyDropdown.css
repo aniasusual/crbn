@@ -300,3 +300,23 @@
   flex-shrink: 0;
   color: var(--red);
 }
+
+.co-agent-tree__row.is-locked {
+  opacity: 0.68;
+}
+
+.co-agent-tree__row.is-locked:hover {
+  opacity: 1;
+}
+
+.co-agent-tree__lock {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--ink-soft);
+}
+
+.co-agent-tree__row.is-locked:hover .co-agent-tree__lock {
+  color: var(--ink-2);
+}

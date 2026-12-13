@@ -52,24 +52,21 @@ describe("WP3: Binary Media Streaming, Demo Video Recorder & Branded Creative En
     expect(parseByteRangeHeader(null, 100)).toBeNull();
   });
 
-  test("enforces Zero-Slop Rule on background image prompts and handles /api/media-proxy cleanly", async () => {
-    // Rejects UI mockups, typography, and talking-head avatars
-    expect(validateBackgroundImagePrompt("Create a SaaS dashboard UI with pricing cards").valid).toBe(false);
-    expect(validateBackgroundImagePrompt("Bold headline text overlay saying Try Free").valid).toBe(false);
-    expect(validateBackgroundImagePrompt("Friendly AI talking head avatar presenter").valid).toBe(false);
+  test("validates non-empty media prompts without hardcoded word bans and handles /api/media-proxy cleanly", async () => {
+    // Rejects empty prompt structurally
+    expect(validateBackgroundImagePrompt("   ").valid).toBe(false);
 
-    // Accepts clean text-free background scene and appends strict zero-text suffix
-    const clean = validateBackgroundImagePrompt("Soft teal architectural glass light gradient");
+    // Preserves non-empty prompts verbatim without banning English words like "dashboard" or "button"
+    const clean = validateBackgroundImagePrompt("Driver looking at illuminated car dashboard button at dusk");
     expect(clean.valid).toBe(true);
-    expect(clean.sanitizedPrompt).toContain("strictly zero text");
+    expect(clean.sanitizedPrompt).toBe("Driver looking at illuminated car dashboard button at dusk");
 
-    // /api/media-proxy rejects UI prompt with 400
+    // /api/media-proxy rejects empty prompt with 400
     const badProxy = await handleMediaProxyRequest({
       action: "bg-image",
-      prompt: "Modern app UI screenshot mockup",
+      prompt: "   ",
     });
     expect(badProxy.status).toBe(400);
-
     // /api/media-proxy returns 503 gracefully when no paid key is configured
     const origKey = process.env.OPENAI_API_KEY;
     delete process.env.OPENAI_API_KEY;

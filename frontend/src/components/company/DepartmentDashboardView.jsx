@@ -25,6 +25,7 @@ import {
   distillOwnerLabel,
   distillSummary,
   isMachineSidecarArtifact,
+  isNoiseDashboardKpi,
   parseStatusCell,
 } from '../../lib/dashboard-distiller';
 import '../BlackboardPanel.css';
@@ -102,17 +103,7 @@ function splitAccountDomain(rawCell) {
 function DepartmentKpiStrip({ kpis, department }) {
   const filtered = useMemo(() => {
     if (!Array.isArray(kpis) || kpis.length === 0) return [];
-    return kpis.filter((k) => {
-      if (!k?.label) return false;
-      // Avoid duplicating live URL tile in HQ or live Spend card in Finance
-      if (department === 'hq' && /\.vercel\.app|\.netlify\.app|^https?:\/\//i.test(String(k.value || ''))) {
-        return false;
-      }
-      if (department === 'finance' && k.id === 'spend-cap') {
-        return false;
-      }
-      return true;
-    });
+    return kpis.filter((k) => !isNoiseDashboardKpi(k, department));
   }, [kpis, department]);
 
   if (filtered.length === 0) return null;
@@ -139,11 +130,11 @@ function DepartmentKpiStrip({ kpis, department }) {
     );
   }
 
-  const count = Math.min(4, filtered.length);
+  const count = Math.min(3, filtered.length);
 
   return (
     <div className={`dept-kpi-grid dept-kpi-grid--cols-${count}`}>
-      {filtered.slice(0, 4).map((kpi) => {
+      {filtered.slice(0, 3).map((kpi) => {
         const metaRaw = kpi.trend || (kpi.target ? `Target ${kpi.target}` : '');
         const { value, subNote } = distillKpiValue(kpi.value, metaRaw);
         const isLongValue = value.length > 13;
@@ -362,7 +353,7 @@ function TableSectionCard({ section }) {
     );
   }, [rows, query]);
 
-  const PAGE_LIMIT = 8;
+  const PAGE_LIMIT = 5;
   const visibleRows = expanded ? filteredRows : filteredRows.slice(0, PAGE_LIMIT);
 
   return (
@@ -548,31 +539,26 @@ function ArtifactListSectionCard({
   onOpenDeliverable,
 }) {
   const [showAll, setShowAll] = useState(false);
-  const [showSidecars, setShowSidecars] = useState(false);
 
   useEffect(() => {
     setShowAll(false);
-    setShowSidecars(false);
   }, [section.id]);
 
-  const { humanItems, sidecarItems } = useMemo(() => {
+  const humanItems = useMemo(() => {
     const human = [];
-    const sidecars = [];
     for (const art of section.items || []) {
       if (!art?.path && !art?.title) continue;
       if (art.path && excludePaths.has(art.path)) continue;
-      if (isMachineSidecarArtifact(art)) {
-        sidecars.push(art);
-      } else {
+      if (!isMachineSidecarArtifact(art)) {
         human.push(art);
       }
     }
-    return { humanItems: human, sidecarItems: sidecars };
+    return human;
   }, [section.items, excludePaths]);
 
-  if (humanItems.length === 0 && sidecarItems.length === 0) return null;
+  if (humanItems.length === 0) return null;
 
-  const LIMIT = 5;
+  const LIMIT = 4;
   const visibleHuman = showAll ? humanItems : humanItems.slice(0, LIMIT);
 
   const renderArtifactRow = (art) => {
@@ -614,19 +600,6 @@ function ArtifactListSectionCard({
           <span className="dept-card__count">{humanItems.length}</span>
         </div>
 
-        {sidecarItems.length > 0 && (
-          <button
-            type="button"
-            className="dept-text-btn"
-            onClick={() => setShowSidecars((v) => !v)}
-          >
-            {showSidecars
-              ? 'Hide manifests'
-              : `${sidecarItems.length} data manifest${
-                  sidecarItems.length > 1 ? 's' : ''
-                }`}
-          </button>
-        )}
       </div>
 
       {visibleHuman.length > 0 && (
@@ -647,11 +620,6 @@ function ArtifactListSectionCard({
         </div>
       )}
 
-      {showSidecars && sidecarItems.length > 0 && (
-        <div className="dept-doc-list dept-doc-list--sidecars">
-          {sidecarItems.map(renderArtifactRow)}
-        </div>
-      )}
     </section>
   );
 }
@@ -712,11 +680,46 @@ function FeaturedMediaStrip({ items, onOpenDeliverable }) {
 /* ==========================================================================
    Main Department Dashboard Stage
    ========================================================================== */
+const SHORT_AGENT_LABEL_BY_ID = {
+  ops: 'Chief of Staff',
+  product: 'Product Lead',
+  qa: 'QA & Security',
+  growth: 'Growth Lead',
+  creative: 'Creative Producer',
+  copywriter: 'Copywriter',
+  changelog: 'Release Manager',
+  sales: 'Sales Lead',
+  support: 'Support Lead',
+  finance: 'Finance & Ops',
+};
+
+function doesAgentBelongToDepartment(agentObj, deptId, deptMeta) {
+  if (!agentObj?.id || !deptId) return false;
+  const idLower = String(agentObj.id).toLowerCase();
+  if (idLower === 'engineering' || agentObj.isEngineering) return false;
+  if (deptId === 'growth' && ['growth', 'lead-growth', 'creative', 'copywriter', 'changelog'].includes(idLower)) {
+    return true;
+  }
+  if (deptId === 'hq' && (idLower === 'ops' || idLower === 'cos' || idLower === 'qa')) {
+    return true;
+  }
+  const primaryCands = (deptMeta?.candidateAgentIds || []).filter((c) => c !== 'ops');
+  if (primaryCands.some((c) => c.toLowerCase() === idLower)) return true;
+  if ((deptMeta?.specialists || []).some((s) => s.id?.toLowerCase() === idLower)) return true;
+  const agDept = String(agentObj.department || '').toLowerCase();
+  if (agDept === deptId) return true;
+  if (deptId === 'hq' && (agDept === 'engineering' || !agDept)) return true;
+  const parentLower = String(agentObj.parentId || '').toLowerCase();
+  if (parentLower === deptId) return true;
+  return false;
+}
+
 export default function DepartmentDashboardView({
   projectName,
   department,
   companyData,
   selectedAgentId = null,
+  onSelectAgentId = null,
   dashboardUpdateSignal,
   selectedModel,
   reasoningEffort,
@@ -776,13 +779,15 @@ export default function DepartmentDashboardView({
 
   const activeDepartmentAgent = useMemo(() => {
     if (selectedAgentId) {
-      const match = companyRoster.find(
-        (a) => a.id?.toLowerCase() === selectedAgentId.toLowerCase()
-      );
-      if (match) return match;
+      const match =
+        companyRoster.find((a) => a.id?.toLowerCase() === selectedAgentId.toLowerCase()) ||
+        deptMeta.specialists?.find((s) => s.id?.toLowerCase() === selectedAgentId.toLowerCase());
+      if (match && doesAgentBelongToDepartment(match, department, deptMeta)) {
+        return match;
+      }
     }
     return resolvedLeadAgent;
-  }, [selectedAgentId, companyRoster, resolvedLeadAgent]);
+  }, [selectedAgentId, companyRoster, department, deptMeta, resolvedLeadAgent]);
 
   const activeInspectorAgent = useMemo(() => {
     if (!inspectorAgentId) return null;
@@ -833,8 +838,20 @@ export default function DepartmentDashboardView({
     setInspectorAgentId(null);
     setReaderState(null);
     setSummaryExpanded(false);
+  }, [projectName]);
+
+  useEffect(() => {
+    setReaderState(null);
+    setSummaryExpanded(false);
     fetchDashboard(false);
   }, [fetchDashboard]);
+
+  // Keep open Agent Settings drawer synchronized whenever the active agent changes from the left dropdown
+  useEffect(() => {
+    const nextTargetId = activeDepartmentAgent?.id;
+    if (!nextTargetId) return;
+    setInspectorAgentId((prev) => (prev ? nextTargetId : null));
+  }, [activeDepartmentAgent?.id]);
 
   // Close drawers on Escape key
   useEffect(() => {
@@ -916,8 +933,13 @@ export default function DepartmentDashboardView({
 
       setInspectorAgentId(null);
       setCopiedReader(false);
-      const displayTitle =
-        cleanHumanText(title) || normalizedPath.split('/').pop() || normalizedPath;
+      const pathSegments = normalizedPath.split('/').filter(Boolean);
+      const leafName = pathSegments[pathSegments.length - 1] || normalizedPath;
+      const autoTitle =
+        leafName.toLowerCase() === 'skill.md' && pathSegments.length >= 2
+          ? `${pathSegments[pathSegments.length - 2]} · ${leafName}`
+          : leafName;
+      const displayTitle = cleanHumanText(title) || autoTitle;
       const isMarkdown = /\.(?:md|mdx|markdown)$/i.test(normalizedPath);
 
       if (isBinaryMediaPath(normalizedPath)) {
@@ -1116,33 +1138,38 @@ export default function DepartmentDashboardView({
   }, [department, dashboard?.sections]);
 
   // Order sections intentionally per department so high-signal data leads
+  // Keep dashboards focused and calm: HQ uses the unified Company Board below (no duplicate DAG tables);
+  // specialist departments show at most 3 clean non-empty sections with open work & deliverables first.
   const orderedSections = useMemo(() => {
+    if (department === 'hq') return [];
     const raw = Array.isArray(dashboard?.sections) ? dashboard.sections : [];
-    if (raw.length <= 1) return raw;
-
-    if (department === 'growth') {
-      // Put Channel Playbook table & Deliverables ahead of all-completed checklists
-      const score = (sec) => {
-        if (sec.type === 'table') return 1;
-        if (sec.type === 'artifact_list') return 2;
-        if (sec.type === 'checklist') {
-          const hasOpen = (sec.items || []).some((i) => i.status !== 'done');
-          return hasOpen ? 0 : 3;
-        }
-        return 4;
-      };
-      return [...raw].sort((a, b) => score(a) - score(b));
-    }
-
-    if (department === 'hq') {
-      return raw.filter((sec) => sec.type === 'checklist' || sec.type === 'table');
-    }
-
-    return raw;
+    const nonEmpty = raw.filter((sec) => {
+      if (sec.type === 'checklist') return Array.isArray(sec.items) && sec.items.length > 0;
+      if (sec.type === 'table') return Array.isArray(sec.rows) && sec.rows.length > 0;
+      if (sec.type === 'artifact_list') {
+        return (sec.items || []).some((it) => !isMachineSidecarArtifact(it));
+      }
+      if (sec.type === 'markdown') return Boolean(String(sec.content || '').trim());
+      return false;
+    });
+    const score = (sec) => {
+      if (sec.type === 'artifact_list') return 0;
+      if (sec.type === 'checklist') {
+        const hasOpen = (sec.items || []).some((i) => i.status !== 'done');
+        return hasOpen ? 1 : 3;
+      }
+      if (sec.type === 'table') return 2;
+      return 4;
+    };
+    return [...nonEmpty].sort((a, b) => score(a) - score(b)).slice(0, 3);
   }, [dashboard?.sections, department]);
 
   const isInspectorOpen = Boolean(inspectorAgentId);
-  const configLabel = `Configure ${activeDepartmentAgent.name || 'agent'}`;
+  const shortConfigAgentName =
+    SHORT_AGENT_LABEL_BY_ID[String(activeDepartmentAgent?.id || '').toLowerCase()] ||
+    activeDepartmentAgent?.name ||
+    'Agent';
+  const configLabel = `Configure ${activeDepartmentAgent?.name || 'agent'}`;
 
   return (
     <div className="dept-stage ag-bb-theme-dark">
@@ -1160,7 +1187,7 @@ export default function DepartmentDashboardView({
           </button>
           <button
             type="button"
-            className={`dept-stage__icon-btn ${isInspectorOpen ? 'is-active' : ''}`}
+            className={`dept-stage__config-btn ${isInspectorOpen ? 'is-active' : ''}`}
             onClick={() => {
               setReaderState(null);
               setInspectorAgentId((prev) =>
@@ -1172,6 +1199,7 @@ export default function DepartmentDashboardView({
             title={configLabel}
           >
             <DeptIconSettings />
+            <span className="dept-stage__config-btn-label">{shortConfigAgentName}</span>
           </button>
         </div>
       </div>
@@ -1216,15 +1244,7 @@ export default function DepartmentDashboardView({
             </div>
           ) : (
             <>
-              {/* HQ Vitals Strip (Production URL, Release, Daily Spend) */}
-              {department === 'hq' && (
-                <DepartmentOpsPanels
-                  projectName={projectName}
-                  department="hq"
-                  mode="hq-vitals"
-                />
-              )}
-
+              {/* HQ stays ultra-clean: Deploy/URL is already in the top bar; no redundant 3-tile vitals strip */}
               {/* Finance Hero Spend & Budget Card (Top of Finance) */}
               {department === 'finance' && (
                 <DepartmentOpsPanels
@@ -1311,6 +1331,18 @@ export default function DepartmentDashboardView({
                 </div>
               )}
 
+              {department !== 'hq' &&
+                department !== 'finance' &&
+                orderedSections.length === 0 &&
+                featuredMediaItems.length === 0 &&
+                (!Array.isArray(dashboard?.kpis) ||
+                  dashboard.kpis.filter((k) => !isNoiseDashboardKpi(k, department)).length === 0) && (
+                  <section className="dept-card">
+                    <p className="dept-stage__lead" style={{ margin: 0 }}>
+                      Nothing here yet — message <strong>{deptMeta.mentionHandle}</strong> in chat on the left whenever you are ready.
+                    </p>
+                  </section>
+                )}
               {/* Growth Paid Campaigns / Sales CRM Directory */}
               {(department === 'growth' || department === 'sales') && (
                 <DepartmentOpsPanels
@@ -1370,11 +1402,13 @@ export default function DepartmentDashboardView({
               <div className="dept-reader-header">
                 <div className="dept-reader-header__titles">
                   <span className="dept-reader-title">{readerState.title}</span>
-                  {readerState.path && (
-                    <span className="dept-reader-filename">
-                      {readerState.path.split('/').pop()}
-                    </span>
-                  )}
+                  {readerState.path &&
+                    readerState.path !== readerState.title &&
+                    readerState.path.split('/').pop() !== readerState.title && (
+                      <span className="dept-reader-filename">
+                        {readerState.path}
+                      </span>
+                    )}
                 </div>
                 <div className="dept-reader-header__actions">
                   {!readerState.isMedia &&

@@ -212,10 +212,12 @@ export class CheckpointManager {
     const now = new Date().toISOString();
     const stepId = `step_${Date.now()}`;
 
-    const bbMatch = (promptText || "").match(/\[Blackboard Task #([0-9a-f-]{36})\]/i);
+    const bbTagRe =
+      /\[(?:[^\]]*?\b)?Blackboard Task #([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]\s*/i;
+    const bbMatch = (promptText || "").match(bbTagRe);
     const blackboardTaskId = bbMatch?.[1];
     const cleanedPrompt = (promptText || "App update")
-      .replace(/\[Blackboard Task #[0-9a-f-]{36}\]\s*/i, "")
+      .replace(bbTagRe, "")
       .trim();
     const promptSummary = (cleanedPrompt || "App update")
       .slice(0, 70)

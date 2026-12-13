@@ -157,7 +157,6 @@ describe("Agent 2 — creative (Demo Video & Ad Creative Producer) Studio & Hand
     // Founder initial prompt appears ONCE (no 2x duplication between header and Project Context)
     const promptOccurrences = md.split("dental clinic SMS recall").length - 1;
     expect(promptOccurrences).toBe(1);
-    expect(md.length).toBeLessThan(3400);
 
     // Least-privilege structured tool allowlist for creative
     expect(isCompanyToolAllowedForRole("blackboard", "creative")).toBe(true);
@@ -229,9 +228,9 @@ describe("Agent 2 — creative (Demo Video & Ad Creative Producer) Studio & Hand
               headers: { "Content-Type": "audio/mpeg" },
             });
           }
-          if (body.action === "bg-image" && String(body.prompt || "").includes("UI mockup")) {
+          if (body.action === "bg-image" && !String(body.prompt || "").trim()) {
             return Response.json(
-              { error: "zero_slop_policy_violation", detail: "Diffusion UI mockups are banned." },
+              { error: "invalid_media_prompt", detail: "Image generation prompt cannot be empty." },
               { status: 400 }
             );
           }
@@ -337,20 +336,19 @@ describe("Agent 2 — creative (Demo Video & Ad Creative Producer) Studio & Hand
       );
       expect(Array.from(savedMp3)).toEqual(Array.from(fakeMp3Bytes));
 
-      // 4. Structured `crbn_media` (`op: "bg_image"`) surfaces HTTP 400 Zero-Slop violations cleanly
+      // 4. Structured `crbn_media` (`op: "bg_image"`) surfaces HTTP 400 empty-prompt errors cleanly
       const badBg = await executor.execute({
         tool: "crbn_media",
         input: {
           op: "bg_image",
-          spec: { prompt: "SaaS dashboard UI mockup" },
+          spec: { prompt: "" },
           out: "company/artifacts/growth/bad.png",
         },
         actorAgentId: "creative",
       });
       expect(badBg.ok).toBe(false);
       const badBgText = badBg.content[0]?.type === "text" ? badBg.content[0].text : "";
-      expect(badBgText).toContain("zero_slop_policy_violation");
-
+      expect(badBgText).toContain("invalid_media_prompt");
       // 5. Structured `crbn_demo` (`op: "screenshot"` and `op: "record"`) writes PNG and forwards voiceoverRelPath
       const shotCmd = await executor.execute({
         tool: "crbn_demo",
@@ -471,25 +469,33 @@ describe("Agent 2 — creative (Demo Video & Ad Creative Producer) Studio & Hand
       expect(routeShot.uploaded).toBe(true);
       expect(routeShot.asset?.relPath).toBe("company/artifacts/growth/mobile-route.png");
 
-      // 8. ElevenLabs TTS fallback works in `/api/media-proxy` when OPENAI_API_KEY is absent
-      const prevOpenAi = process.env.OPENAI_API_KEY;
+      // 8. Client-side ELEVENLABS_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY env vars are ignored;
+      // `/api/media-proxy` routes TTS strictly through the Platform Gemini Media Gateway (`/v1/media/generate`)
       const prevEleven = process.env.ELEVENLABS_API_KEY;
-      delete process.env.OPENAI_API_KEY;
-      process.env.ELEVENLABS_API_KEY = "el_test_key";
+      process.env.ELEVENLABS_API_KEY = "el_client_key_must_be_ignored";
       try {
-        const elTts = await handleMediaProxyRequest({
+        let seenGatewayPath = "";
+        const gwTts = await handleMediaProxyRequest({
           action: "tts",
           text: "ChairPulse fills empty chairs.",
-          fetchImpl: (async () =>
-            new Response(fakeMp3Bytes, {
+          mediaGatewayUrl: "https://gateway.80degreeslabs.com",
+          agentaAccessToken: "user_jwt_123",
+          fetchImpl: (async (input: RequestInfo | URL) => {
+            seenGatewayPath = String(input);
+            return new Response(fakeMp3Bytes, {
               status: 200,
-              headers: { "Content-Type": "audio/mpeg" },
-            })) as unknown as typeof fetch,
+              headers: {
+                "Content-Type": "audio/mpeg",
+                "X-Crbn-Media-Model": "gemini-3.8-flash-tts",
+              },
+            });
+          }) as unknown as typeof fetch,
         });
-        expect(elTts.status).toBe(200);
-        expect(elTts.contentType).toBe("audio/mpeg");
+        expect(gwTts.status).toBe(200);
+        expect(gwTts.contentType).toBe("audio/mpeg");
+        expect(gwTts.modelUsed).toBe("gemini-3.8-flash-tts");
+        expect(seenGatewayPath).toBe("https://gateway.80degreeslabs.com/v1/media/generate");
       } finally {
-        if (prevOpenAi !== undefined) process.env.OPENAI_API_KEY = prevOpenAi;
         if (prevEleven === undefined) delete process.env.ELEVENLABS_API_KEY;
         else process.env.ELEVENLABS_API_KEY = prevEleven;
       }

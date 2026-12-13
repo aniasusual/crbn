@@ -110,6 +110,7 @@ export function buildAgentRequest({
   onBusy = 'queue',
   steer = false,
   idempotencyKey = null,
+  isFreshSession = false,
 }) {
   const agentId = agent?.id || 'ops';
   const workflowId =
@@ -188,8 +189,9 @@ export function buildAgentRequest({
   const cleanHistory = messages.filter(hasAnswer);
   const lastMsg = cleanHistory[cleanHistory.length - 1];
   const outboundMessages =
-    sessionId && lastMsg?.role === 'user' ? [lastMsg] : cleanHistory;
-
+    sessionId && !(isFreshSession && cleanHistory.length > 1) && lastMsg?.role === 'user'
+      ? [lastMsg]
+      : cleanHistory;
   const resolvedIdempotencyKey =
     (typeof idempotencyKey === 'string' && idempotencyKey.trim()) ||
     (typeof lastMsg?.id === 'string' && lastMsg.id.trim()) ||
@@ -907,36 +909,94 @@ export const agentaSessionsApi = {
 
   async respondInteraction(
     projectName,
-    { sessionId, interactionId, toolCallId, approved, message, resolution, expectedExecutionId }
+    {
+      sessionId,
+      interactionId,
+      toolCallId,
+      approved,
+      message,
+      resolution,
+      answers,
+      expectedExecutionId,
+      idempotencyKey,
+    }
   ) {
-    const answerPayload =
-      resolution !== undefined
-        ? resolution
-        : {
-            approved: Boolean(approved),
-            ...(toolCallId ? { tool_call_id: toolCallId } : {}),
-            ...(message ? { message } : {}),
-          };
+    const hasBatchAnswers = Array.isArray(answers) && answers.length > 0;
+    const answerPayload = hasBatchAnswers
+      ? undefined
+      : resolution !== undefined
+      ? resolution
+      : {
+          approved: Boolean(approved),
+          ...(toolCallId ? { tool_call_id: toolCallId } : {}),
+          ...(message ? { message } : {}),
+        };
+    const computeDeterministicSuffix = (val) => {
+      if (!val) return '';
+      const str = typeof val === 'string' ? val : JSON.stringify(val);
+      let h = 2166136261;
+      for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      return `:${(h >>> 0).toString(36)}`;
+    };
+    const computedIdemKey =
+      (typeof idempotencyKey === 'string' && idempotencyKey.trim()) ||
+      (hasBatchAnswers
+        ? `batch-interactions:${interactionId}${computeDeterministicSuffix(answers)}`
+        : resolution !== undefined
+        ? `client-tool:${interactionId}${computeDeterministicSuffix(resolution)}`
+        : `approval:${interactionId}:${approved ? 'approve' : 'deny'}${computeDeterministicSuffix(
+            message
+          )}`);
+
     const res = await fetch(
       `${sessionsBaseUrl(projectName)}/interactions/${encodeURIComponent(interactionId)}/respond`,
       {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Idempotency-Key': resolution
-            ? `client-tool:${interactionId}`
-            : `approval:${interactionId}:${approved ? 'approve' : 'deny'}`,
+          'Idempotency-Key': computedIdemKey,
         },
         body: JSON.stringify({
           session_id: sessionId,
-          interaction_id: interactionId,
-          answer: answerPayload,
+          ...(hasBatchAnswers
+            ? { answers }
+            : {
+                interaction_id: interactionId,
+                answer: answerPayload,
+              }),
           ...(expectedExecutionId ? { expected_execution_id: expectedExecutionId } : {}),
         }),
       }
     );
     const data = await res.json().catch(() => ({}));
-    return { ok: res.ok || res.status === 409, status: res.status, data };
+    const rawCode = String(data?.code || data?.detail?.code || '').trim().toLowerCase();
+    const rawMessage = String(
+      data?.message ||
+        data?.detail?.message ||
+        (typeof data?.detail === 'string' ? data.detail : '') ||
+        ''
+    ).trim();
+    const isIdempotentAlreadyResponded =
+      res.status === 409 &&
+      (rawCode === 'already_responded' ||
+        rawCode === 'already_resolved' ||
+        rawCode === 'interaction_already_responded' ||
+        rawCode === 'interaction_already_resolved' ||
+        /already\s+(responded|resolved|answered)/i.test(rawMessage));
+    const ok = res.ok || isIdempotentAlreadyResponded;
+    return {
+      ok,
+      status: res.status,
+      data,
+      alreadyResponded: isIdempotentAlreadyResponded,
+      errorCode: !ok ? rawCode || null : null,
+      errorMessage: !ok
+        ? rawMessage || `Interaction response failed (HTTP ${res.status}).`
+        : null,
+    };
   },
 
   async cancelExecution(projectName, sessionId, expectedExecutionId) {

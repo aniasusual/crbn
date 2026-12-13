@@ -6,16 +6,10 @@ import * as path from "node:path";
 import {
   agentaProvisioner,
   DEFAULT_AGENTA_API_URL,
-  DEFAULT_AGENTA_AUTH_KEY,
+  resolveEffectiveAgentaAdminKey,
 } from "./agenta-provisioner";
 import { closeCompanyStateDb } from "./company-state-db";
 import { purgeCrbnGatewayTenant } from "./crbn-gateway-sync";
-import {
-  getCoreDb,
-  getTracingDb,
-  isPostgresConfigured,
-  isTracingPostgresConfigured,
-} from "./db";
 import { logCompany } from "./logger";
 import { isValidUuid } from "./templates";
 import {
@@ -188,31 +182,6 @@ export async function removeLocalCompanyFiles(
   } catch {}
 }
 
-function isLocalhostApiUrl(apiUrl: string): boolean {
-  try {
-    const parsed = new URL(apiUrl);
-    return (
-      parsed.hostname === "localhost" ||
-      parsed.hostname === "127.0.0.1" ||
-      parsed.hostname === "::1"
-    );
-  } catch {
-    return false;
-  }
-}
-
-async function purgeLocalTracingDbRows(agentaProjectId: string): Promise<void> {
-  if (!isValidUuid(agentaProjectId) || !isTracingPostgresConfigured()) return;
-  try {
-    const dbTracing = getTracingDb();
-    await dbTracing`DELETE FROM spans WHERE project_id = ${agentaProjectId}`.catch(() => {});
-    await dbTracing`DELETE FROM events WHERE project_id = ${agentaProjectId}`.catch(() => {});
-    await dbTracing`DELETE FROM records WHERE project_id = ${agentaProjectId}`.catch(() => {});
-    await dbTracing`DELETE FROM session_sequence_cursors WHERE project_id = ${agentaProjectId}`.catch(
-      () => {}
-    );
-  } catch {}
-}
 
 export async function purgeAgentaProjectData(params: {
   agentaProjectId: string;
@@ -227,7 +196,7 @@ export async function purgeAgentaProjectData(params: {
     process.env.AGENTA_API_URL ||
     DEFAULT_AGENTA_API_URL
   ).replace(/\/$/, "");
-  const authKey = process.env.AGENTA_AUTH_KEY || DEFAULT_AGENTA_AUTH_KEY;
+  const authKey = resolveEffectiveAgentaAdminKey(apiUrl);
 
   let userAuthHeader = params.agentaApiKey ? `ApiKey ${params.agentaApiKey}` : undefined;
   if (!userAuthHeader && isValidUuid(agentaProjectId)) {
@@ -302,38 +271,6 @@ export async function purgeAgentaProjectData(params: {
       }
     }
 
-    if (isLocalhostApiUrl(apiUrl) && isPostgresConfigured() && isValidUuid(agentaProjectId)) {
-      try {
-        const dbCore = getCoreDb();
-        const mountSessRows = (await dbCore`
-          SELECT DISTINCT session_id
-          FROM mounts
-          WHERE project_id = ${agentaProjectId}
-            AND session_id IS NOT NULL
-        `) as unknown as Array<{ session_id?: string }>;
-        const extraSessionIds = (mountSessRows || [])
-          .map((r) => String(r?.session_id || "").trim())
-          .filter((sid) => sid && !seenSessionIds.has(sid));
-        if (extraSessionIds.length > 0) {
-          await Promise.allSettled(
-            extraSessionIds.map(async (sid) => {
-              seenSessionIds.add(sid);
-              const delRes = await fetch(
-                `${apiUrl}/sessions/?project_id=${encodedProjId}&session_id=${encodeURIComponent(
-                  sid
-                )}`,
-                {
-                  method: "DELETE",
-                  headers: { Authorization: userAuthHeader! },
-                  signal: AbortSignal.timeout(3500),
-                }
-              );
-              markResponse(delRes);
-            })
-          );
-        }
-      } catch {}
-    }
 
     try {
       const mountsRes = markResponse(
@@ -488,27 +425,10 @@ export async function purgeAgentaProjectData(params: {
     }
   }
 
-  const isLocalTarget = isLocalhostApiUrl(apiUrl);
-  if (!projectDeleted && networkReachable && isLocalTarget && isPostgresConfigured()) {
-    try {
-      const dbCore = getCoreDb();
-      await dbCore`DELETE FROM session_turns WHERE project_id = ${agentaProjectId}`.catch(() => {});
-      await dbCore`DELETE FROM projects WHERE id = ${agentaProjectId} AND is_default = false`;
-      projectDeleted = true;
-    } catch (err) {
-      console.warn("[CompanyService] Could not delete company project from Agenta DB:", err);
-    }
-  }
 
-  if (projectDeleted && isLocalTarget) {
-    await purgeLocalTracingDbRows(agentaProjectId);
-    if (networkReachable) {
-      await Bun.sleep(250);
-      await purgeLocalTracingDbRows(agentaProjectId);
-    }
-  }
-
-  await purgeCrbnGatewayTenant(agentaProjectId).catch(() => false);
+  await purgeCrbnGatewayTenant(agentaProjectId, {
+    agentaApiKey: params.agentaApiKey,
+  }).catch(() => false);
   return { purged: projectDeleted, networkReachable };
 }
 

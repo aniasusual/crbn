@@ -317,21 +317,27 @@ describe("Audit Fixes — Security, Identity Preservation, Validation & Dirty-Tr
     }
   });
 
-  test("enforces idea_only stage guard via fallback truth extraction and detects dirty source trees", async () => {
+  test("validates referenced artifact file existence and detects dirty source trees", async () => {
     await fs.writeFile(
       path.join(tempDir, ".80degrees_meta.json"),
       JSON.stringify({ name: "chairpulse", initial_prompt: "Build dental SMS reminders" }),
       "utf-8"
     );
-    // Notice: company/PRODUCT_TRUTH.json does NOT exist on disk yet
     const rejected = await validateCompanyDeliverable({
       projectPath: tempDir,
-      kind: "publish_post",
-      title: "Launch Post",
-      payload: { text: "ChairPulse is now live! Sign up today at chairpulse.app." },
+      kind: "prd",
+      title: "Launch Spec",
+      payload: { markdown_path: "company/artifacts/product/missing-spec.md" },
     });
     expect(rejected.valid).toBe(false);
 
+    const allowed = await validateCompanyDeliverable({
+      projectPath: tempDir,
+      kind: "publish_post",
+      title: "Launch Post",
+      payload: { text: "ChairPulse is now live! Unlock seamless reminders at chairpulse.app." },
+    });
+    expect(allowed.valid).toBe(true);
     // Initialize git repo, commit initial state, then dirty src/App.tsx
     Bun.spawnSync(["git", "init"], { cwd: tempDir });
     Bun.spawnSync(["git", "config", "user.email", "dev@example.com"], { cwd: tempDir });

@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as fsSync from "node:fs";
 import * as path from "node:path";
+import * as crypto from "node:crypto";
 import type { ProductTruth } from "./product-truth";
 import { renderPromptTemplate } from "../prompts/loader";
 
@@ -119,6 +120,28 @@ export function checkVaultWritePermission(
   return { allowed: true, path: cleanPath, actor };
 }
 
+export function getDeniedVaultWritePrefixes(actorAgentId?: string | null): {
+  deniedDirs: string[];
+  deniedFiles: string[];
+} {
+  const actor = (actorAgentId || "founder").trim().toLowerCase() || "founder";
+  if (actor === "founder" || actor === "human" || actor === "admin") {
+    return { deniedDirs: [], deniedFiles: [] };
+  }
+  const deniedDirs: string[] = [];
+  const deniedFiles: string[] = [];
+  for (const rule of VAULT_ACL_RULES) {
+    if (!rule.allowedWriters.includes(actor)) {
+      if (rule.prefix.endsWith("/")) {
+        deniedDirs.push(rule.prefix.replace(/\/+$/, ""));
+      } else {
+        deniedFiles.push(rule.prefix);
+      }
+    }
+  }
+  return { deniedDirs, deniedFiles };
+}
+
 export function buildCompanyVaultSeedFiles(params: {
   companyName: string;
   description?: string;
@@ -131,8 +154,9 @@ export function buildCompanyVaultSeedFiles(params: {
       ? productTruth.pricing_tiers
           .map((t) => `- **${t.name}**: ${t.price} (\`${t.source_file}\`)`)
           .join("\n")
+      : productTruth?.monetization_model
+      ? `- **Model**: ${productTruth.monetization_model} (tier prices not yet hardcoded in source — Founder approval required before publishing).`
       : "- Pricing tiers not yet finalized in code (Founder approval required before publishing).";
-
   const sdks = productTruth?.installed_sdks;
   const subprocessorRows: string[] = [];
   if (sdks?.payments) subprocessorRows.push(`- **Payments**: ${sdks.payments}`);
@@ -147,22 +171,41 @@ export function buildCompanyVaultSeedFiles(params: {
       ? subprocessorRows.join("\n")
       : "- None detected yet; re-audit when analytics, billing, or monitoring SDKs are added.";
 
+  const extraCharterLines: string[] = [];
+  if (productTruth?.north_star_goal) {
+    extraCharterLines.push(`- **30-Day North Star**: ${productTruth.north_star_goal}`);
+  }
+  if (productTruth?.core_wedge) {
+    extraCharterLines.push(`- **Core Wedge**: ${productTruth.core_wedge}`);
+  }
+  if (productTruth?.growth_guardrails && productTruth.growth_guardrails.length > 0) {
+    extraCharterLines.push(
+      `- **Founder Boundaries**: ${productTruth.growth_guardrails.join(" · ")}`
+    );
+  }
+
   const vaultVars: Record<string, string> = {
     companyName,
     visionQuote:
       description || productTruth?.tagline || `Autonomous company charter for ${companyName}`,
     stage: productTruth?.stage || "idea_only",
     founderInitialPrompt: productTruth?.founder_initial_prompt || "(Pending founder prompt)",
+    northStarLines: extraCharterLines.join("\n"),
     targetBuyer:
       productTruth?.target_buyer || "UNVERIFIED — confirm target audience/buyer with founder",
     corePain:
-      productTruth?.core_pain || "UNVERIFIED — confirm core user problem with founder or cited research",
+      productTruth?.core_pain ||
+      productTruth?.core_wedge ||
+      "UNVERIFIED — confirm core user problem with founder or cited research",
     primaryColor: brand?.primary_color || "UNVERIFIED",
     backgroundColor: brand?.background_color || "UNVERIFIED",
     accentColor: brand?.accent_color || "UNVERIFIED",
     fontSans: brand?.font_sans || "UNVERIFIED",
     fontMono: brand?.font_mono || "UNVERIFIED",
     logoPath: brand?.logo_mount_path || "None detected",
+    brandVoice:
+      productTruth?.brand_voice ||
+      "UNVERIFIED — ask founder for preferred public voice before external publishing",
     pricingLines,
     subprocessorLines,
   };
@@ -185,6 +228,71 @@ export function buildCompanyVaultSeedFiles(params: {
   }));
 }
 
+const SEED_MANIFEST_REL_PATH = path.join(".80degrees", ".seed-manifest.json");
+
+
+async function readSeedManifest(projectPath: string): Promise<Record<string, string>> {
+  const manifestPath = path.join(projectPath, SEED_MANIFEST_REL_PATH);
+  if (!fsSync.existsSync(manifestPath)) return {};
+  try {
+    const parsed = JSON.parse(await fs.readFile(manifestPath, "utf-8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, string>;
+    }
+  } catch {}
+  return {};
+}
+
+async function saveSeedManifest(
+  projectPath: string,
+  manifest: Record<string, string>
+): Promise<void> {
+  const manifestPath = path.join(projectPath, SEED_MANIFEST_REL_PATH);
+  await fs.mkdir(path.dirname(manifestPath), { recursive: true });
+  await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2), "utf-8");
+}
+
+/**
+ * Writes a seed file if absent, OR refreshes it in-place when its on-disk SHA-256 still matches
+ * the previous system-seeded hash (meaning neither Founder nor an Agent has customized it).
+ */
+export async function writeOrRefreshSystemSeedFile(params: {
+  projectPath: string;
+  manifestKey: string;
+  absTargetPath: string;
+  nextContent: string;
+  manifest?: Record<string, string>;
+}): Promise<{ written: boolean; manifest: Record<string, string> }> {
+  const manifest = params.manifest ?? (await readSeedManifest(params.projectPath));
+  const nextHash = crypto.createHash("sha256").update(params.nextContent, "utf-8").digest("hex");
+
+  if (!fsSync.existsSync(params.absTargetPath)) {
+    await fs.mkdir(path.dirname(params.absTargetPath), { recursive: true });
+    await fs.writeFile(params.absTargetPath, params.nextContent, "utf-8");
+    manifest[params.manifestKey] = nextHash;
+    if (!params.manifest) await saveSeedManifest(params.projectPath, manifest);
+    return { written: true, manifest };
+  }
+
+  const prevSeedHash = manifest[params.manifestKey];
+  if (!prevSeedHash) {
+    return { written: false, manifest };
+  }
+
+  try {
+    const currentOnDisk = await fs.readFile(params.absTargetPath, "utf-8");
+    const currentHash = crypto.createHash("sha256").update(currentOnDisk, "utf-8").digest("hex");
+    if (currentHash === prevSeedHash && currentHash !== nextHash) {
+      await fs.writeFile(params.absTargetPath, params.nextContent, "utf-8");
+      manifest[params.manifestKey] = nextHash;
+      if (!params.manifest) await saveSeedManifest(params.projectPath, manifest);
+      return { written: true, manifest };
+    }
+  } catch {}
+
+  return { written: false, manifest };
+}
+
 export async function ensureLocalCompanyVaultSeeded(params: {
   projectPath: string;
   companyName: string;
@@ -193,12 +301,21 @@ export async function ensureLocalCompanyVaultSeeded(params: {
 }): Promise<VaultSeedFile[]> {
   const files = buildCompanyVaultSeedFiles(params);
   const vaultRoot = path.join(params.projectPath, ".80degrees", "vault");
+  const manifest = await readSeedManifest(params.projectPath);
+  let mutated = false;
   for (const file of files) {
     const abs = path.join(vaultRoot, file.path);
-    if (!fsSync.existsSync(abs)) {
-      await fs.mkdir(path.dirname(abs), { recursive: true });
-      await fs.writeFile(abs, file.content, "utf-8");
-    }
+    const res = await writeOrRefreshSystemSeedFile({
+      projectPath: params.projectPath,
+      manifestKey: `.80degrees/vault/${file.path}`,
+      absTargetPath: abs,
+      nextContent: file.content,
+      manifest,
+    });
+    if (res.written) mutated = true;
+  }
+  if (mutated) {
+    await saveSeedManifest(params.projectPath, manifest);
   }
   return files;
 }

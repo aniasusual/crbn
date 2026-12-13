@@ -4,7 +4,7 @@ import * as path from "node:path";
 import {
   agentaProvisioner,
   DEFAULT_AGENTA_API_URL,
-  DEFAULT_AGENTA_AUTH_KEY,
+  resolveEffectiveAgentaAdminKey,
 } from "./agenta-provisioner";
 import type {
   CompanyInfo,
@@ -47,6 +47,81 @@ export interface BlackboardWatchHost {
   captureAndSyncPreviewScreenshots: CompanyService["captureAndSyncPreviewScreenshots"];
   produceDemoVideoAsset: CompanyService["produceDemoVideoAsset"];
   dispatchTaskToEngineering: CompanyService["dispatchTaskToEngineering"];
+  shouldAutoTrigger: (company?: Partial<CompanyInfo> | null) => boolean;
+  fetchBlockedTaskIds: (
+    agentaProjectId: string,
+    authCtx: { userId?: string; apiKey?: string; accessToken?: string }
+  ) => Promise<Set<string>>;
+  dispatchNewlyUnblockedTasks: (
+    agentaProjectId: string,
+    previouslyBlockedIds: Set<string>,
+    activeAgents: CompanyInfo["agents"] | undefined,
+    authCtx: { userId?: string; apiKey?: string; accessToken?: string },
+    upstreamContext?: {
+      completedTask?: Record<string, unknown> | null;
+      milestoneStep?: { step_number: number; commit_hash: string; prompt: string } | null;
+    },
+    projectPath?: string
+  ) => Promise<unknown[]>;
+  canDispatchTaskTurn: (
+    agentaProjectId: string,
+    taskId: string,
+    cooldownMs?: number,
+    projectPath?: string
+  ) => boolean;
+  releaseTaskDispatchCooldown: (
+    agentaProjectId: string,
+    taskId: string,
+    projectPath?: string
+  ) => void;
+}
+
+async function completeTaskAndDispatchUnblocked(
+  host: BlackboardWatchHost,
+  params: {
+    projectPath: string;
+    agentaProjectId: string;
+    taskId: string;
+    company?: Partial<CompanyInfo> | null;
+    authCtx: { userId?: string; apiKey?: string; accessToken?: string };
+    extraPatch?: Record<string, unknown>;
+  }
+): Promise<void> {
+  const autoTrigger = host.shouldAutoTrigger(params.company);
+  const blockedBefore = autoTrigger
+    ? await host.fetchBlockedTaskIds(params.agentaProjectId, params.authCtx)
+    : new Set<string>();
+  const patchRes = await agentaProvisioner
+    .callBlackboardApi(
+      params.agentaProjectId,
+      `/tasks/${encodeURIComponent(params.taskId)}`,
+      "PATCH",
+      { status: "done", ...(params.extraPatch || {}) },
+      params.authCtx
+    )
+    .catch(() => null);
+  if (
+    autoTrigger &&
+    blockedBefore.size > 0 &&
+    patchRes &&
+    patchRes.status >= 200 &&
+    patchRes.status < 300
+  ) {
+    const completedTask =
+      isPlainRecord(patchRes.data) && isPlainRecord(patchRes.data.task)
+        ? patchRes.data.task
+        : null;
+    await host
+      .dispatchNewlyUnblockedTasks(
+        params.agentaProjectId,
+        blockedBefore,
+        params.company?.agents,
+        params.authCtx,
+        { completedTask },
+        params.projectPath
+      )
+      .catch(() => []);
+  }
 }
 
 export async function dispatchTaskToEngineeringImpl(host: BlackboardWatchHost, params: {
@@ -54,6 +129,7 @@ export async function dispatchTaskToEngineeringImpl(host: BlackboardWatchHost, p
   projectName: string;
   promptText: string;
   taskId?: string;
+  agentaProjectId?: string;
 }): Promise<{ dispatched: boolean; queued?: boolean; reason?: string }> {
   const cleanPrompt = params.promptText.trim();
   if (!cleanPrompt) {
@@ -82,15 +158,34 @@ export async function dispatchTaskToEngineeringImpl(host: BlackboardWatchHost, p
     taskId: params.taskId,
   });
 
-  if (res.dispatched) {
-    host.emitUiEvent({
-      type: "engineering_task_dispatched",
-      project: params.projectName,
-      prompt: cleanPrompt,
-      taskId: params.taskId,
-      queued: Boolean(res.queued),
-      timestamp: Date.now(),
-    });
+  if (res.dispatched || res.queued) {
+    if (params.taskId) {
+      let projId = params.agentaProjectId || "";
+      if (!projId) {
+        try {
+          const companyPath = path.join(params.projectPath, ".80degrees_company.json");
+          if (fsSync.existsSync(companyPath)) {
+            const parsed = JSON.parse(fsSync.readFileSync(companyPath, "utf-8")) as Partial<CompanyInfo>;
+            if (typeof parsed.agentaProjectId === "string") {
+              projId = parsed.agentaProjectId;
+            }
+          }
+        } catch {}
+      }
+      if (projId) {
+        host.sseDispatchedTasks.add(`${projId}:${params.taskId}`);
+      }
+    }
+    if (res.dispatched) {
+      host.emitUiEvent({
+        type: "engineering_task_dispatched",
+        project: params.projectName,
+        prompt: cleanPrompt,
+        taskId: params.taskId,
+        queued: Boolean(res.queued),
+        timestamp: Date.now(),
+      });
+    }
   }
   return res;
 }
@@ -133,9 +228,9 @@ export async function notifyChiefOfStaffFromEngineeringImpl(host: BlackboardWatc
 
   try {
     if (process.env.NODE_ENV !== "test" && process.env.BUN_ENV !== "test") {
-      await host.syncCompanyContext(params.projectPath, params.projectName).catch(
-        () => null
-      );
+      await host
+        .syncCompanyContext(params.projectPath, params.projectName, undefined, { localOnly: true })
+        .catch(() => null);
       await host.syncGatewayForProject(params.projectPath, params.projectName).catch(
         () => {}
       );
@@ -147,15 +242,13 @@ export async function notifyChiefOfStaffFromEngineeringImpl(host: BlackboardWatc
     };
 
     if (params.taskId && params.event === "task_completed") {
-      await agentaProvisioner
-        .callBlackboardApi(
-          company.agentaProjectId,
-          `/tasks/${encodeURIComponent(params.taskId)}`,
-          "PATCH",
-          { status: "done" },
-          authCtx
-        )
-        .catch(() => {});
+      await completeTaskAndDispatchUnblocked(host, {
+        projectPath: params.projectPath,
+        agentaProjectId: company.agentaProjectId,
+        taskId: params.taskId,
+        company,
+        authCtx,
+      });
     }
 
     const filesLine =
@@ -269,7 +362,7 @@ export async function captureAndSyncPreviewScreenshotsImpl(
   });
 
   if (shots.length > 0 && !options?.skipContextSync) {
-    await host.syncCompanyContext(projectPath, projectName).catch(() => null);
+    await host.syncCompanyContext(projectPath, projectName, undefined, { localOnly: true }).catch(() => null);
   }
   return { captured: shots.length, mode: target.mode, targetUrl: target.baseUrl };
 }
@@ -333,15 +426,30 @@ export function startBlackboardWatchImpl(
 
     const taskId = typeof task.id === "string" ? task.id : "";
     const dedupeKey = `${projId}:${taskId || "noid"}`;
-    if (taskId && host.sseDispatchedTasks.has(dedupeKey)) return;
-    if (taskId) host.sseDispatchedTasks.add(dedupeKey);
+    if (taskId) {
+      if (host.sseDispatchedTasks.has(dedupeKey)) return;
+      if (!host.canDispatchTaskTurn(projId, taskId, 15000, projectPath)) return;
+    }
 
     const title = typeof task.title === "string" ? task.title : "";
     const description = typeof task.description === "string" ? task.description : "";
     const combined = `${title}\n${description}`;
 
+    let companySnapshot: Partial<CompanyInfo> | null = null;
+    const loadCompanySnapshot = async (): Promise<Partial<CompanyInfo> | null> => {
+      if (companySnapshot) return companySnapshot;
+      try {
+        const companyPath = path.join(projectPath, ".80degrees_company.json");
+        if (fsSync.existsSync(companyPath)) {
+          companySnapshot = JSON.parse(await fs.readFile(companyPath, "utf-8")) as Partial<CompanyInfo>;
+        }
+      } catch {}
+      return companySnapshot;
+    };
+
     // Preview capture job requested by a cloud agent
     if (/\[capture_preview\]/i.test(combined)) {
+      if (taskId) host.sseDispatchedTasks.add(dedupeKey);
       const routeMatches = Array.from(combined.matchAll(/--route\s+([^\s]+)/g)).map((m) => m[1]);
       let capturedCount = 0;
       let captureErrMsg = "";
@@ -355,31 +463,37 @@ export function startBlackboardWatchImpl(
         captureErrMsg = err instanceof Error ? err.message : String(err);
       }
       if (taskId) {
-        const nextStatus = capturedCount > 0 ? "done" : "blocked";
-        await agentaProvisioner
-          .callBlackboardApi(
-            projId,
-            `/tasks/${encodeURIComponent(taskId)}`,
-            "PATCH",
-            {
-              status: nextStatus,
-              ...(nextStatus === "blocked"
-                ? {
-                    description: `${description}\n\n[Blocker] Preview screenshot capture produced 0 images${
-                      captureErrMsg ? `: ${captureErrMsg}` : " (preview server or Chromium unavailable)"
-                    }.`.trim(),
-                  }
-                : {}),
-            },
-            authCtx
-          )
-          .catch(() => {});
+        if (capturedCount > 0) {
+          await completeTaskAndDispatchUnblocked(host, {
+            projectPath,
+            agentaProjectId: projId,
+            taskId,
+            company: await loadCompanySnapshot(),
+            authCtx,
+          });
+        } else {
+          await agentaProvisioner
+            .callBlackboardApi(
+              projId,
+              `/tasks/${encodeURIComponent(taskId)}`,
+              "PATCH",
+              {
+                status: "blocked",
+                description: `${description}\n\n[Blocker] Preview screenshot capture produced 0 images${
+                  captureErrMsg ? `: ${captureErrMsg}` : " (preview server or Chromium unavailable)"
+                }.`.trim(),
+              },
+              authCtx
+            )
+            .catch(() => {});
+        }
       }
       return;
     }
 
     // Demo video recording job requested by a cloud agent behind NAT
     if (/\[record_demo\]/i.test(combined)) {
+      if (taskId) host.sseDispatchedTasks.add(dedupeKey);
       const routeMatch = combined.match(/--route\s+([^\s]+)/);
       const aspectMatch = combined.match(/--aspect\s+(16:9|9:16)/);
       const outMatch = combined.match(/--out\s+([^\s]+)/);
@@ -388,7 +502,7 @@ export function startBlackboardWatchImpl(
       try {
         const demoRes = await host.produceDemoVideoAsset(projectPath, projectName, {
           route: routeMatch?.[1] || "/",
-          aspect: (aspectMatch?.[1] as "16:9" | "16:9" | "9:16" | undefined) || "16:9",
+          aspect: (aspectMatch?.[1] as "16:9" | "9:16" | undefined) || "16:9",
           outRelPath: outMatch?.[1],
           captureAdapter: options?.captureAdapter,
         });
@@ -400,46 +514,60 @@ export function startBlackboardWatchImpl(
         demoErrMsg = err instanceof Error ? err.message : String(err);
       }
       if (taskId) {
-        const nextStatus = demoSucceeded ? "done" : "blocked";
-        await agentaProvisioner
-          .callBlackboardApi(
-            projId,
-            `/tasks/${encodeURIComponent(taskId)}`,
-            "PATCH",
-            {
-              status: nextStatus,
-              ...(nextStatus === "blocked"
-                ? {
-                    description: `${description}\n\n[Blocker] ${demoErrMsg}`.trim(),
-                  }
-                : {}),
-            },
-            authCtx
-          )
-          .catch(() => {});
+        if (demoSucceeded) {
+          await completeTaskAndDispatchUnblocked(host, {
+            projectPath,
+            agentaProjectId: projId,
+            taskId,
+            company: await loadCompanySnapshot(),
+            authCtx,
+          });
+        } else {
+          await agentaProvisioner
+            .callBlackboardApi(
+              projId,
+              `/tasks/${encodeURIComponent(taskId)}`,
+              "PATCH",
+              {
+                status: "blocked",
+                description: `${description}\n\n[Blocker] ${demoErrMsg}`.trim(),
+              },
+              authCtx
+            )
+            .catch(() => {});
+        }
       }
       return;
     }
 
     // Local Engineering coding task
     const promptText = [title, description].filter(Boolean).join("\n\n").trim();
-    if (!promptText) return;
+    if (!promptText) {
+      if (taskId) host.releaseTaskDispatchCooldown(projId, taskId, projectPath);
+      return;
+    }
     const res = await host.dispatchTaskToEngineering({
       projectPath,
       projectName,
       promptText,
       taskId: taskId || undefined,
+      agentaProjectId: projId,
     });
-    if (res.dispatched && taskId && status === "backlog") {
-      await agentaProvisioner
-        .callBlackboardApi(
-          projId,
-          `/tasks/${encodeURIComponent(taskId)}`,
-          "PATCH",
-          { status: "in_progress" },
-          authCtx
-        )
-        .catch(() => {});
+    if (res.dispatched || res.queued) {
+      if (taskId) host.sseDispatchedTasks.add(dedupeKey);
+      if (taskId && status === "backlog") {
+        await agentaProvisioner
+          .callBlackboardApi(
+            projId,
+            `/tasks/${encodeURIComponent(taskId)}`,
+            "PATCH",
+            { status: "in_progress" },
+            authCtx
+          )
+          .catch(() => {});
+      }
+    } else if (taskId) {
+      host.releaseTaskDispatchCooldown(projId, taskId, projectPath);
     }
   };
 
@@ -464,9 +592,11 @@ export function startBlackboardWatchImpl(
           process.env.AGENTA_API_URL ||
           DEFAULT_AGENTA_API_URL
         ).replace(/\/$/, "");
+        const adminKey = resolveEffectiveAgentaAdminKey(apiBase);
         const authHeader =
           options?.authHeader ||
-          (apiKey ? `ApiKey ${apiKey}` : `Access ${DEFAULT_AGENTA_AUTH_KEY}`);
+          (apiKey ? `ApiKey ${apiKey}` : adminKey ? `Access ${adminKey}` : "");
+        if (!authHeader) break;
 
         const res = await fetchFn(
           `${apiBase}/blackboard/watch?project_id=${encodeURIComponent(projId)}`,

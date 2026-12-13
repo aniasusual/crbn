@@ -63,6 +63,7 @@ export interface ProjectInfo {
   initial_prompt?: string;
   live_url?: string | null;
   deployment?: ProjectDeploymentInfo | null;
+  company_nudge_dismissed?: boolean;
   status: "running" | "stopped";
   port: number | null;
   backend_port: number | null;
@@ -86,6 +87,9 @@ const EXCLUDED_NAMES = new Set([
   "dist",
   ".cache",
   ".vite",
+  ".80degrees",
+  ".agents",
+  "company",
 ]);
 
 const BINARY_EXTENSIONS = new Set([
@@ -378,6 +382,7 @@ export class ProjectManager {
             meta.deployment && typeof meta.deployment === "object" && !Array.isArray(meta.deployment)
               ? (meta.deployment as ProjectDeploymentInfo)
               : null,
+          company_nudge_dismissed: Boolean(meta.company_nudge_dismissed),
           status: live ? "running" : (this.devServerManager ? "stopped" : (meta.status ?? "stopped")),
           port: live ? live.port : (this.devServerManager ? null : (meta.port ?? null)),
           backend_port: live ? live.backend_port : (this.devServerManager ? null : (meta.backend_port ?? null)),
@@ -649,6 +654,7 @@ export class ProjectManager {
       ...(project.initial_prompt ? { initial_prompt: project.initial_prompt } : {}),
       ...(project.live_url !== undefined ? { live_url: project.live_url } : {}),
       ...(project.deployment !== undefined ? { deployment: project.deployment } : {}),
+      ...(project.company_nudge_dismissed ? { company_nudge_dismissed: true } : {}),
       status: project.status,
       port: project.port,
       backend_port: project.backend_port ?? null,
@@ -1100,10 +1106,31 @@ export class ProjectManager {
 
   async saveCompany(
     projectName: string,
-    data: { name?: string; tagline?: string; templateAgents?: string[] } = {},
+    data: {
+      name?: string;
+      tagline?: string;
+      founderGoal?: string;
+      liveUrl?: string;
+      templateAgents?: string[];
+      onboardingProfile?: {
+        northStar?: string;
+        audience?: string;
+        audienceDetail?: string;
+        wedges?: string[];
+        voice?: string;
+        monetization?: string;
+        stage?: string;
+        guardrails?: string[];
+        priorities?: string[];
+        instructions?: string;
+      };
+    } = {},
     sessionHint?: AgentaSessionHint
   ): Promise<CompanyInfo> {
-    const project = await this.getProject(projectName);
+    let project = await this.getProject(projectName);
+    if (typeof data.liveUrl === "string" && data.liveUrl.trim()) {
+      project = await this.setLiveUrl(projectName, data.liveUrl.trim());
+    }
     return await companyService.initializeCompany(project.path, project.name, data, sessionHint);
   }
 

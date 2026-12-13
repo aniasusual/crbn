@@ -495,7 +495,7 @@ describe("Unified CRBN Gateway, omp Submodule Contract & Dynamic Company Sync", 
 
       const modelGatewaySecret = vaultSecrets.find((s) => s.kind === "custom_provider")!;
       const savedData = modelGatewaySecret.data;
-      expect(savedData.provider.url).toBe("http://crbn-gateway:8090/v1");
+      expect(savedData.provider.url).toBe("http://crbn-gateway:8090/p/my-saas-project/v1");
       expect(savedData.provider.key.startsWith("crbngw_")).toBe(true);
       expect(savedData.models.some((m) => m.slug === "custom-InferenceHub/nebula-coder-v9")).toBe(true);
 

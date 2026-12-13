@@ -1,7 +1,14 @@
+import {
+  resolveProjectAgentRole,
+  verifyRemoteWorkspaceActor,
+} from "../company/workspace-identity-auth";
 import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { prepareStudioParityGatewayRequest } from "../../../gateway/src/tenant-manager";
+import {
+  prepareStudioParityGatewayRequestWithMeta,
+  resolveDynamicRegistryModel,
+} from "../../../gateway/src/tenant-manager";
 import {
   evaluateAdKillSwitch,
   listAdCampaigns,
@@ -19,7 +26,11 @@ import {
   type CompanyEventTopic,
 } from "../company/company-events";
 import { companyService } from "../company/company-service";
-import { estimateGeminiStudioCostUsd } from "../company/gemini-media-studio";
+import {
+  estimateGeminiStudioCostUsd,
+  type GeminiMediaAction,
+  type GeminiReferenceImageInput,
+} from "../company/gemini-media-studio";
 import {
   applyWakeupSyncAction,
   inspectWakeupSyncState,
@@ -28,7 +39,12 @@ import {
 } from "../company/git-sync-service";
 import {
   estimateLlmCostUsd,
+  evaluatePolicyGate,
   extractLlmUsageFromPayload,
+  getDailySpendSummary,
+  isFreeLocalLlmModel,
+  isUserApiKeyBackedProvider,
+  loadProjectPolicyConfig,
   type SpendCategory,
 } from "../company/governance-service";
 import {
@@ -61,7 +77,7 @@ import {
 } from "../company/media-engine";
 import { probePreviewEndpoints } from "../company/preview-port-probe";
 import { buildProjectContextBundle } from "../company/project-context";
-import { isCompanyToolAllowedForRole } from "../company/company-tools-domain";
+import { authorizeCompanyHttpToolCall } from "../company/company-tools-dispatcher";
 import {
   runCompanyResearch,
   type ResearchSource,
@@ -97,6 +113,45 @@ export async function handleCompanyHttpRoutes(params: {
     }
   }
 
+  if (
+    url.pathname.match(/^\/api\/projects\/[^/]+\/company\/status\/?$/) &&
+    req.method === "GET"
+  ) {
+    const parts = url.pathname.split("/");
+    const projectName = decodeURIComponent(parts[3]);
+    try {
+      const project = await projectManager.getProject(projectName);
+      const status = await companyService.inspectCompanyUnlockStatus(
+        project.path,
+        project.name,
+        project
+      );
+      return Response.json(status, { headers: CORS_HEADERS });
+    } catch (err) {
+      return Response.json(
+        { detail: err instanceof Error ? err.message : String(err) },
+        { status: 404, headers: CORS_HEADERS }
+      );
+    }
+  }
+
+  if (
+    url.pathname.match(/^\/api\/projects\/[^/]+\/company\/nudge-dismiss\/?$/) &&
+    req.method === "POST"
+  ) {
+    const parts = url.pathname.split("/");
+    const projectName = decodeURIComponent(parts[3]);
+    try {
+      await projectManager.updateMeta(projectName, { company_nudge_dismissed: true });
+      return Response.json({ success: true, nudgeDismissed: true }, { headers: CORS_HEADERS });
+    } catch (err) {
+      return Response.json(
+        { detail: err instanceof Error ? err.message : String(err) },
+        { status: 404, headers: CORS_HEADERS }
+      );
+    }
+  }
+
   if (url.pathname.match(/^\/api\/projects\/[^/]+\/company$/) && req.method === "GET") {
     const parts = url.pathname.split("/");
     const projectName = decodeURIComponent(parts[3]);
@@ -123,8 +178,38 @@ export async function handleCompanyHttpRoutes(params: {
       const body = (await req.json().catch(() => ({}))) as {
         name?: string;
         tagline?: string;
+        founderGoal?: string;
+        liveUrl?: string;
         templateAgents?: string[];
+        onboardingProfile?: {
+          northStar?: string;
+          audience?: string;
+          audienceDetail?: string;
+          wedges?: string[];
+          voice?: string;
+          monetization?: string;
+          stage?: string;
+          guardrails?: string[];
+          priorities?: string[];
+          instructions?: string;
+        };
       };
+      const project = await projectManager.getProject(projectName);
+      const unlockStatus = await companyService.inspectCompanyUnlockStatus(
+        project.path,
+        project.name,
+        project
+      );
+      if (!unlockStatus.exists && !unlockStatus.hasProjectContent) {
+        return Response.json(
+          {
+            detail:
+              "Build or import your project first before building your company workspace.",
+            code: "empty_project_scaffold",
+          },
+          { status: 409, headers: CORS_HEADERS }
+        );
+      }
       logCompany("HTTP", `POST /api/projects/${projectName}/company payload:`, {
         body,
         sessionHint,
@@ -186,6 +271,19 @@ export async function handleCompanyHttpRoutes(params: {
     const subAction = parts[5] || "";
     try {
       const project = await projectManager.getProject(projectName);
+      const relAuth = await authorizeCompanyHttpToolCall({
+        projectPath: project.path,
+        tool: "blackboard",
+        callerRole: req.headers.get("x-crbn-agent-role"),
+        isInternalAgentRequest: verifyInternalLlmProxyAuth(req, url.pathname),
+        isReadOnly: req.method === "GET",
+      });
+      if (!relAuth.allowed) {
+        return Response.json(
+          { detail: relAuth.detail },
+          { status: 403, headers: CORS_HEADERS }
+        );
+      }
       if (req.method === "GET" && !subAction) {
         const overview = await companyService.getReleaseOverview(project.path, project.name);
         return Response.json(overview, { headers: CORS_HEADERS });
@@ -206,6 +304,67 @@ export async function handleCompanyHttpRoutes(params: {
           { status, headers: CORS_HEADERS }
         );
       }
+    } catch (err) {
+      return Response.json(
+        { detail: err instanceof Error ? err.message : String(err) },
+        { status: 500, headers: CORS_HEADERS }
+      );
+    }
+  }
+
+  if (
+    url.pathname.match(/^\/api\/projects\/[^/]+\/company\/integrations\/bind\/?$/) &&
+    req.method === "POST"
+  ) {
+    const parts = url.pathname.split("/");
+    const projectName = decodeURIComponent(parts[3]);
+    try {
+      const project = await projectManager.getProject(projectName);
+      const body = (await req.json().catch(() => ({}))) as {
+        provider?: string;
+        integration?: string;
+        connectionSlug?: string;
+        slug?: string;
+        targetAgentIds?: string[];
+      };
+      const integration = typeof body.integration === "string" ? body.integration.trim() : "";
+      const connectionSlug =
+        (typeof body.connectionSlug === "string" && body.connectionSlug.trim()) ||
+        (typeof body.slug === "string" && body.slug.trim()) ||
+        "";
+      if (!integration || !connectionSlug) {
+        return Response.json(
+          { detail: "Both 'integration' and 'connectionSlug' are required." },
+          { status: 400, headers: CORS_HEADERS }
+        );
+      }
+      const result = await companyService.bindIntegrationAcrossTeam(project.path, project.name, {
+        provider: typeof body.provider === "string" ? body.provider : "composio",
+        integration,
+        connectionSlug,
+        targetAgentIds: Array.isArray(body.targetAgentIds) ? body.targetAgentIds : undefined,
+      });
+      for (const agId of result.boundAgentIds) {
+        const spec = result.specsByAgentId[agId];
+        broadcastAgentChanged(
+          project.path,
+          agId,
+          spec && typeof spec.workflowId === "string" ? spec.workflowId : undefined
+        );
+        if (spec) {
+          const specBroadcast = {
+            type: "company_agent_spec_updated",
+            project: project.name,
+            agentId: agId,
+            spec,
+            timestamp: Date.now(),
+          };
+          for (const send of activeSockets) {
+            send(specBroadcast);
+          }
+        }
+      }
+      return Response.json({ success: true, ...result }, { headers: CORS_HEADERS });
     } catch (err) {
       return Response.json(
         { detail: err instanceof Error ? err.message : String(err) },
@@ -285,7 +444,8 @@ export async function handleCompanyHttpRoutes(params: {
         project.name,
         subPath,
         req.method,
-        body
+        body,
+        extractAgentaSessionHint(req)
       );
       if (result.status === 204) {
         return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -612,14 +772,20 @@ export async function handleCompanyHttpRoutes(params: {
     const parts = url.pathname.split("/");
     const projectName = decodeURIComponent(parts[3]);
     try {
-      const callerRole = req.headers.get("x-crbn-agent-role")?.trim();
-      if (callerRole && !isCompanyToolAllowedForRole("crbn_demo", callerRole)) {
+      const project = await projectManager.getProject(projectName);
+      const authCheck = await authorizeCompanyHttpToolCall({
+        projectPath: project.path,
+        tool: "crbn_demo",
+        toolInput: { op: "inspect" },
+        callerRole: req.headers.get("x-crbn-agent-role"),
+        isInternalAgentRequest: verifyInternalLlmProxyAuth(req, url.pathname),
+      });
+      if (!authCheck.allowed) {
         return Response.json(
-          { detail: `Role '${callerRole}' is not permitted to invoke crbn_demo.` },
+          { detail: authCheck.detail },
           { status: 403, headers: CORS_HEADERS }
         );
       }
-      const project = await projectManager.getProject(projectName);
       const body = (await req.json().catch(() => ({}))) as { route?: string; baseUrl?: string };
       const res = await companyService.inspectDemoRoute(project.path, project.name, {
         route: body.route,
@@ -662,13 +828,6 @@ export async function handleCompanyHttpRoutes(params: {
     const parts = url.pathname.split("/");
     const projectName = decodeURIComponent(parts[3]);
     try {
-      const callerRole = req.headers.get("x-crbn-agent-role")?.trim();
-      if (callerRole && !isCompanyToolAllowedForRole("crbn_demo", callerRole)) {
-        return Response.json(
-          { detail: `Role '${callerRole}' is not permitted to invoke crbn_demo.` },
-          { status: 403, headers: CORS_HEADERS }
-        );
-      }
       const project = await projectManager.getProject(projectName);
       const body = (await req.json().catch(() => ({}))) as {
         op?: "record" | "screenshot";
@@ -682,6 +841,19 @@ export async function handleCompanyHttpRoutes(params: {
         voiceoverRelPath?: string;
         outRelPath?: string;
       };
+      const authCheck = await authorizeCompanyHttpToolCall({
+        projectPath: project.path,
+        tool: "crbn_demo",
+        toolInput: { op: body.op || "record" },
+        callerRole: req.headers.get("x-crbn-agent-role"),
+        isInternalAgentRequest: verifyInternalLlmProxyAuth(req, url.pathname),
+      });
+      if (!authCheck.allowed) {
+        return Response.json(
+          { detail: authCheck.detail },
+          { status: 403, headers: CORS_HEADERS }
+        );
+      }
       if (body.op === "screenshot") {
         const shotResult = await companyService.produceRouteScreenshotAsset(
           project.path,
@@ -759,13 +931,6 @@ export async function handleCompanyHttpRoutes(params: {
     const parts = url.pathname.split("/");
     const projectName = decodeURIComponent(parts[3]);
     try {
-      const callerRole = req.headers.get("x-crbn-agent-role")?.trim();
-      if (callerRole && !isCompanyToolAllowedForRole("crbn_media", callerRole)) {
-        return Response.json(
-          { detail: `Role '${callerRole}' is not permitted to invoke crbn_media.` },
-          { status: 403, headers: CORS_HEADERS }
-        );
-      }
       const project = await projectManager.getProject(projectName);
       const body = (await req.json().catch(() => ({}))) as {
         mode?: "card" | "carousel" | "compose";
@@ -774,6 +939,19 @@ export async function handleCompanyHttpRoutes(params: {
         storySpec?: StoryVideoSpec;
         outRelPath?: string;
       };
+      const authCheck = await authorizeCompanyHttpToolCall({
+        projectPath: project.path,
+        tool: "crbn_media",
+        toolInput: { op: body.mode || "card" },
+        callerRole: req.headers.get("x-crbn-agent-role"),
+        isInternalAgentRequest: verifyInternalLlmProxyAuth(req, url.pathname),
+      });
+      if (!authCheck.allowed) {
+        return Response.json(
+          { detail: authCheck.detail },
+          { status: 403, headers: CORS_HEADERS }
+        );
+      }
       if (body.mode === "compose" && body.storySpec) {
         const composed = await companyService.produceComposedStoryVideoAsset(
           project.path,
@@ -837,13 +1015,6 @@ export async function handleCompanyHttpRoutes(params: {
     const parts = url.pathname.split("/");
     const projectName = decodeURIComponent(parts[3]);
     try {
-      const callerRole = req.headers.get("x-crbn-agent-role")?.trim();
-      if (callerRole && !isCompanyToolAllowedForRole("crbn_research", callerRole)) {
-        return Response.json(
-          { detail: `Role '${callerRole}' is not permitted to invoke crbn_research.` },
-          { status: 403, headers: CORS_HEADERS }
-        );
-      }
       const project = await projectManager.getProject(projectName);
       const body = (await req.json().catch(() => ({}))) as {
         source?: string;
@@ -862,6 +1033,20 @@ export async function handleCompanyHttpRoutes(params: {
         minDaysActive?: number;
         includeComments?: boolean;
       };
+      const callerRole = req.headers.get("x-crbn-agent-role")?.trim();
+      const authCheck = await authorizeCompanyHttpToolCall({
+        projectPath: project.path,
+        tool: "crbn_research",
+        toolInput: { source: body.source || "serp" },
+        callerRole,
+        isInternalAgentRequest: verifyInternalLlmProxyAuth(req, url.pathname),
+      });
+      if (!authCheck.allowed) {
+        return Response.json(
+          { detail: authCheck.detail },
+          { status: 403, headers: CORS_HEADERS }
+        );
+      }
       const validSources: Record<string, ResearchSource> = {
         reddit: "reddit",
         hn: "hn",
@@ -918,6 +1103,19 @@ export async function handleCompanyHttpRoutes(params: {
     try {
       const project = await projectManager.getProject(projectName);
       if (req.method === "GET") {
+        const getAuth = await authorizeCompanyHttpToolCall({
+          projectPath: project.path,
+          tool: "crbn_leads",
+          callerRole: req.headers.get("x-crbn-agent-role"),
+          isInternalAgentRequest: verifyInternalLlmProxyAuth(req, url.pathname),
+          isReadOnly: true,
+        });
+        if (!getAuth.allowed) {
+          return Response.json(
+            { detail: getAuth.detail },
+            { status: 403, headers: CORS_HEADERS }
+          );
+        }
         const stage = url.searchParams.get("stage") || undefined;
         const minScoreRaw = url.searchParams.get("minScore");
         const minScore = minScoreRaw ? Number(minScoreRaw) : undefined;
@@ -926,13 +1124,6 @@ export async function handleCompanyHttpRoutes(params: {
         return Response.json({ count: leads.length, leads }, { headers: CORS_HEADERS });
       }
       if (req.method === "POST") {
-        const callerRole = req.headers.get("x-crbn-agent-role")?.trim();
-        if (callerRole && !isCompanyToolAllowedForRole("crbn_leads", callerRole)) {
-          return Response.json(
-            { detail: `Role '${callerRole}' is not permitted to invoke crbn_leads.` },
-            { status: 403, headers: CORS_HEADERS }
-          );
-        }
         const body = (await req.json().catch(() => ({}))) as {
           action?:
             | "discover"
@@ -954,6 +1145,19 @@ export async function handleCompanyHttpRoutes(params: {
           provider?: "hubspot" | "attio";
         };
         const action = body.action || "list";
+        const authCheck = await authorizeCompanyHttpToolCall({
+          projectPath: project.path,
+          tool: "crbn_leads",
+          toolInput: { action },
+          callerRole: req.headers.get("x-crbn-agent-role"),
+          isInternalAgentRequest: verifyInternalLlmProxyAuth(req, url.pathname),
+        });
+        if (!authCheck.allowed) {
+          return Response.json(
+            { detail: authCheck.detail },
+            { status: 403, headers: CORS_HEADERS }
+          );
+        }
         if (action === "discover") {
           const res = await discoverLeads(project.path, body.query || "", { limit: body.limit });
           companyService.scheduleContextSync(project.path, project.name, undefined, 400);
@@ -1141,6 +1345,8 @@ export async function handleCompanyHttpRoutes(params: {
           .emitProjectCompanyEvent(project.path, project.name, {
             topic: "ad.kill_switch_triggered",
             producer: "growth",
+            isRootTrigger: !verifyInternalLlmProxyAuth(req, url.pathname),
+            actorRole: req.headers.get("x-crbn-agent-role"),
             payload: {
               campaign_id: evalRes.campaign_id,
               campaign_status: evalRes.campaign_status,
@@ -1188,6 +1394,19 @@ export async function handleCompanyHttpRoutes(params: {
     const projectName = decodeURIComponent(parts[3]);
     try {
       const project = await projectManager.getProject(projectName);
+      const evtAuth = await authorizeCompanyHttpToolCall({
+        projectPath: project.path,
+        tool: "blackboard",
+        callerRole: req.headers.get("x-crbn-agent-role"),
+        isInternalAgentRequest: verifyInternalLlmProxyAuth(req, url.pathname),
+        isReadOnly: req.method === "GET",
+      });
+      if (!evtAuth.allowed) {
+        return Response.json(
+          { detail: evtAuth.detail },
+          { status: 403, headers: CORS_HEADERS }
+        );
+      }
       if (req.method === "GET") {
         const topic = url.searchParams.get("topic") || undefined;
         const limitRaw = url.searchParams.get("limit");
@@ -1213,6 +1432,7 @@ export async function handleCompanyHttpRoutes(params: {
         const evt = await companyService.emitProjectCompanyEvent(project.path, project.name, {
           topic: rawTopic,
           producer: body.producer || "system",
+          actorRole: req.headers.get("x-crbn-agent-role"),
           payload: body.payload,
           hop_count: body.hop_count,
           correlation_id: body.correlation_id,
@@ -1435,14 +1655,20 @@ export async function handleCompanyHttpRoutes(params: {
     const parts = url.pathname.split("/");
     const projectName = decodeURIComponent(parts[3]);
     try {
-      const callerRole = req.headers.get("x-crbn-agent-role")?.trim();
-      if (callerRole && !isCompanyToolAllowedForRole("crbn_engineering", callerRole)) {
+      const project = await projectManager.getProject(projectName);
+      const authCheck = await authorizeCompanyHttpToolCall({
+        projectPath: project.path,
+        tool: "crbn_engineering",
+        callerRole: req.headers.get("x-crbn-agent-role"),
+        isInternalAgentRequest: verifyInternalLlmProxyAuth(req, url.pathname),
+        isReadOnly: false,
+      });
+      if (!authCheck.allowed) {
         return Response.json(
-          { detail: `Role '${callerRole}' is not permitted to invoke crbn_engineering.` },
+          { detail: authCheck.detail },
           { status: 403, headers: CORS_HEADERS }
         );
       }
-      const project = await projectManager.getProject(projectName);
       const body = (await req.json().catch(() => ({}))) as {
         prompt?: string;
         description?: string;
@@ -1524,6 +1750,19 @@ export async function handleCompanyHttpRoutes(params: {
     const sessionHint = extractAgentaSessionHint(req);
     try {
       const project = await projectManager.getProject(projectName);
+      const bbAuth = await authorizeCompanyHttpToolCall({
+        projectPath: project.path,
+        tool: "blackboard",
+        callerRole: req.headers.get("x-crbn-agent-role"),
+        isInternalAgentRequest: verifyInternalLlmProxyAuth(req, url.pathname),
+        isReadOnly: req.method === "GET" || req.method === "HEAD",
+      });
+      if (!bbAuth.allowed) {
+        return Response.json(
+          { detail: bbAuth.detail },
+          { status: 403, headers: CORS_HEADERS }
+        );
+      }
       const body =
         req.method !== "GET" && req.method !== "HEAD"
           ? await req.json().catch(() => undefined)
@@ -1533,7 +1772,8 @@ export async function handleCompanyHttpRoutes(params: {
         subPath,
         req.method,
         body,
-        sessionHint
+        sessionHint,
+        { actorRole: req.headers.get("x-crbn-agent-role") }
       );
       return Response.json(result.data, {
         status: result.status,
@@ -1558,38 +1798,33 @@ export async function handleCompanyHttpRoutes(params: {
       );
     }
     const body = (await req.json().catch(() => ({}))) as {
-      action?: "tts" | "bg-image" | "music" | "ai-clip" | "models";
+      action?: GeminiMediaAction;
       text?: string;
       voice?: string;
+      preferWav?: boolean;
       prompt?: string;
       progression?: string;
       aspect?: string;
       durationSec?: number;
+      quality?: string;
       model?: string;
       size?: string;
       referenceImageRelPath?: string;
+      referenceImageRelPaths?: string[];
+      lastFrameImageRelPath?: string;
       outRelPath?: string;
       projectName?: string;
       agentId?: string;
     };
-    const validActions = {
+    const validActions: Record<GeminiMediaAction, GeminiMediaAction> = {
       tts: "tts",
+      image: "image",
       "bg-image": "bg-image",
       music: "music",
       "ai-clip": "ai-clip",
       models: "models",
-    } as const;
+    };
     const action = validActions[body.action || "tts"] || "tts";
-    const mediaCallerRole = req.headers.get("x-crbn-agent-role")?.trim();
-    if (mediaCallerRole && !isCompanyToolAllowedForRole("crbn_media", mediaCallerRole)) {
-      return Response.json(
-        {
-          error: "forbidden",
-          detail: `Role '${mediaCallerRole}' is not permitted to invoke crbn_media.`,
-        },
-        { status: 403, headers: CORS_HEADERS }
-      );
-    }
     const targetProjectName =
       body.projectName || req.headers.get("x-crbn-project") || undefined;
     let resolvedProjectPath: string | null = null;
@@ -1599,41 +1834,109 @@ export async function handleCompanyHttpRoutes(params: {
         resolvedProjectPath = proj.path;
       }
     }
+    const mediaAuthCheck = await authorizeCompanyHttpToolCall({
+      projectPath: resolvedProjectPath,
+      tool: "crbn_media",
+      toolInput: { op: action },
+      callerRole: req.headers.get("x-crbn-agent-role"),
+      isInternalAgentRequest: true,
+    });
+    if (!mediaAuthCheck.allowed) {
+      return Response.json(
+        {
+          error: "forbidden",
+          detail: mediaAuthCheck.detail,
+        },
+        { status: 403, headers: CORS_HEADERS }
+      );
+    }
     const estimatedMediaCost = estimateGeminiStudioCostUsd({
       action,
       model: body.model,
+      quality: body.quality,
       durationSec: body.durationSec,
     });
-
-    let referenceImageBytes: Uint8Array | undefined;
-    let referenceImageMimeType: string | undefined;
-    if (body.referenceImageRelPath && resolvedProjectPath) {
-      const cleanRef = body.referenceImageRelPath
-        .replace(/^agent-files\/+/, "")
-        .replace(/^\/+/, "");
-      if (cleanRef && !cleanRef.includes("..")) {
-        const safeRoot = path.resolve(resolvedProjectPath);
-        const refAbs = path.resolve(resolvedProjectPath, cleanRef);
-        if (refAbs.startsWith(safeRoot + path.sep) && fsSync.existsSync(refAbs)) {
-          referenceImageBytes = new Uint8Array(await fs.readFile(refAbs));
-          referenceImageMimeType = getMediaMimeType(refAbs) || "image/png";
-        }
+    if (action !== "models" && resolvedProjectPath) {
+      const [policy, dailySpend] = await Promise.all([
+        loadProjectPolicyConfig(resolvedProjectPath),
+        getDailySpendSummary(resolvedProjectPath),
+      ]);
+      const mediaGate = evaluatePolicyGate({
+        action: "media_proxy",
+        policy,
+        dailySpend,
+        estimatedCostUsd: estimatedMediaCost,
+      });
+      if (!mediaGate.allowed_autonomous) {
+        return Response.json(
+          {
+            error: "policy_gate_blocked",
+            tier: mediaGate.tier,
+            upgraded_to_red: mediaGate.upgraded_to_red,
+            detail: mediaGate.reason,
+          },
+          { status: 403, headers: CORS_HEADERS }
+        );
       }
     }
+    const loadSafeWorkspaceImage = async (
+      relInput: string | undefined
+    ): Promise<GeminiReferenceImageInput | null> => {
+      if (!relInput || !resolvedProjectPath) return null;
+      const cleanRef = relInput.replace(/^agent-files\/+/, "").replace(/^\/+/, "");
+      if (!cleanRef || cleanRef.includes("..")) return null;
+      const safeRoot = path.resolve(resolvedProjectPath);
+      const refAbs = path.resolve(resolvedProjectPath, cleanRef);
+      if (!refAbs.startsWith(safeRoot + path.sep) || !fsSync.existsSync(refAbs)) {
+        return null;
+      }
+      return {
+        bytes: new Uint8Array(await fs.readFile(refAbs)),
+        mimeType: getMediaMimeType(refAbs) || "image/png",
+      };
+    };
+
+    const refRelCandidates = [
+      ...(Array.isArray(body.referenceImageRelPaths) ? body.referenceImageRelPaths : []),
+      ...(body.referenceImageRelPath ? [body.referenceImageRelPath] : []),
+    ];
+    const referenceImages: GeminiReferenceImageInput[] = [];
+    for (const relRef of refRelCandidates) {
+      const loaded = await loadSafeWorkspaceImage(relRef);
+      if (loaded) referenceImages.push(loaded);
+    }
+    const lastFrameImage = await loadSafeWorkspaceImage(body.lastFrameImageRelPath);
+
+    const sessionHint =
+      typeof extractAgentaSessionHint === "function" ? extractAgentaSessionHint(req) : undefined;
+    const agentaAccessToken =
+      sessionHint?.accessToken ||
+      (typeof ctx.authService?.resolveActiveAgentaAccessToken === "function"
+        ? await ctx.authService.resolveActiveAgentaAccessToken()
+        : null);
+
+    const preferWav =
+      body.preferWav ??
+      Boolean(body.outRelPath && body.outRelPath.trim().toLowerCase().endsWith(".wav"));
 
     const proxyRes = await handleMediaProxyRequest({
       action,
       text: body.text,
       voice: body.voice,
+      preferWav,
       prompt: body.prompt,
       progression: body.progression,
       aspect: body.aspect,
       durationSec: body.durationSec,
+      quality: body.quality,
       model: body.model,
       size: body.size,
-      referenceImageBytes,
-      referenceImageMimeType,
+      referenceImages,
+      lastFrameImage,
       projectPath: resolvedProjectPath || undefined,
+      projectName: targetProjectName,
+      agentId: body.agentId || req.headers.get("x-crbn-agent-role") || "creative",
+      agentaAccessToken,
       modelsService,
     });
 
@@ -1705,6 +2008,7 @@ export async function handleCompanyHttpRoutes(params: {
       const body = (await req.json().catch(() => ({}))) as {
         project?: string;
         agentId?: string;
+        agentSig?: string;
         tool?: string;
         input?: Record<string, unknown>;
         acceptAsyncJob?: boolean;
@@ -1729,11 +2033,38 @@ export async function handleCompanyHttpRoutes(params: {
         );
       }
       const toolName = (typeof body.tool === "string" ? body.tool.trim() : "") as WorkspaceToolName;
-      const actorAgentId =
+      const rawActorAgentId =
         (typeof body.agentId === "string" && body.agentId.trim()) ||
         req.headers.get("x-crbn-agent") ||
         "ops";
-
+      const rawAgentSig =
+        (typeof body.agentSig === "string" && body.agentSig.trim()) ||
+        req.headers.get("x-crbn-agent-sig") ||
+        undefined;
+      const actorCheck = verifyRemoteWorkspaceActor({
+        expectedProject: project.name,
+        projectPath: project.path,
+        requestedProject: typeof body.project === "string" ? body.project : undefined,
+        actorAgentId: rawActorAgentId,
+        agentSig: rawAgentSig,
+      });
+      if (!actorCheck.allowed) {
+        return Response.json(
+          {
+            ok: false,
+            isError: true,
+            error: actorCheck.reason || "Unauthorized remote agent identity.",
+            content: [
+              {
+                type: "text",
+                text: actorCheck.reason || "Unauthorized remote agent identity.",
+              },
+            ],
+          },
+          { status: 403, headers: CORS_HEADERS }
+        );
+      }
+      const actorAgentId = actorCheck.canonicalRole;
       const executor = new LocalWorkspaceExecutor({
         projectPath: project.path,
         projectName: project.name,
@@ -1799,20 +2130,39 @@ export async function handleCompanyHttpRoutes(params: {
   );
   if (url.pathname.startsWith("/api/llm-proxy/v1") || llmProxyProjectMatch) {
     try {
-      const meterProjectName =
-        (llmProxyProjectMatch ? decodeURIComponent(llmProxyProjectMatch[1]) : undefined) ||
-        req.headers.get("x-crbn-project") ||
-        url.searchParams.get("project") ||
-        undefined;
-      const meterAgentId = req.headers.get("x-crbn-agent") || "ops";
-      const meterProj = meterProjectName
-        ? await projectManager.getProject(meterProjectName).catch(() => null)
-        : null;
       const [router, registry, configuredEffort] = await Promise.all([
         getOAuthLlmGatewayRouter(),
         modelsService.getRegistry(),
         modelsService.getSelectedReasoningEffort(),
       ]);
+      const hintProjectName =
+        (llmProxyProjectMatch ? decodeURIComponent(llmProxyProjectMatch[1]) : undefined) ||
+        req.headers.get("x-crbn-project") ||
+        url.searchParams.get("project") ||
+        undefined;
+      const preResolvedProj = hintProjectName
+        ? await projectManager.getProject(hintProjectName).catch(() => null)
+        : null;
+      let projectAgentEfforts: Record<string, string> | undefined;
+      if (preResolvedProj?.path) {
+        try {
+          const companyPath = path.join(preResolvedProj.path, ".80degrees_company.json");
+          if (fsSync.existsSync(companyPath)) {
+            const rawComp = JSON.parse(await fs.readFile(companyPath, "utf-8")) as {
+              agentSpecs?: Record<string, { reasoningEffort?: unknown }>;
+            };
+            if (rawComp?.agentSpecs && typeof rawComp.agentSpecs === "object") {
+              const map: Record<string, string> = {};
+              for (const [k, spec] of Object.entries(rawComp.agentSpecs)) {
+                if (typeof spec?.reasoningEffort === "string" && spec.reasoningEffort.trim()) {
+                  map[k.trim().toLowerCase()] = spec.reasoningEffort.trim().toLowerCase();
+                }
+              }
+              projectAgentEfforts = map;
+            }
+          }
+        } catch {}
+      }
       const rewrittenPath = llmProxyProjectMatch
         ? llmProxyProjectMatch[2]
         : url.pathname.slice("/api/llm-proxy".length) || "/v1/models";
@@ -1823,12 +2173,66 @@ export async function handleCompanyHttpRoutes(params: {
         body: req.method !== "GET" && req.method !== "HEAD" ? req.body : undefined,
         signal: req.signal,
       });
-      const preparedReq = await prepareStudioParityGatewayRequest(
+      const prepared = await prepareStudioParityGatewayRequestWithMeta(
         forwardedReq,
         registry,
-        configuredEffort
+        configuredEffort,
+        projectAgentEfforts
       );
-      const proxyResp = await router.route(preparedReq, "agenta-runner");
+      const meterProjectName = hintProjectName || prepared.project || undefined;
+      const meterProj =
+        preResolvedProj ||
+        (meterProjectName
+          ? await projectManager.getProject(meterProjectName).catch(() => null)
+          : null);
+      const rawAgentId =
+        req.headers.get("x-crbn-agent") ||
+        req.headers.get("x-crbn-agent-role") ||
+        prepared.agentId ||
+        "ops";
+      const meterAgentId = resolveProjectAgentRole(rawAgentId, meterProj?.path);
+
+      const resolvedProxyModel = prepared.modelId
+        ? resolveDynamicRegistryModel(registry, prepared.modelId)
+        : undefined;
+      const rawModelPrefix =
+        prepared.modelId && prepared.modelId.includes("/")
+          ? prepared.modelId.replace(/^crbn[^/]*\//i, "").split("/")[0] || ""
+          : "";
+      const providerForAuth = resolvedProxyModel?.provider || rawModelPrefix;
+      const authStorage =
+        "getAuthStorage" in modelsService && typeof modelsService.getAuthStorage === "function"
+          ? await modelsService.getAuthStorage().catch(() => null)
+          : null;
+      const isBillableUserApiKey =
+        !isFreeLocalLlmModel(prepared.modelId) &&
+        isUserApiKeyBackedProvider(authStorage, providerForAuth);
+
+      if (meterProj && req.method === "POST" && isBillableUserApiKey) {
+        const [policy, dailySpend] = await Promise.all([
+          loadProjectPolicyConfig(meterProj.path),
+          getDailySpendSummary(meterProj.path),
+        ]);
+        const llmGate = evaluatePolicyGate({
+          action: "llm_inference",
+          policy,
+          dailySpend,
+        });
+        if (!llmGate.allowed_autonomous) {
+          return Response.json(
+            {
+              error: {
+                message: llmGate.reason,
+                type: "budget_exceeded_error",
+                code: "daily_spend_cap_exceeded",
+              },
+            },
+            { status: 429, headers: CORS_HEADERS }
+          );
+        }
+      }
+
+      const proxyResp = await router.route(prepared.request, "agenta-runner");
       if (meterProj && proxyResp.ok && proxyResp.body) {
         const ct = (proxyResp.headers.get("content-type") || "").toLowerCase();
         const [clientStream, tapStream] = proxyResp.body.tee();
@@ -1853,11 +2257,15 @@ export async function handleCompanyHttpRoutes(params: {
                 } catch {}
               }
             }
-            if (usage) {
+            if (usage && isBillableUserApiKey) {
               const costUsd = estimateLlmCostUsd(
                 usage.model,
                 usage.promptTokens,
-                usage.completionTokens
+                usage.completionTokens,
+                {
+                  cacheReadTokens: usage.cacheReadTokens,
+                  cacheWriteTokens: usage.cacheWriteTokens,
+                }
               );
               if (costUsd > 0) {
                 await companyService.recordCompanySpend(meterProj.path, meterProj.name, {

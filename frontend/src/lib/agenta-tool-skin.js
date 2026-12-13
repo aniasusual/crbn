@@ -328,13 +328,13 @@ export function extractFilePathFromInput(input) {
   if (typeof candidate === 'string' && candidate.trim()) {
     const first = candidate.split(';')[0].split(':')[0].trim();
     if (!first) return null;
-    return normalizeChatFilePath(first) || first;
+    return normalizeChatFilePath(first) || null;
   }
   if (typeof input.input === 'string' && input.input.includes('[')) {
     const match = input.input.match(/\[([^#\]\r\n]+)(?:#[0-9a-fA-F]+)?\]/);
     if (match?.[1]) {
       const raw = match[1].trim();
-      return normalizeChatFilePath(raw) || raw;
+      return normalizeChatFilePath(raw) || null;
     }
   }
   return null;
@@ -342,7 +342,12 @@ export function extractFilePathFromInput(input) {
 
 function basenameOf(filePath) {
   if (!filePath) return '';
-  return String(filePath).split('/').filter(Boolean).pop() || filePath;
+  const parts = String(filePath).split('/').filter(Boolean);
+  const last = parts[parts.length - 1] || filePath;
+  if (last.toLowerCase() === 'skill.md' && parts.length >= 2) {
+    return `${parts[parts.length - 2]}/${last}`;
+  }
+  return last;
 }
 
 function shortShellCommand(rawCommand) {

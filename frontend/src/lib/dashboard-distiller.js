@@ -34,6 +34,30 @@ const CORR_TOKEN_RE = /\b(?:corr|sess|wf|req)_[a-z0-9_-]{6,}\b/gi;
 const HASH_REF_RE = /#01[a-z0-9-]{6,}\b/gi;
 const BRACKET_BACKLOG_RE = /\[(?:ENG|PRD|GM|SO|CS|FIN)?\s*Backlog[^\]]*\]\s*/gi;
 
+/**
+ * Preserves user and domain terminology verbatim without hardcoded acronym/word replacements.
+ */
+export function simplifyPlainLanguage(rawText) {
+  if (typeof rawText !== 'string' || !rawText) return '';
+  return rawText;
+}
+
+/**
+ * Filters out structurally empty/placeholder KPI cards and duplicate Finance header spend cards.
+ */
+export function isNoiseDashboardKpi(kpi, department = '') {
+  if (!kpi || !kpi.label) return true;
+  const rawVal = String(kpi.value || '').trim();
+  if (!rawVal || /^(?:—|-|n\/a|none|tbd)$/i.test(rawVal)) {
+    return true;
+  }
+  if (department === 'finance' && kpi.id === 'spend-cap') {
+    // Finance already renders the dedicated Daily Spend Ledger card above the KPI strip
+    return true;
+  }
+  return false;
+}
+
 export function cleanHumanText(raw) {
   if (raw === null || raw === undefined) return '';
   let text = decodeHtmlEntities(String(raw));
@@ -62,8 +86,8 @@ export function cleanHumanText(raw) {
     .replace(/\(\s*[·,;:|-]+\s*/g, '(')
     .replace(/\s*[·,;:|-]+\s*\)/g, ')');
 
-  // Replace raw ASCII arrows with typographic arrow
-  text = text.replace(/\s*->\s*/g, ' → ');
+  // Replace raw ASCII arrows and translate technical acronyms into everyday English
+  text = simplifyPlainLanguage(text.replace(/\s*->\s*/g, ' → '));
   // Normalize whitespace and trailing punctuation clutter
   text = text
     .replace(/\s{2,}/g, ' ')

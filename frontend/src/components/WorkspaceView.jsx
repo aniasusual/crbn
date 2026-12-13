@@ -1,6 +1,9 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
+import { API_BASE_URL } from '../config';
+import { getAgentaSessionHeaders } from '../lib/agenta-session';
 import ChatPanel from './ChatPanel';
 import CompanyChatPanel from './company/CompanyChatPanel';
+import CompanyOnboardingModal from './company/CompanyOnboardingModal';
 import PreviewPanel from './PreviewPanel';
 import './WorkspaceView.css';
 
@@ -92,30 +95,141 @@ export default function WorkspaceView({
   const [openFileRequest, setOpenFileRequest] = useState(null);
   const [customSplitWidth, setCustomSplitWidth] = useState(null);
   const [localSpecSyncEvent, setLocalSpecSyncEvent] = useState(null);
+  const [companyData, setCompanyData] = useState(null);
+  const [companyLoadedProject, setCompanyLoadedProject] = useState(null);
   const [companyAgents, setCompanyAgents] = useState([]);
+  const [nudgeDismissed, setNudgeDismissed] = useState(false);
+  const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
+  const [onboardingOriginDept, setOnboardingOriginDept] = useState('hq');
+  const [pendingCompanyKickoff, setPendingCompanyKickoff] = useState(null);
   const prevProjectRef = useRef(resolvedProjectName);
   const prevDeptRef = useRef(activeDepartment);
 
+  const companyExists = Boolean(companyData && companyLoadedProject === resolvedProjectName);
+  const isCompanyLocked = !companyExists;
+
+  // Single source of truth: fetch company existence & nudge state once per project (never auto-POST)
+  useEffect(() => {
+    if (!resolvedProjectName) {
+      setCompanyData(null);
+      setCompanyLoadedProject(null);
+      setCompanyAgents([]);
+      setNudgeDismissed(false);
+      return undefined;
+    }
+    let active = true;
+    (async () => {
+      try {
+        const sessionHeaders = await getAgentaSessionHeaders();
+        const [compRes, statusRes] = await Promise.all([
+          fetch(
+            `${API_BASE_URL}/api/projects/${encodeURIComponent(resolvedProjectName)}/company`,
+            { headers: sessionHeaders }
+          ),
+          fetch(
+            `${API_BASE_URL}/api/projects/${encodeURIComponent(resolvedProjectName)}/company/status`,
+            { headers: sessionHeaders }
+          ).catch(() => null),
+        ]);
+        if (!active) return;
+        if (statusRes?.ok) {
+          const st = await statusRes.json().catch(() => ({}));
+          setNudgeDismissed(Boolean(st?.nudgeDismissed));
+        }
+        if (compRes.ok) {
+          const data = await compRes.json().catch(() => ({ exists: false }));
+          if (data?.exists && data?.company) {
+            setCompanyData(data.company);
+            setCompanyAgents(Array.isArray(data.company.agents) ? data.company.agents : []);
+          } else {
+            setCompanyData(null);
+            setCompanyAgents([]);
+          }
+        } else {
+          setCompanyData(null);
+          setCompanyAgents([]);
+        }
+        setCompanyLoadedProject(resolvedProjectName);
+      } catch {
+        if (!active) return;
+        setCompanyData(null);
+        setCompanyAgents([]);
+        setCompanyLoadedProject(resolvedProjectName);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [resolvedProjectName]);
   useEffect(() => {
     if (prevProjectRef.current !== resolvedProjectName) {
       prevProjectRef.current = resolvedProjectName;
-      prevDeptRef.current = activeDepartment;
-      setChatAgentId(activeDepartment === 'engineering' ? 'engineering' : 'ops');
+      prevDeptRef.current = 'engineering';
+      setChatAgentId('engineering');
       setOpenFileRequest(null);
       setLocalSpecSyncEvent(null);
+      setCompanyData(null);
+      setCompanyLoadedProject(null);
       setCompanyAgents([]);
+      setIsOnboardingOpen(false);
+      setPendingCompanyKickoff(null);
+      return;
+    }
+    if (
+      companyLoadedProject === resolvedProjectName &&
+      !companyData &&
+      activeDepartment !== 'engineering'
+    ) {
+      prevDeptRef.current = 'engineering';
+      setChatAgentId('engineering');
+      onSelectDepartment?.('engineering');
       return;
     }
     if (prevDeptRef.current !== activeDepartment) {
       const wasEngineering = prevDeptRef.current === 'engineering';
       prevDeptRef.current = activeDepartment;
-      if (activeDepartment === 'engineering') {
+      if (activeDepartment === 'engineering' || !companyData) {
         setChatAgentId('engineering');
       } else if (wasEngineering) {
         setChatAgentId('ops');
       }
     }
-  }, [resolvedProjectName, activeDepartment]);
+  }, [resolvedProjectName, activeDepartment, companyData, companyLoadedProject, onSelectDepartment]);
+
+  const handleOpenCompanyOnboarding = useCallback((originDept = 'hq') => {
+    setOnboardingOriginDept(originDept || 'hq');
+    setIsOnboardingOpen(true);
+  }, []);
+
+  const handleDismissCompanyNudge = useCallback(() => {
+    setNudgeDismissed(true);
+    if (!resolvedProjectName) return;
+    fetch(
+      `${API_BASE_URL}/api/projects/${encodeURIComponent(resolvedProjectName)}/company/nudge-dismiss`,
+      { method: 'POST' }
+    ).catch(() => {});
+  }, [resolvedProjectName]);
+
+  const handleCompanyCreated = useCallback(
+    (createdCompany, kickoffPrompt) => {
+      setIsOnboardingOpen(false);
+      setCompanyData(createdCompany);
+      setCompanyLoadedProject(resolvedProjectName);
+      if (Array.isArray(createdCompany?.agents)) {
+        setCompanyAgents(createdCompany.agents);
+      }
+      if (kickoffPrompt) {
+        setPendingCompanyKickoff({
+          id: `kickoff_${Date.now()}`,
+          prompt: kickoffPrompt,
+        });
+      }
+      prevDeptRef.current = 'hq';
+      setChatAgentId('ops');
+      onSelectDepartment?.('hq');
+    },
+    [resolvedProjectName, onSelectDepartment]
+  );
   const handleAgentSpecSynced = useCallback((agentId, spec, source) => {
     if (!agentId || !spec) return;
     setLocalSpecSyncEvent({
@@ -164,6 +278,10 @@ export default function WorkspaceView({
   const handleDepartmentChange = useCallback(
     (nextDept) => {
       if (!nextDept) return;
+      if (nextDept !== 'engineering' && isCompanyLocked) {
+        handleOpenCompanyOnboarding(nextDept);
+        return;
+      }
       prevDeptRef.current = nextDept;
       if (nextDept === 'engineering') {
         setChatAgentId('engineering');
@@ -172,30 +290,42 @@ export default function WorkspaceView({
       }
       onSelectDepartment?.(nextDept);
     },
-    [onSelectDepartment]
+    [isCompanyLocked, handleOpenCompanyOnboarding, onSelectDepartment]
   );
 
   const handleSelectActiveAgent = useCallback((agentId) => {
     setChatAgentId(agentId || 'ops');
   }, []);
 
-  // Top-left AgentHierarchyDropdown: switches strictly the left-side chat agent
-  // (and switches right-side stage to Live Preview only if Engineering Agent is selected).
+  // Top-left AgentHierarchyDropdown: syncs both the left-side chat agent and the
+  // right-side department dashboard + active Agent Settings target.
   const handleNavigateToAgent = useCallback(
     (targetDept, targetAgentId = null, row = null) => {
       const nextAgentId = String(
         row?.id || targetAgentId || (targetDept === 'engineering' ? 'engineering' : 'ops')
       ).trim();
-      setChatAgentId(nextAgentId || 'ops');
-      if (nextAgentId === 'engineering' && activeDepartment !== 'engineering') {
-        prevDeptRef.current = 'engineering';
-        onSelectDepartment?.('engineering');
+      if (nextAgentId !== 'engineering' && isCompanyLocked) {
+        handleOpenCompanyOnboarding(targetDept || 'hq');
+        return;
+      }
+      const resolvedAgentId = nextAgentId || 'ops';
+      setChatAgentId(resolvedAgentId);
+
+      const nextDept =
+        resolvedAgentId === 'engineering'
+          ? 'engineering'
+          : targetDept && targetDept !== 'engineering'
+          ? targetDept
+          : 'hq';
+      if (nextDept !== activeDepartment) {
+        prevDeptRef.current = nextDept;
+        onSelectDepartment?.(nextDept);
       }
     },
-    [activeDepartment, onSelectDepartment]
+    [activeDepartment, isCompanyLocked, handleOpenCompanyOnboarding, onSelectDepartment]
   );
 
-  const showEngineeringBuilderChat = chatAgentId === 'engineering';
+  const showEngineeringBuilderChat = isCompanyLocked || chatAgentId === 'engineering';
   const handleCompanyChatStatus = useCallback(({ department, busy, hitlCount }) => {
     setLocalChatBusy((prev) => {
       const prevEntry = prev[department];
@@ -358,50 +488,57 @@ export default function WorkspaceView({
             availableCommands={availableCommands}
             onOpenFile={(filePath) => handleOpenFileFromChat(filePath, 'engineering', 'engineering')}
             companyAgents={companyAgents}
+            isCompanyLocked={isCompanyLocked}
+            onOpenCompanyOnboarding={handleOpenCompanyOnboarding}
             onNavigateToAgent={handleNavigateToAgent}
           />
           </div>
-          <div
-            style={{
-              display: !showEngineeringBuilderChat ? 'flex' : 'none',
-              flexDirection: 'column',
-              width: '100%',
-              maxWidth: '100%',
-              minWidth: 0,
-              height: '100%',
-              minHeight: 0,
-              overflow: 'hidden',
-            }}
-          >
-            <CompanyChatPanel
-              projectName={resolvedProjectName}
-              onSelectDepartment={handleDepartmentChange}
-              selectedAgentId={showEngineeringBuilderChat ? 'ops' : chatAgentId}
-              onSelectAgentId={handleSelectActiveAgent}
-              onNavigateToAgent={handleNavigateToAgent}
-              onCompanyAgentsLoaded={setCompanyAgents}
-              selectedModel={selectedModel}
-              models={models}
-              providers={providers}
-              onRefreshModels={onRefreshModels}
-              reasoningEffort={reasoningEffort}
-              onSelectReasoningEffort={onSelectReasoningEffort}
-              onOpenModelSelector={onOpenModelSelector}
-              isEngineeringRunning={isEngRunning}
-              runningDepartments={mergedRunningDepts}
-              cosNotificationSignal={cosNotificationSignal}
-              onStatusChange={handleCompanyChatStatus}
-              mcpState={mcpState}
-              onReloadMcp={onReloadMcp}
-              pluginsState={pluginsState}
-              onReloadPlugins={onReloadPlugins}
-              isSessionsDrawerOpen={isSessionsDrawerOpen}
-              onToggleSessionsDrawer={onToggleSessionsDrawer}
-              onOpenFile={handleOpenFileFromChat}
-              agentSpecSyncEvent={effectiveAgentSpecEvent}
-              onAgentSpecSynced={(agId, spec) => handleAgentSpecSynced(agId, spec, 'chat')}
-            />
-          </div>
+          {companyExists ? (
+            <div
+              style={{
+                display: !showEngineeringBuilderChat ? 'flex' : 'none',
+                flexDirection: 'column',
+                width: '100%',
+                maxWidth: '100%',
+                minWidth: 0,
+                height: '100%',
+                minHeight: 0,
+                overflow: 'hidden',
+              }}
+            >
+              <CompanyChatPanel
+                projectName={resolvedProjectName}
+                initialCompanyData={companyData}
+                initialKickoff={pendingCompanyKickoff}
+                onKickoffConsumed={() => setPendingCompanyKickoff(null)}
+                onSelectDepartment={handleDepartmentChange}
+                selectedAgentId={showEngineeringBuilderChat ? 'ops' : chatAgentId}
+                onSelectAgentId={handleSelectActiveAgent}
+                onNavigateToAgent={handleNavigateToAgent}
+                onCompanyAgentsLoaded={setCompanyAgents}
+                selectedModel={selectedModel}
+                models={models}
+                providers={providers}
+                onRefreshModels={onRefreshModels}
+                reasoningEffort={reasoningEffort}
+                onSelectReasoningEffort={onSelectReasoningEffort}
+                onOpenModelSelector={onOpenModelSelector}
+                isEngineeringRunning={isEngRunning}
+                runningDepartments={mergedRunningDepts}
+                cosNotificationSignal={cosNotificationSignal}
+                onStatusChange={handleCompanyChatStatus}
+                mcpState={mcpState}
+                onReloadMcp={onReloadMcp}
+                pluginsState={pluginsState}
+                onReloadPlugins={onReloadPlugins}
+                isSessionsDrawerOpen={isSessionsDrawerOpen}
+                onToggleSessionsDrawer={onToggleSessionsDrawer}
+                onOpenFile={handleOpenFileFromChat}
+                agentSpecSyncEvent={effectiveAgentSpecEvent}
+                onAgentSpecSynced={(agId, spec) => handleAgentSpecSynced(agId, spec, 'chat')}
+              />
+            </div>
+          ) : null}
         </div>
 
         <div className="workspace__splitter" onMouseDown={handleMouseDown} />
@@ -415,11 +552,11 @@ export default function WorkspaceView({
             template={template}
             isAgentRunning={isEngRunning}
             runningDepartments={mergedRunningDepts}
-            activeDepartment={activeDepartment}
+            activeDepartment={isCompanyLocked ? 'engineering' : activeDepartment}
             onSelectDepartment={handleDepartmentChange}
-            selectedAgentId={null}
-            onSelectAgentId={null}
-            onNavigateToAgent={null}
+            selectedAgentId={showEngineeringBuilderChat ? null : chatAgentId}
+            onSelectAgentId={handleSelectActiveAgent}
+            onNavigateToAgent={handleNavigateToAgent}
             dashboardUpdateSignal={dashboardUpdateSignal}
             selectedModel={selectedModel}
             reasoningEffort={reasoningEffort}
@@ -441,9 +578,27 @@ export default function WorkspaceView({
             }
             isDeploying={isDeploying}
             onDeployProject={onDeployProject}
+            companyData={companyData}
+            isCompanyLocked={isCompanyLocked}
+            checkpointCount={
+              checkpointTimeline.filter(
+                (s) => s?.prompt && s.prompt !== 'Initial Project State'
+              ).length
+            }
+            nudgeDismissed={nudgeDismissed}
+            onDismissCompanyNudge={handleDismissCompanyNudge}
+            onOpenCompanyOnboarding={handleOpenCompanyOnboarding}
           />
         </div>
       </div>
+      <CompanyOnboardingModal
+        isOpen={isOnboardingOpen}
+        projectName={resolvedProjectName}
+        liveUrl={deployment?.live_url || liveUrl || null}
+        originDepartment={onboardingOriginDept}
+        onClose={() => setIsOnboardingOpen(false)}
+        onCompanyCreated={handleCompanyCreated}
+      />
     </div>
   );
 }

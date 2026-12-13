@@ -1,10 +1,16 @@
 import * as crypto from "node:crypto";
 import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 import { getAugmentedEnv } from "../runtime-env";
 import { renderPromptTemplate } from "../prompts/loader";
-import { checkVaultWritePermission, ensureLocalCompanyVaultSeeded } from "./company-vault";
+import {
+  checkVaultWritePermission,
+  ensureLocalCompanyVaultSeeded,
+  getDeniedVaultWritePrefixes,
+  writeOrRefreshSystemSeedFile,
+} from "./company-vault";
 import { DASHBOARD_DEPARTMENTS, type DashboardDepartment } from "./dashboard-schema";
 import {
   buildProjectContextBundle,
@@ -24,9 +30,14 @@ import {
 } from "./company-tools-domain";
 import {
   resolveVendoredMarketingSkillFile,
+  SKILLS_ROOT,
   VENDORED_MARKETINGSKILLS_ROOT,
 } from "./skills-catalog/loader";
-import { CompanyDomainToolDispatcher } from "./company-tools-dispatcher";
+import {
+  CompanyDomainToolDispatcher,
+  isPrivilegedLocalCallerRole,
+  resolveCallerIdentity,
+} from "./company-tools-dispatcher";
 import {
   workspaceJobRegistry,
   type WorkspaceJobRegistry,
@@ -562,6 +573,15 @@ export function checkWorkspaceWriteScope(
     return { allowed: true, dashboardDept };
   }
 
+  // System-managed vendored helper scripts (`company/.tools/*`) are read-only for company agents
+  if (lower === "company/.tools" || lower.startsWith("company/.tools/")) {
+    return {
+      allowed: false,
+      reason: `Write denied: '${clean}' is a protected CRBN system tool directory.`,
+      dashboardDept: null,
+    };
+  }
+
   // Company agents write deliverables, changelogs, media, and drafts under `company/`
   if (lower.startsWith("company/")) {
     return { allowed: true, dashboardDept };
@@ -648,24 +668,40 @@ export async function ensureLocalMarketingSkillsContextSeeded(params: {
   const truth = params.productTruth;
 
   const pmPath = path.join(agentsDir, "product-marketing.md");
-  if (!fsSync.existsSync(pmPath)) {
+  {
     const pricingLine =
       truth.pricing_tiers.length > 0
         ? truth.pricing_tiers.map((t) => `${t.name}: ${t.price}`).join(", ")
+        : truth.monetization_model
+        ? `${truth.monetization_model} (tier prices not yet hardcoded in code)`
         : "UNVERIFIED (no pricing tiers detected in code — ask founder if needed)";
-    const featuresBlock =
+    const baseFeaturesBlock =
       truth.verified_features.length > 0
         ? truth.verified_features.map((f) => `- ${f}`).join("\n")
-        : "- Pre-code stage (`idea_only`) — ask founder or inspect initial prompt before assuming features";
+        : "- Pre-code stage (`idea_only`) — ask founder or inspect workspace files before assuming features";
+    const featuresBlock = truth.core_wedge
+      ? `- **Founder Wedge (Why We Win):** ${truth.core_wedge}\n${baseFeaturesBlock}`
+      : baseFeaturesBlock;
     const routesLine =
       truth.verified_routes.filter((r) => r.kind !== "api").map((r) => r.path).join(", ") ||
       "None detected yet";
 
     const whatItDoes =
-      truth.founder_initial_prompt ||
       params.description ||
+      truth.founder_initial_prompt ||
       truth.tagline ||
       "UNVERIFIED — ask founder for product summary";
+    const brandVoiceBlock = truth.brand_voice
+      ? `**Founder-selected voice:** ${truth.brand_voice}`
+      : "*UNVERIFIED — Ask the founder for preferred tone/examples (or extract from existing product copy in `src/`) before publishing external copy.*";
+    const goalBlock = truth.north_star_goal
+      ? `**Current stage:** \`${truth.stage}\`\n**30-Day North Star:** ${truth.north_star_goal}`
+      : `**Current stage:** \`${truth.stage}\` (*UNVERIFIED — Ask the founder for specific revenue, activation, or launch targets.*)`;
+    const guardrailsBlock =
+      truth.growth_guardrails && truth.growth_guardrails.length > 0
+        ? `**Founder boundaries:** ${truth.growth_guardrails.join(" · ")}\n**Governance:** Bounded by \`.80degrees/vault/00-charter/POLICIES.md\`. Stage drafts only; never launch live ad spend or alter budgets without Founder Red-Gate approval.`
+        : "**Guardrails:** Bounded by `.80degrees/vault/00-charter/POLICIES.md`. Stage drafts only; never launch live ad spend or alter budgets without Founder Red-Gate approval.";
+
     const pmMarkdown = `${renderPromptTemplate("seeds/marketing/product-marketing.md", {
       today,
       stage: truth.stage,
@@ -677,6 +713,7 @@ export async function ensureLocalMarketingSkillsContextSeeded(params: {
         truth.target_buyer || "UNVERIFIED — ask founder to confirm target audience/buyer",
       primaryUseCase:
         truth.core_pain ||
+        truth.core_wedge ||
         truth.founder_initial_prompt ||
         truth.tagline ||
         "UNVERIFIED — ask founder",
@@ -685,9 +722,17 @@ export async function ensureLocalMarketingSkillsContextSeeded(params: {
         truth.target_buyer
           ? `Outside ${truth.target_buyer}`
           : "UNVERIFIED — confirm exclusions with founder",
+      brandVoiceBlock,
+      goalBlock,
+      guardrailsBlock,
       companyName: params.companyName,
     })}\n`;
-    await fs.writeFile(pmPath, pmMarkdown, "utf-8");
+    await writeOrRefreshSystemSeedFile({
+      projectPath: params.projectPath,
+      manifestKey: ".agents/product-marketing.md",
+      absTargetPath: pmPath,
+      nextContent: pmMarkdown,
+    });
   }
 
   // Materialize conversion-tracking scripts & GTM recipe assets into `company/.tools/conversion-tracking/`
@@ -707,7 +752,7 @@ export async function ensureLocalMarketingSkillsContextSeeded(params: {
   }
 
   const brandPath = path.join(agentsDir, "brand.md");
-  if (!fsSync.existsSync(brandPath)) {
+  {
     const bt = truth.brand_tokens;
     const unverifiedToken = "UNVERIFIED (not detected in app CSS — ask founder or extract once UI exists)";
     const brandMd = `${renderPromptTemplate("seeds/marketing/brand.md", {
@@ -718,8 +763,16 @@ export async function ensureLocalMarketingSkillsContextSeeded(params: {
       fontSans: bt.font_sans || unverifiedToken,
       fontMono: bt.font_mono || unverifiedToken,
       logoPath: bt.logo_mount_path || "None detected in repository",
+      brandVoice:
+        truth.brand_voice ||
+        "UNVERIFIED — ask founder for preferred public voice before external publishing",
     })}\n`;
-    await fs.writeFile(brandPath, brandMd, "utf-8");
+    await writeOrRefreshSystemSeedFile({
+      projectPath: params.projectPath,
+      manifestKey: ".agents/brand.md",
+      absTargetPath: brandPath,
+      nextContent: brandMd,
+    });
   }
 }
 
@@ -969,10 +1022,13 @@ function commandReferencesProtectedSecret(command: string): string | null {
     lower.includes(".80degrees/github.json") ||
     lower.includes(".80degrees/auth") ||
     lower.includes(".80degrees/blackboard-cache.json") ||
+    lower.includes("llm_proxy_token") ||
     lower.includes("company.sqlite")
   ) {
     return lower.includes("company.sqlite")
       ? ".80degrees/company.sqlite"
+      : lower.includes("llm_proxy_token")
+      ? ".80degrees/llm_proxy_token"
       : ".80degrees/github.json";
   }
   for (const protectedName of PROTECTED_ROOT_FILE_LIST) {
@@ -1110,37 +1166,39 @@ export function validateGitCommandForRole(
         gIdx++;
         continue;
       }
-      if (tok === "-C") {
-        gIdx += 2;
-        continue;
+      if (tok === "-C" || tok.startsWith("-C")) {
+        return {
+          allowed: false,
+          reason: `Git command refused: directory override '${tok}' is not permitted for role '${role}'.`,
+        };
       }
-      if (tok === "-c") {
-        const cfgPair = (words[gIdx + 1] || "").toLowerCase();
-        if (
-          cfgPair.includes("fsmonitor") ||
-          cfgPair.includes("external") ||
-          cfgPair.includes("alias.") ||
-          cfgPair.includes("pager") ||
-          cfgPair.includes("sshcommand") ||
-          cfgPair.includes("credential")
-        ) {
+      if (tok === "-c" || (tok.startsWith("-c") && tok.length > 2)) {
+        const rawCfg = tok === "-c" ? words[gIdx + 1] || "" : tok.slice(2);
+        const isSafeFormattingOverride =
+          /^(?:color(?:\.[a-z0-9._-]+)?|core\.quotepath)=[a-z0-9._-]+$/i.test(rawCfg);
+        if (!isSafeFormattingOverride) {
           return {
             allowed: false,
-            reason: `Git command refused: unsafe '-c ${words[gIdx + 1] || ""}' override is not permitted for role '${role}'.`,
+            reason: `Git command refused: unsafe config override '-c ${rawCfg}' is not permitted for role '${role}'.`,
           };
         }
-        gIdx += 2;
+        gIdx += tok === "-c" ? 2 : 1;
         continue;
       }
       if (
         tok.startsWith("--git-dir") ||
         tok.startsWith("--work-tree") ||
         tok.startsWith("--exec-path") ||
-        tok.startsWith("--upload-pack")
+        tok.startsWith("--upload-pack") ||
+        tok.startsWith("--receive-pack") ||
+        tok.startsWith("--namespace") ||
+        tok === "--no-index" ||
+        tok === "--textconv" ||
+        tok === "--ext-diff"
       ) {
         return {
           allowed: false,
-          reason: `Git command refused: repository path override '${tok}' is not permitted for role '${role}'.`,
+          reason: `Git command refused: flag '${tok}' is not permitted for role '${role}'.`,
         };
       }
       if (tok.startsWith("-") && tok !== "--version") {
@@ -1156,7 +1214,17 @@ export function validateGitCommandForRole(
     // Block any `--output=...` or `--ext-diff` flags that write arbitrary files or execute helpers
     for (const a of subArgs) {
       const al = a.toLowerCase();
-      if (al === "--output" || al.startsWith("--output=") || al === "--ext-diff" || al.startsWith("--exec=")) {
+      if (
+        al === "--output" ||
+        al.startsWith("--output=") ||
+        al === "--ext-diff" ||
+        al === "--no-index" ||
+        al === "--textconv" ||
+        al === "--exec" ||
+        al.startsWith("--exec=") ||
+        al.startsWith("--git-dir") ||
+        al.startsWith("--work-tree")
+      ) {
         return {
           allowed: false,
           reason: `Git command refused: flag '${a}' is not permitted for read-only company agent '${role}'.`,
@@ -1212,6 +1280,38 @@ export function validateGitCommandForRole(
   }
 
   return { allowed: true };
+}
+
+const activeFileProducersByRoot = new Map<string, Set<Promise<unknown>>>();
+
+const FILE_PRODUCING_WORKSPACE_TOOLS: ReadonlySet<string> = new Set([
+  "write",
+  "edit",
+  "bash",
+  "crbn_media",
+  "crbn_demo",
+  "crbn_research",
+]);
+
+export async function awaitInFlightWorkspaceFileProducers(
+  projectPath: string,
+  maxWaitMs = 15_000
+): Promise<void> {
+  const rootKey = path.resolve(projectPath);
+  const activeSet = activeFileProducersByRoot.get(rootKey);
+  const directPromises = activeSet && activeSet.size > 0 ? Array.from(activeSet) : [];
+  await Promise.all([
+    workspaceJobRegistry.awaitRunningJobs(maxWaitMs, "blackboard"),
+    directPromises.length > 0
+      ? Promise.race([
+          Promise.allSettled(directPromises),
+          new Promise<void>((resolve) => {
+            const t = setTimeout(resolve, maxWaitMs);
+            if (typeof t.unref === "function") t.unref();
+          }),
+        ])
+      : Promise.resolve(),
+  ]);
 }
 
 export class LocalWorkspaceExecutor {
@@ -1319,6 +1419,33 @@ export class LocalWorkspaceExecutor {
     actor: string,
     signal?: AbortSignal
   ): Promise<WorkspaceToolExecutionResult> {
+    if (FILE_PRODUCING_WORKSPACE_TOOLS.has(tool)) {
+      const rootKey = this.rootAbs;
+      let set = activeFileProducersByRoot.get(rootKey);
+      if (!set) {
+        set = new Set();
+        activeFileProducersByRoot.set(rootKey, set);
+      }
+      const opPromise = this.runDirectToolInner(tool, input, actor, signal);
+      set.add(opPromise);
+      try {
+        return await opPromise;
+      } finally {
+        set.delete(opPromise);
+        if (set.size === 0) {
+          activeFileProducersByRoot.delete(rootKey);
+        }
+      }
+    }
+    return await this.runDirectToolInner(tool, input, actor, signal);
+  }
+
+  private async runDirectToolInner(
+    tool: WorkspaceToolName,
+    input: Record<string, unknown>,
+    actor: string,
+    signal?: AbortSignal
+  ): Promise<WorkspaceToolExecutionResult> {
     if (isCompanyDomainToolName(tool)) {
       const activePort = Number(process.env.BACKEND_PORT || process.env.PORT || 8000);
       const backendBaseUrl =
@@ -1342,6 +1469,31 @@ export class LocalWorkspaceExecutor {
         },
       });
       return await dispatcher.dispatch(tool, input, signal);
+    }
+
+    const caller = await resolveCallerIdentity(this.rootAbs, actor);
+    if (!isPrivilegedLocalCallerRole(caller.canonicalRole)) {
+      if (caller.permissionPolicy === "deny") {
+        return this.fail(
+          `Permission denied: agent permissions policy is set to 'Deny'; '${tool}' is blocked.`
+        );
+      }
+      if (tool === "bash" && typeof input.command === "string") {
+        const forbiddenTarget = commandReferencesProtectedSecret(input.command);
+        if (forbiddenTarget) {
+          return this.fail(
+            `Command refused: direct shell access to protected file '${forbiddenTarget}' is not allowed.`
+          );
+        }
+      }
+      if (
+        caller.permissionPolicy === "allow_reads" &&
+        (tool === "write" || tool === "edit" || tool === "bash")
+      ) {
+        return this.fail(
+          `Permission denied: agent permissions policy is set to 'Allow reads' (read-only); mutating tool '${tool}' is blocked.`
+        );
+      }
     }
 
     switch (tool) {
@@ -1827,12 +1979,12 @@ export class LocalWorkspaceExecutor {
       );
     }
     if (
-      /\bCRBN_(?:AGENT_(?:ROLE|WORKFLOW_ID|NAME)|LOCAL_PROXY_TOKEN|LLM_PROXY_TOKEN|AGENTA_AUTH_HEADER)\s*=/.test(
+      /\b(?:CRBN_(?:AGENT_(?:ROLE|WORKFLOW_ID|NAME)|LOCAL_PROXY_TOKEN|LLM_PROXY_TOKEN|AGENTA_AUTH_HEADER)|DYLD_[A-Z0-9_]*|LD_PRELOAD|LD_LIBRARY_PATH|GIT_DIR|GIT_WORK_TREE|GIT_EXEC_PATH|GIT_SSH_COMMAND)\s*=/.test(
         rawCommand
       )
     ) {
       return this.fail(
-        "Command refused: overriding CRBN_* identity or auth variables in shell commands is not allowed."
+        "Command refused: overriding protected identity, linker, or Git repository environment variables in shell commands is not allowed."
       );
     }
     const requestedTimeout = resolveBashTimeoutSeconds(input.timeout);
@@ -1848,11 +2000,9 @@ export class LocalWorkspaceExecutor {
         if (Array.isArray(parsed.agents)) companyAgents = parsed.agents;
       } catch {}
     }
+    const callerIdentity = await resolveCallerIdentity(this.rootAbs, actorAgentId);
     const resolvedActorMeta = resolveAgentMetadata(actorAgentId, companyAgents);
-    const canonicalRole =
-      resolvedActorMeta?.id ||
-      ROLE_ALIASES[actorAgentId.trim().toLowerCase()] ||
-      actorAgentId.trim().toLowerCase();
+    const canonicalRole = callerIdentity.canonicalRole;
 
     const gitCheck = validateGitCommandForRole(rawCommand, canonicalRole);
     if (!gitCheck.allowed) {
@@ -1878,14 +2028,374 @@ export class LocalWorkspaceExecutor {
     for (const secretKey of SCRUBBED_HOST_ENV_KEYS) {
       delete baseEnv[secretKey];
     }
+    if (!isPrivilegedLocalCallerRole(canonicalRole)) {
+      return await this.execKernelSandboxedBash(
+        rawCommand,
+        canonicalRole,
+        baseEnv,
+        requestedTimeout,
+        signal
+      );
+    }
+
     const shellCmd =
       process.platform === "win32"
         ? ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", rawCommand]
         : ["/bin/bash", "-c", rawCommand];
 
-    const proc = Bun.spawn(shellCmd, {
+    return await this.spawnWithTimeoutAndCap(shellCmd, baseEnv, requestedTimeout, signal);
+  }
+
+  private sbQuote(p: string): string {
+    return p.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  }
+
+  private sbRegexEscape(p: string): string {
+    return p.replace(/[\\".*+?(){}|$^[\]]/g, (ch) => {
+      if (ch === "\\") return "\\\\";
+      if (ch === '"') return '\\"';
+      if (ch === "^" || ch === "[" || ch === "]") return `\\${ch}`;
+      return `[${ch}]`;
+    });
+  }
+
+  private resolveRealPathOrFallback(targetAbs: string): string {
+    let cur = path.resolve(targetAbs);
+    const tail: string[] = [];
+    while (true) {
+      if (fsSync.existsSync(cur)) {
+        try {
+          return path.join(fsSync.realpathSync(cur), ...tail.reverse());
+        } catch {
+          return path.resolve(targetAbs);
+        }
+      }
+      const parent = path.dirname(cur);
+      if (parent === cur) return path.resolve(targetAbs);
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+
+  private toCaseInsensitiveSbRegex(relPath: string): string {
+    return relPath
+      .split("")
+      .map((ch) =>
+        /[a-z]/i.test(ch) ? `[${ch.toUpperCase()}${ch.toLowerCase()}]` : this.sbRegexEscape(ch)
+      )
+      .join("");
+  }
+
+  private buildDarwinSeatbeltProfile(
+    realRoot: string,
+    realScratchTmp: string,
+    canonicalRole: string
+  ): string {
+    const realHome = this.resolveRealPathOrFallback(os.homedir());
+    const realSysTmp = this.resolveRealPathOrFallback(os.tmpdir());
+    const realSkillsRoot = this.resolveRealPathOrFallback(SKILLS_ROOT);
+    const vaultBase = path.join(realRoot, ".80degrees", "vault");
+    const deniedVault = getDeniedVaultWritePrefixes(canonicalRole);
+
+    const writableSubpaths = [
+      realScratchTmp,
+      path.join(realRoot, "company"),
+      vaultBase,
+      ...ALLOWED_AGENT_MARKETING_DIR_PREFIXES.map((p) =>
+        path.join(realRoot, p.replace(/\/+$/, ""))
+      ),
+    ];
+    const writableLiterals = [
+      "/dev/null",
+      "/dev/zero",
+      "/dev/tty",
+      "/dev/dtracehelper",
+      ...Object.keys(ALLOWED_AGENT_MARKETING_ROOT_FILES).map((rel) => path.join(realRoot, rel)),
+    ];
+
+    const ownedDashboards = DASHBOARD_DEPARTMENTS.filter(
+      (dept) => checkWorkspaceWriteScope(`company/dashboards/${dept}.json`, canonicalRole).allowed
+    ).map((dept) => path.join(realRoot, "company", "dashboards", `${dept}.json`));
+
+    const generatedReadonlyRegexParts = Object.keys(GENERATED_READONLY_COMPANY_FILES).map((rel) =>
+      this.toCaseInsensitiveSbRegex(rel)
+    );
+    const deniedVaultFileRegexParts = deniedVault.deniedFiles.map((rel) =>
+      this.toCaseInsensitiveSbRegex(`.80degrees/vault/${rel}`)
+    );
+    const deniedWriteRegexParts = [...generatedReadonlyRegexParts, ...deniedVaultFileRegexParts];
+
+    const allowedEnvTemplateExts = Object.keys(ALLOWED_ENV_TEMPLATES)
+      .map((name) => name.replace(/^\.env\./i, ""))
+      .map((ext) => this.sbRegexEscape(ext))
+      .join("|");
+
+    const lines: string[] = [
+      "(version 1)",
+      "(allow default)",
+      "",
+      "; 1. Default-deny all filesystem mutations; open strictly checkWorkspaceWriteScope & VAULT_ACL_RULES zones",
+      "(deny file-write*)",
+      "(allow file-write*",
+      ...writableLiterals.map((p) => `  (literal "${this.sbQuote(p)}")`),
+      ...writableSubpaths.map((p) => `  (subpath "${this.sbQuote(p)}")`),
+      ")",
+      "(deny file-write*",
+      `  (subpath "${this.sbQuote(path.join(realRoot, "company", ".tools"))}")`,
+      `  (subpath "${this.sbQuote(path.join(realRoot, "company", "dashboards"))}")`,
+      ...deniedVault.deniedDirs.map(
+        (relDir) => `  (subpath "${this.sbQuote(path.join(vaultBase, relDir))}")`
+      ),
+      ...deniedWriteRegexParts.map(
+        (part) => `  (regex #"^${this.sbRegexEscape(realRoot)}/${part}$")`
+      ),
+      ")",
+    ];
+
+    if (ownedDashboards.length > 0) {
+      lines.push(
+        "(allow file-write*",
+        ...ownedDashboards.map((p) => `  (literal "${this.sbQuote(p)}")`),
+        ")"
+      );
+    }
+
+    const hostDeniedSubpaths = [
+      realSysTmp,
+      path.join(realHome, ".80degrees"),
+      path.join(realHome, ".ssh"),
+      path.join(realHome, ".aws"),
+      path.join(realHome, ".gnupg"),
+      path.join(realHome, ".config", "gh"),
+      path.join(realHome, ".config", "gcloud"),
+      path.join(realHome, ".kube"),
+      path.join(realHome, "Library", "Keychains"),
+      path.join(realHome, "Library", "Cookies"),
+    ];
+    const hostDeniedLiterals = [
+      path.join(realHome, ".git-credentials"),
+      path.join(realHome, ".netrc"),
+      path.join(realHome, ".npmrc"),
+      path.join(realHome, ".pypirc"),
+    ];
+
+    lines.push(
+      "",
+      "; 2. Deny reading host credentials, other temp workspaces, internal SQLite/sidecars, and .env secrets",
+      "(deny file-read-data",
+      ...hostDeniedSubpaths.map((p) => `  (subpath "${this.sbQuote(p)}")`),
+      ...hostDeniedLiterals.map((p) => `  (literal "${this.sbQuote(p)}")`),
+      ")",
+      "(allow file-read-data",
+      `  (subpath "${this.sbQuote(realScratchTmp)}")`,
+      `  (subpath "${this.sbQuote(realRoot)}")`,
+      `  (subpath "${this.sbQuote(realSkillsRoot)}")`,
+      ")",
+      "(deny file-read-data",
+      `  (subpath "${this.sbQuote(path.join(realRoot, ".80degrees"))}")`,
+      `  (literal "${this.sbQuote(path.join(realRoot, ".git", "credentials"))}")`,
+      `  (subpath "${this.sbQuote(path.join(realRoot, ".git", "hooks"))}")`,
+      ...PROTECTED_ROOT_FILE_LIST.map(
+        (name) => `  (literal "${this.sbQuote(path.join(realRoot, name))}")`
+      ),
+      ")",
+      "(allow file-read-data",
+      `  (subpath "${this.sbQuote(path.join(realRoot, ".80degrees", "vault"))}")`,
+      ")",
+      "(deny file-read-data",
+      `  (regex #"/([.][Ee][Nn][Vv]([.][^/]+)?|[^/]*[Ss][Ee][Cc][Rr][Ee][Tt][Ss][.][Ee][Nn][Vv]|[.]80degrees_[^/]+|company[.]sqlite(-wal|-shm)?|llm_proxy_token|[.]git-credentials)$")`,
+      ")"
+    );
+
+    if (allowedEnvTemplateExts) {
+      lines.push(
+        "(allow file-read-data",
+        `  (regex #"/[.][Ee][Nn][Vv][.](${allowedEnvTemplateExts})$")`,
+        ")"
+      );
+    }
+
+    return lines.join("\n");
+  }
+
+  private async buildLinuxBubblewrapArgv(
+    bwrapBin: string,
+    realRoot: string,
+    realScratchTmp: string,
+    rawCommand: string,
+    canonicalRole: string
+  ): Promise<string[]> {
+    const realHome = this.resolveRealPathOrFallback(os.homedir());
+    const realSysTmp = this.resolveRealPathOrFallback(os.tmpdir());
+    const deniedVault = getDeniedVaultWritePrefixes(canonicalRole);
+    const argv: string[] = [
+      bwrapBin,
+      "--die-with-parent",
+      "--ro-bind",
+      "/",
+      "/",
+      "--dev",
+      "/dev",
+      "--proc",
+      "/proc",
+      "--tmpfs",
+      realSysTmp,
+      "--bind",
+      realScratchTmp,
+      realScratchTmp,
+      "--ro-bind",
+      realRoot,
+      realRoot,
+    ];
+
+    const companyDir = path.join(realRoot, "company");
+    if (fsSync.existsSync(companyDir)) {
+      argv.push("--bind", companyDir, companyDir);
+      const toolsDir = path.join(companyDir, ".tools");
+      if (fsSync.existsSync(toolsDir)) {
+        argv.push("--ro-bind", toolsDir, toolsDir);
+      }
+      const dashDir = path.join(companyDir, "dashboards");
+      if (fsSync.existsSync(dashDir)) {
+        argv.push("--ro-bind", dashDir, dashDir);
+        for (const dept of DASHBOARD_DEPARTMENTS) {
+          const dashFile = path.join(dashDir, `${dept}.json`);
+          if (
+            fsSync.existsSync(dashFile) &&
+            checkWorkspaceWriteScope(`company/dashboards/${dept}.json`, canonicalRole).allowed
+          ) {
+            argv.push("--bind", dashFile, dashFile);
+          }
+        }
+      }
+    }
+
+    for (const hostSecretDir of [
+      path.join(realHome, ".80degrees"),
+      path.join(realHome, ".ssh"),
+      path.join(realHome, ".aws"),
+      path.join(realHome, ".gnupg"),
+    ]) {
+      if (fsSync.existsSync(hostSecretDir)) {
+        argv.push("--tmpfs", hostSecretDir);
+      }
+    }
+
+    const wsInternal = path.join(realRoot, ".80degrees");
+    const wsVault = path.join(wsInternal, "vault");
+    if (fsSync.existsSync(wsInternal)) {
+      argv.push("--tmpfs", wsInternal);
+      if (fsSync.existsSync(wsVault)) {
+        argv.push("--bind", wsVault, wsVault);
+        for (const relDir of deniedVault.deniedDirs) {
+          const absDir = path.join(wsVault, relDir);
+          if (fsSync.existsSync(absDir)) {
+            argv.push("--ro-bind", absDir, absDir);
+          }
+        }
+        for (const relFile of deniedVault.deniedFiles) {
+          for (const cand of [
+            path.join(wsVault, relFile),
+            path.join(wsVault, path.dirname(relFile), path.basename(relFile).toUpperCase()),
+          ]) {
+            if (fsSync.existsSync(cand)) {
+              argv.push("--ro-bind", cand, cand);
+            }
+          }
+        }
+        for (const secretsName of ["SECRETS.env", "secrets.env"]) {
+          const secretsEnv = path.join(wsVault, "00-charter", secretsName);
+          if (fsSync.existsSync(secretsEnv)) {
+            argv.push("--ro-bind", "/dev/null", secretsEnv);
+          }
+        }
+      }
+    }
+
+    for (const rootSecret of PROTECTED_ROOT_FILE_LIST) {
+      const p = path.join(realRoot, rootSecret);
+      if (fsSync.existsSync(p)) {
+        argv.push("--ro-bind", "/dev/null", p);
+      }
+    }
+    const rootEntries = await fs.readdir(realRoot, { withFileTypes: true }).catch(() => []);
+    for (const d of rootEntries) {
+      if (d.isFile() && isEnvSecretFilename(d.name)) {
+        const p = path.join(realRoot, d.name);
+        argv.push("--ro-bind", "/dev/null", p);
+      }
+    }
+
+    argv.push("--chdir", realRoot, "/bin/bash", "-c", rawCommand);
+    return argv;
+  }
+
+  private async execKernelSandboxedBash(
+    rawCommand: string,
+    canonicalRole: string,
+    baseEnv: Record<string, string | undefined>,
+    requestedTimeout: number,
+    signal?: AbortSignal
+  ): Promise<WorkspaceToolExecutionResult> {
+    const scratchTmp = await fs.mkdtemp(path.join(os.tmpdir(), "crbn-sbx-"));
+    const realScratchTmp = this.resolveRealPathOrFallback(scratchTmp);
+    const realRoot = this.resolveRealPathOrFallback(this.rootAbs);
+    const sandboxedEnv: Record<string, string | undefined> = {
+      ...baseEnv,
+      TMPDIR: realScratchTmp,
+      TMP: realScratchTmp,
+      TEMP: realScratchTmp,
+    };
+
+    try {
+      if (process.platform === "darwin" && fsSync.existsSync("/usr/bin/sandbox-exec")) {
+        const profile = this.buildDarwinSeatbeltProfile(realRoot, realScratchTmp, canonicalRole);
+        return await this.spawnWithTimeoutAndCap(
+          ["/usr/bin/sandbox-exec", "-p", profile, "/bin/bash", "-c", rawCommand],
+          sandboxedEnv,
+          requestedTimeout,
+          signal
+        );
+      }
+
+      if (process.platform === "linux") {
+        const bwrapBin = Bun.which("bwrap");
+        if (bwrapBin) {
+          const bwrapArgv = await this.buildLinuxBubblewrapArgv(
+            bwrapBin,
+            realRoot,
+            realScratchTmp,
+            rawCommand,
+            canonicalRole
+          );
+          return await this.spawnWithTimeoutAndCap(
+            bwrapArgv,
+            sandboxedEnv,
+            requestedTimeout,
+            signal
+          );
+        }
+      }
+
+      const fallbackCmd =
+        process.platform === "win32"
+          ? ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", rawCommand]
+          : ["/bin/bash", "-c", rawCommand];
+      return await this.spawnWithTimeoutAndCap(fallbackCmd, sandboxedEnv, requestedTimeout, signal);
+    } finally {
+      await fs.rm(scratchTmp, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  private async spawnWithTimeoutAndCap(
+    argv: string[],
+    envMap: Record<string, string | undefined>,
+    requestedTimeout: number,
+    signal?: AbortSignal
+  ): Promise<WorkspaceToolExecutionResult> {
+    const proc = Bun.spawn(argv, {
       cwd: this.rootAbs,
-      env: baseEnv,
+      env: envMap,
       stdout: "pipe",
       stderr: "pipe",
     });

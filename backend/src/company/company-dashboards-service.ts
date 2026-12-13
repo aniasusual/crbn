@@ -19,6 +19,7 @@ import {
   normalizeWorkspaceRelPath,
 } from "./local-workspace-executor";
 import { getMediaMimeType } from "./media-engine";
+import { resolveVendoredMarketingSkillFile } from "./skills-catalog/loader";
 import type { ResolvedAgentMeta } from "./templates";
 
 function isPlainRecord(val: unknown): val is Record<string, unknown> {
@@ -247,6 +248,76 @@ export async function saveCompanyDepartmentDashboard(params: {
   };
 }
 
+const SKILL_LOOKUP_PATH_RE =
+  /^(?:(?:\/?(?:private\/)?tmp\/agenta-pi-skills|\/?var\/folders\/[^/]+\/[^/]+\/T\/agenta-pi-skills|(?:.*\/)?agents\/skills)\/[a-f0-9]{16,128}\/|(?:\/?(?:\.(?:agents|claude)\/)?skills\/))([a-z0-9][a-z0-9._-]*)(?:\/(.+))?$/i;
+
+async function resolveSkillArtifactFromCompanyOrCatalog(params: {
+  projectPath: string;
+  artifactPath: string;
+  agentKeys: string[];
+}): Promise<{ canonicalPath: string; content: string } | null> {
+  const raw = params.artifactPath.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  const match = raw.match(SKILL_LOOKUP_PATH_RE);
+  if (!match) return null;
+  const slug = match[1];
+  const subRel = (match[2] || "SKILL.md").replace(/^\/+/, "");
+  if (!slug || !subRel || subRel.split("/").includes("..")) return null;
+
+  // 1. Check persisted/edited agent skill specs in `.80degrees_company.json` first (custom or founder-edited skills)
+  const companyFilePath = path.join(params.projectPath, ".80degrees_company.json");
+  if (fsSync.existsSync(companyFilePath)) {
+    try {
+      const parsed = JSON.parse(await fs.readFile(companyFilePath, "utf-8")) as {
+        agentSpecs?: Record<string, { skills?: unknown[] }>;
+      };
+      if (isPlainRecord(parsed.agentSpecs)) {
+        const orderedIds = Array.from(
+          new Set([...params.agentKeys, ...Object.keys(parsed.agentSpecs)])
+        );
+        for (const agId of orderedIds) {
+          const spec = parsed.agentSpecs[agId];
+          const skillsList = Array.isArray(spec?.skills) ? spec.skills : [];
+          for (const entry of skillsList) {
+            if (!isPlainRecord(entry)) continue;
+            const entrySlug = String(entry.slug || entry.name || "").trim();
+            if (entrySlug.toLowerCase() !== slug.toLowerCase()) continue;
+            if (subRel.toLowerCase() === "skill.md" && typeof entry.body === "string") {
+              const header =
+                entry.body.trimStart().startsWith("---\n")
+                  ? ""
+                  : `---\nname: ${JSON.stringify(entrySlug)}\ndescription: ${JSON.stringify(
+                      String(entry.description || "")
+                    )}\n---\n\n`;
+              return {
+                canonicalPath: `skills/${entrySlug}/SKILL.md`,
+                content: `${header}${entry.body}`,
+              };
+            }
+            if (Array.isArray(entry.files)) {
+              const fileHit = entry.files.find(
+                (f): f is { path: string; content: string } =>
+                  isPlainRecord(f) &&
+                  typeof f.path === "string" &&
+                  typeof f.content === "string" &&
+                  f.path.replace(/^\/+/, "") === subRel
+              );
+              if (fileHit) {
+                return {
+                  canonicalPath: `skills/${entrySlug}/${subRel}`,
+                  content: fileHit.content,
+                };
+              }
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
+  // 2. Fall back to 80degrees built-in first-party (`run-memory`, etc.) & vendored skills catalog
+  return resolveVendoredMarketingSkillFile(`skills/${slug}/${subRel}`);
+}
+
 export async function getCompanyDepartmentArtifact(params: {
   projectPath: string;
   rawDept: string;
@@ -311,6 +382,19 @@ export async function getCompanyDepartmentArtifact(params: {
         }
       } catch {}
     }
+  }
+
+  const skillHit = await resolveSkillArtifactFromCompanyOrCatalog({
+    projectPath,
+    artifactPath,
+    agentKeys,
+  });
+  if (skillHit) {
+    return {
+      found: true,
+      path: skillHit.canonicalPath,
+      content: skillHit.content,
+    };
   }
 
   return { found: false, path: normalizedRel };

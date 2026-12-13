@@ -206,6 +206,7 @@ export default function BlackboardPanel({
   const userPickedTabRef = useRef(false);
   const isOfflineRef = useRef(false);
   const [showResolvedApprovals, setShowResolvedApprovals] = useState(false);
+  const [showCompletedTasks, setShowCompletedTasks] = useState(false);
   const [tasks, setTasks] = useState([]);
   const [approvals, setApprovals] = useState([]);
   const [artifacts, setArtifacts] = useState([]);
@@ -341,9 +342,11 @@ export default function BlackboardPanel({
           nextArtifacts = Array.isArray(d?.artifacts) ? d.artifacts : [];
           setArtifacts(nextArtifacts);
         }
+        let isStillProvisioning = false;
         if (briefingRes.ok) {
           const nextBriefing = await briefingRes.json();
-          isOfflineRef.current = Boolean(nextBriefing?.offline);
+          isStillProvisioning = Boolean(nextBriefing?.provisioning);
+          isOfflineRef.current = Boolean(nextBriefing?.offline || nextBriefing?.provisioning);
           setBriefing(nextBriefing);
           if (Array.isArray(nextBriefing?.agents) && nextBriefing.agents.length > 0) {
             setLiveAgents(nextBriefing.agents);
@@ -360,6 +363,8 @@ export default function BlackboardPanel({
             errData?.detail ||
               `Blackboard runtime unavailable (HTTP ${failedRes.status}). Verify Agenta is running and click Refresh.`
           );
+        } else if (isStillProvisioning) {
+          setError('Connecting to Agenta runtime to finish company setup…');
         } else {
           setError(null);
         }
@@ -613,10 +618,15 @@ export default function BlackboardPanel({
   const resolvedApprovals = approvals.filter((a) => a.status !== 'pending');
   const taskTitleById = new Map(tasks.map((t) => [t.id, t.title]));
 
+  const humanArtifacts = artifacts.filter(
+    (a) => a.type !== 'git_milestone' && a.data?.artifact_kind !== 'git_milestone'
+  );
+  const activeTasksCount = tasks.filter((t) => t.status !== 'done').length;
+  const doneTasksCount = tasks.length - activeTasksCount;
   const filteredArtifacts =
     artifactFilter === 'all'
-      ? artifacts
-      : artifacts.filter(
+      ? humanArtifacts
+      : humanArtifacts.filter(
           (a) =>
             a.type === artifactFilter ||
             (a.data && a.data.artifact_kind === artifactFilter)
@@ -641,7 +651,7 @@ export default function BlackboardPanel({
                 setActiveTab('approvals');
               }}
             >
-              <span>Decisions</span>
+              <span>Needs approval</span>
               <span
                 className={`ag-bb-tab__badge ${
                   pendingApprovals.length > 0 ? 'ag-bb-tab__badge--warning' : ''
@@ -662,7 +672,7 @@ export default function BlackboardPanel({
               }}
             >
               <span>Tasks</span>
-              <span className="ag-bb-tab__badge">{tasks.length}</span>
+              <span className="ag-bb-tab__badge">{activeTasksCount}</span>
             </button>
 
             <button
@@ -676,7 +686,7 @@ export default function BlackboardPanel({
               }}
             >
               <span>Deliverables</span>
-              <span className="ag-bb-tab__badge">{artifacts.length}</span>
+              <span className="ag-bb-tab__badge">{humanArtifacts.length}</span>
             </button>
           </div>
 
@@ -852,8 +862,8 @@ export default function BlackboardPanel({
               </form>
             )}
 
-            {/* Status Filter Bar — only shown when tasks exist */}
-            {tasks.length > 0 && (
+            {/* Status Filter Bar — only shown when more than 3 tasks exist */}
+            {tasks.length > 3 && (
               <div className="ag-bb-filter-bar">
                 {[
                   { id: 'all', label: 'All', count: tasks.length },
@@ -890,15 +900,22 @@ export default function BlackboardPanel({
             {/* Task Groups & Cards */}
             {tasks.length === 0 ? (
               <div className="ag-bb-empty-box">
-                No open tasks right now. Create a task or ask Chief of Staff to plan the next milestone.
+                {loading
+                  ? 'Loading…'
+                  : 'Nothing running right now. Ask Chief of Staff on the left what to tackle next.'}
               </div>
             ) : (
               <div className="ag-bb-task-groups">
-                {TASK_STATUS_GROUPS.filter((group) =>
-                  taskFilter === 'all'
-                    ? tasks.some((t) => t.status === group.key)
-                    : group.key === taskFilter
-                ).map((group) => {
+                {activeTasksCount === 0 && taskFilter === 'all' && !showCompletedTasks && (
+                  <div className="ag-bb-empty-box">
+                    All {doneTasksCount} task{doneTasksCount === 1 ? '' : 's'} finished.
+                  </div>
+                )}
+                {TASK_STATUS_GROUPS.filter((group) => {
+                  if (taskFilter !== 'all') return group.key === taskFilter;
+                  if (group.key === 'done' && !showCompletedTasks) return false;
+                  return tasks.some((t) => t.status === group.key);
+                }).map((group) => {
                   const groupTasks = tasks.filter((t) => t.status === group.key);
                   return (
                     <section key={group.key} className="ag-bb-task-group">
@@ -975,14 +992,7 @@ export default function BlackboardPanel({
                                   </div>
 
                                   <div className="ag-bb-task-card__top-right">
-                                    {task.commit_hash ? (
-                                      <span
-                                        className="ag-bb-code-chip"
-                                        title={`Completed in commit ${task.commit_hash}`}
-                                      >
-                                        {String(task.commit_hash).slice(0, 7)}
-                                      </span>
-                                    ) : timeLabel ? (
+                                    {timeLabel ? (
                                       <span className="ag-bb-task-card__time">{timeLabel}</span>
                                     ) : null}
                                   </div>
@@ -1124,6 +1134,18 @@ export default function BlackboardPanel({
                     </section>
                   );
                 })}
+                {taskFilter === 'all' && doneTasksCount > 0 && (
+                  <button
+                    type="button"
+                    className="ag-bb-btn ag-bb-btn--ghost ag-bb-btn--sm"
+                    style={{ alignSelf: 'flex-start' }}
+                    onClick={() => setShowCompletedTasks((v) => !v)}
+                  >
+                    {showCompletedTasks
+                      ? `Hide ${doneTasksCount} completed`
+                      : `Show ${doneTasksCount} completed task${doneTasksCount === 1 ? '' : 's'}`}
+                  </button>
+                )}
               </div>
             )}
           </>
@@ -1217,11 +1239,7 @@ export default function BlackboardPanel({
                     {rcpt?.summary ? (
                       <>{rcpt.summary}</>
                     ) : lastContinuation.dispatched ? (
-                      <>
-                        Sent <code>{lastContinuation.status.toUpperCase()}</code> continuation turn for{' '}
-                        <code>{lastContinuation.actionType}</code> into session{' '}
-                        <code>{String(lastContinuation.sessionId || '').slice(0, 8)}</code>.
-                      </>
+                      <>Your team is working on this now.</>
                     ) : (
                       <>{lastContinuation.error || 'Agent invocation did not start.'}</>
                     )}
@@ -1556,7 +1574,7 @@ export default function BlackboardPanel({
             )}
 
             {filteredArtifacts.length === 0 ? (
-              <div className="ag-bb-empty-box">No deliverables published yet.</div>
+              <div className="ag-bb-empty-box">No finished documents or media yet.</div>
             ) : (
               <div className="ag-bb-stack">
                 {filteredArtifacts.map((art) => {
@@ -1691,9 +1709,6 @@ export default function BlackboardPanel({
           </div>
         )}
 
-        {loading && tasks.length === 0 && (
-          <div className="ag-bb-empty-box">Loading…</div>
-        )}
       </div>
       <ConnectIntegrationModal
         open={Boolean(connectApprovalCtx)}
@@ -1703,7 +1718,6 @@ export default function BlackboardPanel({
             ? {
                 key: connectApprovalCtx.integrationKey,
                 name: connectApprovalCtx.integrationKey.replace(/_/g, ' '),
-                auth_schemes: ['oauth'],
               }
             : null
         }

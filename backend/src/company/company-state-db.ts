@@ -39,8 +39,9 @@ function initSchema(db: Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_leads_domain ON leads(domain);
     CREATE INDEX IF NOT EXISTS idx_leads_email ON leads(contact_email);
+    CREATE INDEX IF NOT EXISTS idx_leads_company_lower ON leads(lower(company));
+    CREATE INDEX IF NOT EXISTS idx_leads_stage ON leads(lower(stage), icp_score DESC, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_leads_score ON leads(icp_score DESC, updated_at DESC);
-
     CREATE TABLE IF NOT EXISTS lead_suppressions (
       key_hash TEXT PRIMARY KEY,
       reason TEXT NOT NULL,
@@ -377,7 +378,7 @@ export function dbReadAllLeads<T>(projectPath: string): T[] {
   return out;
 }
 
-export function dbMutateLeadsTransaction<T extends {
+export interface DbLeadRowShape {
   id: string;
   domain?: string | null;
   contact_email?: string | null;
@@ -386,29 +387,285 @@ export function dbMutateLeadsTransaction<T extends {
   icp_score: number;
   created_at: string;
   updated_at: string;
-}, R>(
+}
+
+function parseLeadJsonRow<T>(row?: { record_json: string } | null): T | null {
+  if (!row?.record_json) return null;
+  try {
+    return JSON.parse(row.record_json) as T;
+  } catch {
+    return null;
+  }
+}
+
+function escapeSqlLikePattern(raw: string): string {
+  return raw.replace(/[\\%_]/g, "\\$&");
+}
+
+function findLeadInDb<T>(
+  db: Database,
+  criteria: {
+    id?: string | null;
+    email?: string | null;
+    domain?: string | null;
+    companyOnly?: string | null;
+  }
+): T | null {
+  if (criteria.id) {
+    const byId = parseLeadJsonRow<T>(
+      db.query<{ record_json: string }, [string]>("SELECT record_json FROM leads WHERE id = ? LIMIT 1").get(
+        criteria.id
+      )
+    );
+    if (byId) return byId;
+  }
+  if (criteria.email) {
+    const normEmail = criteria.email.trim().toLowerCase();
+    if (normEmail) {
+      const byEmail = parseLeadJsonRow<T>(
+        db
+          .query<{ record_json: string }, [string]>(
+            "SELECT record_json FROM leads WHERE contact_email = ? LIMIT 1"
+          )
+          .get(normEmail)
+      );
+      if (byEmail) return byEmail;
+    }
+  }
+  if (criteria.domain) {
+    const normDomain = criteria.domain.trim().toLowerCase();
+    if (normDomain) {
+      const byDomain = parseLeadJsonRow<T>(
+        db
+          .query<{ record_json: string }, [string]>(
+            "SELECT record_json FROM leads WHERE domain = ? LIMIT 1"
+          )
+          .get(normDomain)
+      );
+      if (byDomain) return byDomain;
+    }
+  }
+  if (!criteria.email && !criteria.domain && criteria.companyOnly) {
+    const normCompany = criteria.companyOnly.trim().toLowerCase();
+    if (normCompany) {
+      const byCompany = parseLeadJsonRow<T>(
+        db
+          .query<{ record_json: string }, [string]>(
+            "SELECT record_json FROM leads WHERE lower(company) = ? LIMIT 1"
+          )
+          .get(normCompany)
+      );
+      if (byCompany) return byCompany;
+    }
+  }
+  return null;
+}
+
+export function dbFindLeadByIdentity<T>(
   projectPath: string,
-  mutator: (currentLeads: T[]) => { nextLeads: T[]; result: R }
+  criteria: {
+    id?: string | null;
+    email?: string | null;
+    domain?: string | null;
+    companyOnly?: string | null;
+  }
+): T | null {
+  const db = getCompanyStateDb(projectPath);
+  return findLeadInDb<T>(db, criteria);
+}
+
+export function dbQueryLeads<T>(
+  projectPath: string,
+  filters?: {
+    stage?: string;
+    minScore?: number;
+    query?: string;
+    includeDisqualified?: boolean;
+    limit?: number;
+  }
+): T[] {
+  const db = getCompanyStateDb(projectPath);
+  const clauses: string[] = [];
+  const params: Array<string | number> = [];
+
+  const stageFilter = filters?.stage?.trim().toLowerCase();
+  if (stageFilter) {
+    clauses.push("lower(stage) = ?");
+    params.push(stageFilter);
+  } else if (!filters?.includeDisqualified) {
+    clauses.push("lower(stage) != 'disqualified'");
+  }
+
+  if (typeof filters?.minScore === "number" && Number.isFinite(filters.minScore)) {
+    clauses.push("icp_score >= ?");
+    params.push(filters.minScore);
+  }
+
+  const q = filters?.query?.trim().toLowerCase();
+  if (q) {
+    const likePat = `%${escapeSqlLikePattern(q)}%`;
+    clauses.push(
+      `(
+        lower(company) LIKE ? ESCAPE '\\'
+        OR lower(coalesce(domain, '')) LIKE ? ESCAPE '\\'
+        OR lower(coalesce(contact_email, '')) LIKE ? ESCAPE '\\'
+        OR lower(coalesce(json_extract(record_json, '$.contact_name'), '')) LIKE ? ESCAPE '\\'
+        OR lower(coalesce(json_extract(record_json, '$.signal'), '')) LIKE ? ESCAPE '\\'
+        OR lower(coalesce(json_extract(record_json, '$.notes'), '')) LIKE ? ESCAPE '\\'
+      )`
+    );
+    params.push(likePat, likePat, likePat, likePat, likePat, likePat);
+  }
+
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+  const limitSql =
+    typeof filters?.limit === "number" && Number.isFinite(filters.limit) && filters.limit > 0
+      ? `LIMIT ${Math.floor(filters.limit)}`
+      : "";
+
+  const rows = db
+    .query<{ record_json: string }, Array<string | number>>(
+      `SELECT record_json FROM leads ${whereSql} ORDER BY icp_score DESC, updated_at DESC ${limitSql}`
+    )
+    .all(...params);
+
+  const out: T[] = [];
+  for (const r of rows) {
+    const parsed = parseLeadJsonRow<T>(r);
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
+export function dbRunLeadsTransaction<T extends DbLeadRowShape, R>(
+  projectPath: string,
+  runner: (ops: {
+    findByIdentity: (criteria: {
+      id?: string | null;
+      email?: string | null;
+      domain?: string | null;
+      companyOnly?: string | null;
+    }) => T | null;
+    upsertRow: (lead: T) => void;
+    countTotal: () => number;
+  }) => R
 ): R {
   const db = getCompanyStateDb(projectPath);
+  const upsertStmt = db.prepare(`
+    INSERT INTO leads (id, domain, contact_email, company, stage, icp_score, created_at, updated_at, record_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      domain = excluded.domain,
+      contact_email = excluded.contact_email,
+      company = excluded.company,
+      stage = excluded.stage,
+      icp_score = excluded.icp_score,
+      updated_at = excluded.updated_at,
+      record_json = excluded.record_json
+  `);
+  const countStmt = db.query<{ cnt: number }, []>("SELECT COUNT(*) AS cnt FROM leads");
+
+  const tx = db.transaction(() =>
+    runner({
+      findByIdentity: (criteria) => findLeadInDb<T>(db, criteria),
+      upsertRow: (lead) => {
+        upsertStmt.run(
+          lead.id,
+          lead.domain ? lead.domain.toLowerCase() : null,
+          lead.contact_email ? lead.contact_email.toLowerCase() : null,
+          lead.company,
+          lead.stage,
+          lead.icp_score,
+          lead.created_at,
+          lead.updated_at,
+          JSON.stringify(lead)
+        );
+      },
+      countTotal: () => countStmt.get()?.cnt ?? 0,
+    })
+  );
+  return tx();
+}
+
+export function dbUpdateSuppressedLeadStages<T extends DbLeadRowShape>(
+  projectPath: string,
+  params: {
+    email?: string | null;
+    domain?: string | null;
+    nextStage: string;
+    updatedAt: string;
+  }
+): number {
+  const normEmail = params.email?.trim().toLowerCase() || null;
+  const normDomain = !normEmail && params.domain ? params.domain.trim().toLowerCase() : null;
+  if (!normEmail && !normDomain) return 0;
+
+  const db = getCompanyStateDb(projectPath);
   const tx = db.transaction(() => {
-    const rows = db
-      .query<{ record_json: string }, []>("SELECT record_json FROM leads")
-      .all();
-    const current: T[] = [];
-    for (const r of rows) {
-      try {
-        current.push(JSON.parse(r.record_json) as T);
-      } catch {}
+    const matchingRows = normEmail
+      ? db
+          .query<{ id: string; record_json: string }, [string]>(
+            "SELECT id, record_json FROM leads WHERE contact_email = ?"
+          )
+          .all(normEmail)
+      : db
+          .query<{ id: string; record_json: string }, [string]>(
+            "SELECT id, record_json FROM leads WHERE domain = ?"
+          )
+          .all(normDomain!);
+
+    if (matchingRows.length === 0) return 0;
+    const updateStmt = db.prepare(
+      "UPDATE leads SET stage = ?, updated_at = ?, record_json = ? WHERE id = ?"
+    );
+    let changed = 0;
+    for (const row of matchingRows) {
+      const parsed = parseLeadJsonRow<T>(row);
+      if (!parsed) continue;
+      const updatedRecord: T = {
+        ...parsed,
+        stage: params.nextStage,
+        updated_at: params.updatedAt,
+      };
+      updateStmt.run(
+        params.nextStage,
+        params.updatedAt,
+        JSON.stringify(updatedRecord),
+        row.id
+      );
+      changed++;
     }
-    const { nextLeads, result } = mutator(current);
-    db.exec("DELETE FROM leads;");
-    const insertStmt = db.prepare(`
-      INSERT INTO leads (id, domain, contact_email, company, stage, icp_score, created_at, updated_at, record_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+    return changed;
+  });
+  return tx();
+}
+
+export function dbReplaceLeadsSnapshot<T extends DbLeadRowShape>(
+  projectPath: string,
+  nextLeads: readonly T[]
+): void {
+  const db = getCompanyStateDb(projectPath);
+  const upsertStmt = db.prepare(`
+    INSERT INTO leads (id, domain, contact_email, company, stage, icp_score, created_at, updated_at, record_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      domain = excluded.domain,
+      contact_email = excluded.contact_email,
+      company = excluded.company,
+      stage = excluded.stage,
+      icp_score = excluded.icp_score,
+      updated_at = excluded.updated_at,
+      record_json = excluded.record_json
+  `);
+  const tx = db.transaction(() => {
+    if (nextLeads.length === 0) {
+      db.exec("DELETE FROM leads;");
+      return;
+    }
+    const keepIds: string[] = [];
     for (const lead of nextLeads) {
-      insertStmt.run(
+      keepIds.push(lead.id);
+      upsertStmt.run(
         lead.id,
         lead.domain ? lead.domain.toLowerCase() : null,
         lead.contact_email ? lead.contact_email.toLowerCase() : null,
@@ -420,9 +677,10 @@ export function dbMutateLeadsTransaction<T extends {
         JSON.stringify(lead)
       );
     }
-    return result;
+    const placeholders = keepIds.map(() => "?").join(", ");
+    db.prepare(`DELETE FROM leads WHERE id NOT IN (${placeholders})`).run(...keepIds);
   });
-  return tx();
+  tx();
 }
 
 // ============================================================================
@@ -639,7 +897,22 @@ export function dbInsertAdCampaign<T extends {
   );
 }
 
-export function dbMutateAdCampaign<T extends {
+export function dbGetAdCampaignByKey<T>(
+  projectPath: string,
+  idOrApprovalId: string
+): T | null {
+  const key = idOrApprovalId.trim();
+  if (!key) return null;
+  const db = getCompanyStateDb(projectPath);
+  const row = db
+    .query<{ record_json: string }, [string, string]>(
+      "SELECT record_json FROM ad_campaigns WHERE id = ? OR approval_id = ? ORDER BY created_at ASC, rowid ASC LIMIT 1"
+    )
+    .get(key, key);
+  return parseLeadJsonRow<T>(row);
+}
+
+export function dbMutateAdCampaignByKey<T extends {
   id: string;
   approval_id?: string;
   platform: string;
@@ -648,41 +921,34 @@ export function dbMutateAdCampaign<T extends {
   updated_at: string;
 }, R>(
   projectPath: string,
-  predicate: (campaign: T) => boolean,
+  idOrApprovalId: string,
   mutator: (campaign: T) => { updatedCampaign: T; result: R }
 ): R | null {
+  const key = idOrApprovalId.trim();
+  if (!key) return null;
   const db = getCompanyStateDb(projectPath);
   const tx = db.transaction(() => {
-    const rows = db
-      .query<{ record_json: string }, []>(
-        "SELECT record_json FROM ad_campaigns ORDER BY created_at ASC, rowid ASC"
+    const row = db
+      .query<{ record_json: string }, [string, string]>(
+        "SELECT record_json FROM ad_campaigns WHERE id = ? OR approval_id = ? ORDER BY created_at ASC, rowid ASC LIMIT 1"
       )
-      .all();
-    for (const r of rows) {
-      let parsed: T;
-      try {
-        parsed = JSON.parse(r.record_json) as T;
-      } catch {
-        continue;
-      }
-      if (predicate(parsed)) {
-        const { updatedCampaign, result } = mutator(parsed);
-        db.prepare(`
-          UPDATE ad_campaigns
-          SET approval_id = ?, platform = ?, status = ?, updated_at = ?, record_json = ?
-          WHERE id = ?
-        `).run(
-          updatedCampaign.approval_id ?? null,
-          updatedCampaign.platform,
-          updatedCampaign.status,
-          updatedCampaign.updated_at,
-          JSON.stringify(updatedCampaign),
-          updatedCampaign.id
-        );
-        return result;
-      }
-    }
-    return null;
+      .get(key, key);
+    const parsed = parseLeadJsonRow<T>(row);
+    if (!parsed) return null;
+    const { updatedCampaign, result } = mutator(parsed);
+    db.prepare(`
+      UPDATE ad_campaigns
+      SET approval_id = ?, platform = ?, status = ?, updated_at = ?, record_json = ?
+      WHERE id = ?
+    `).run(
+      updatedCampaign.approval_id ?? null,
+      updatedCampaign.platform,
+      updatedCampaign.status,
+      updatedCampaign.updated_at,
+      JSON.stringify(updatedCampaign),
+      updatedCampaign.id
+    );
+    return result;
   });
   return tx();
 }
@@ -831,6 +1097,18 @@ export function dbClaimDispatchCooldown(
   return tx();
 }
 
+export function dbReleaseDispatchCooldown(
+  projectPath: string,
+  projectId: string,
+  taskId: string
+): boolean {
+  const db = getCompanyStateDb(projectPath);
+  const res = db
+    .prepare("DELETE FROM dispatch_cooldowns WHERE project_id = ? AND task_id = ?")
+    .run(projectId, taskId);
+  return res.changes > 0;
+}
+
 export function dbClearAllOpenTaskLocksAndCooldowns(): void {
   for (const entry of openDbs.values()) {
     try {
@@ -880,12 +1158,28 @@ export function dbAddLeadSuppressions(
   return { added, hashes };
 }
 
-export function dbGetSuppressedKeyHashes(projectPath: string): Set<string> {
+export function dbFilterSuppressedKeyHashes(
+  projectPath: string,
+  candidateHashes: readonly string[]
+): Set<string> {
+  const unique = [...new Set(candidateHashes.filter(Boolean))];
+  if (unique.length === 0) return new Set();
   const db = getCompanyStateDb(projectPath);
-  const rows = db
-    .query<{ key_hash: string }, []>("SELECT key_hash FROM lead_suppressions")
-    .all();
-  return new Set(rows.map((r) => r.key_hash));
+  const matched = new Set<string>();
+  const chunkSize = 400;
+  for (let i = 0; i < unique.length; i += chunkSize) {
+    const slice = unique.slice(i, i + chunkSize);
+    const placeholders = slice.map(() => "?").join(", ");
+    const rows = db
+      .query<{ key_hash: string }, string[]>(
+        `SELECT key_hash FROM lead_suppressions WHERE key_hash IN (${placeholders})`
+      )
+      .all(...slice);
+    for (const r of rows) {
+      matched.add(r.key_hash);
+    }
+  }
+  return matched;
 }
 
 // ============================================================================

@@ -1344,9 +1344,14 @@ export async function handleGithubAndProjectsRoutes(params: {
       const file = await projectManager.readFile(projectName, filePath);
       return Response.json(file, { headers: CORS_HEADERS });
     } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isNotFound =
+        code === "ENOENT" ||
+        /\bENOENT\b|no such file|not found/i.test(msg);
       return Response.json(
-        { detail: err instanceof Error ? err.message : String(err) },
-        { status: 400, headers: CORS_HEADERS }
+        { detail: msg },
+        { status: isNotFound ? 404 : 400, headers: CORS_HEADERS }
       );
     }
   }

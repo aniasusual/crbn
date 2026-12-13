@@ -541,7 +541,11 @@ export function AgentaPermissionsSection({
   schema,
   disabled = false,
   onChangePolicy,
+  workspaceTools = null,
+  workspaceToolsCatalog = null,
+  onChangeWorkspaceTools = null,
 }) {
+  const [showCapabilities, setShowCapabilities] = useState(false);
   const runnerPermissionSchema = useMemo(
     () => permissionPolicySchema(schema),
     [schema]
@@ -584,14 +588,95 @@ export function AgentaPermissionsSection({
     [runner, onChangePolicy]
   );
 
+  const toggleableCatalog = useMemo(() => {
+    if (!Array.isArray(workspaceToolsCatalog)) return [];
+    return workspaceToolsCatalog.filter(
+      (item) => item && !item.alwaysOn && item.id !== 'blackboard'
+    );
+  }, [workspaceToolsCatalog]);
+
+  const enabledSet = useMemo(
+    () => new Set(['blackboard', ...(Array.isArray(workspaceTools) ? workspaceTools : [])]),
+    [workspaceTools]
+  );
+
+  const activeToggleCount = useMemo(
+    () => toggleableCatalog.filter((item) => enabledSet.has(item.id)).length,
+    [toggleableCatalog, enabledSet]
+  );
+
+  const handleToggleCapability = useCallback(
+    (toolId) => {
+      if (disabled || typeof onChangeWorkspaceTools !== 'function') return;
+      const nextSet = new Set(enabledSet);
+      if (nextSet.has(toolId)) nextSet.delete(toolId);
+      else nextSet.add(toolId);
+      nextSet.add('blackboard');
+      const fullCatalog = Array.isArray(workspaceToolsCatalog) ? workspaceToolsCatalog : [];
+      const orderedNext = fullCatalog
+        .map((item) => item.id)
+        .filter((id) => nextSet.has(id));
+      if (!orderedNext.includes('blackboard')) orderedNext.unshift('blackboard');
+      onChangeWorkspaceTools(orderedNext);
+    },
+    [disabled, enabledSet, workspaceToolsCatalog, onChangeWorkspaceTools]
+  );
+
   return (
-    <PermissionPolicySelect
-      value={currentRunnerPermission}
-      onChange={handleSelectPolicy}
-      options={runnerPermissionOptions}
-      disabled={disabled}
-      ariaLabel="Policy"
-    />
+    <div className="ag-perm-body">
+      <PermissionPolicySelect
+        value={currentRunnerPermission}
+        onChange={handleSelectPolicy}
+        options={runnerPermissionOptions}
+        disabled={disabled}
+        ariaLabel="Policy"
+      />
+
+      {toggleableCatalog.length > 0 && typeof onChangeWorkspaceTools === 'function' ? (
+        <div className="ag-perm-caps">
+          <button
+            type="button"
+            className="ag-perm-caps__toggle"
+            onClick={() => setShowCapabilities((v) => !v)}
+            aria-expanded={showCapabilities}
+          >
+            <span className="ag-perm-caps__toggle-label">Built-in capabilities</span>
+            <span className="ag-perm-caps__toggle-right">
+              <span className="ag-perm-caps__toggle-count">
+                {activeToggleCount} enabled
+              </span>
+              <span className={`ag-perm-caps__caret ${showCapabilities ? 'is-open' : ''}`}>
+                <CaretDownSmall size={11} />
+              </span>
+            </span>
+          </button>
+
+          {showCapabilities ? (
+            <div className="ag-perm-caps__list">
+              {toggleableCatalog.map((item) => {
+                const isOn = enabledSet.has(item.id);
+                return (
+                  <div key={item.id} className="ag-perm-caps__row">
+                    <span className="ag-perm-caps__label">{item.label}</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      disabled={disabled}
+                      aria-checked={isOn}
+                      aria-label={`Toggle ${item.label}`}
+                      className={`ag-ws-tool-switch ${isOn ? 'is-on' : ''}`}
+                      onClick={() => handleToggleCapability(item.id)}
+                    >
+                      <span className="ag-ws-tool-switch__thumb" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   );
 }
 

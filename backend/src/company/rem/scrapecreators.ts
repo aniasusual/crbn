@@ -214,7 +214,8 @@ export class ScrapeCreatorsClient implements ScrapeCreatorsClientLike {
   }
 
   async flushPlatformSpend(projectPath?: string, agentId = "growth"): Promise<number> {
-    if (this.keySource !== "platform" || !projectPath || this.committedSpent <= 0) {
+    // Record strictly when the user's own API key (`keySource === "vault"`) was billed.
+    if (this.keySource !== "vault" || !projectPath || this.committedSpent <= 0) {
       return 0;
     }
     const costUsd = Number((this.committedSpent * SCRAPECREATORS_USD_PER_CREDIT).toFixed(4));
@@ -222,7 +223,7 @@ export class ScrapeCreatorsClient implements ScrapeCreatorsClientLike {
       agentId,
       category: "llm",
       amountUsd: costUsd,
-      detail: `ScrapeCreators market intelligence (${this.committedSpent} credits)`,
+      detail: `ScrapeCreators API key (${this.committedSpent} credits)`,
     }).catch(() => {});
     return costUsd;
   }

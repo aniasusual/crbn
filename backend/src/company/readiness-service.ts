@@ -59,8 +59,8 @@ export const CAPABILITY_SLOT_SPECS: CapabilitySlotSpec[] = [
   {
     slot: "demo_and_graphics",
     label: "Demo Videos & Graphics",
-    agents: ["creative", "qa"],
-    providers: ["openai", "gemini", "fal", "elevenlabs"],
+    agents: ["creative", "growth", "product", "sales", "changelog", "qa"],
+    providers: ["gemini"],
     localNative: true,
     zeroAccountDescription: "Local Chromium + FFmpeg .mp4 & PNG/PDF carousels",
   },

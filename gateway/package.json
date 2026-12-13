@@ -7,7 +7,8 @@
     "setup:natives": "bun ../frontend/scripts/ensure-natives.js",
     "prestart": "bun ../frontend/scripts/ensure-natives.js",
     "start": "bun run src/server.ts",
-    "dev": "bun run --watch src/server.ts"
+    "dev": "bun run --watch src/server.ts",
+    "test": "bun test"
   },
   "dependencies": {
     "yaml": "^2.9.1"

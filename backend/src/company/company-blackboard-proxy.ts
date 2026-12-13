@@ -4,6 +4,7 @@ import * as path from "node:path";
 import {
   runPreAdPreflightCheck,
   stageAdCampaign,
+  validateAdSpendChangePreflight,
   type AdCampaignPayload,
 } from "./ads-guard";
 import { isUpstreamGatewayFailureStatus } from "./agenta-circuit-breaker";
@@ -14,7 +15,6 @@ import {
 } from "./agenta-provisioner";
 import { executeApprovedCompanyAction } from "./approval-executor";
 import { validateCompanyDeliverable } from "./artifact-validator";
-import { getDailySpendSummary } from "./governance-service";
 import {
   buildApprovalContinuationPromptImpl,
   buildTaskExecutionPromptImpl,
@@ -33,13 +33,19 @@ import type {
 import {
   BlackboardArtifactSpec,
   BlackboardTaskStatusSpec,
+  canonicalizeCompanyRole,
 } from "./company-tools-domain";
-import { evaluatePolicyGate, loadProjectPolicyConfig } from "./governance-service";
+import {
+  evaluatePolicyGate,
+  getDailySpendSummary,
+  loadProjectPolicyConfig,
+} from "./governance-service";
 import { validateOutreachCampaignPayload } from "./leads-service";
 import { logCompany } from "./logger";
 import { buildProjectContextBundle } from "./project-context";
 import {
   getCompanyRoster,
+  getDefaultSubagentIdsForParent,
   resolveAgentMetadata,
   resolveAssigneeUuid,
   type ResolvedAgentMeta,
@@ -84,21 +90,31 @@ export interface BlackboardProxyHost {
     },
     projectPath?: string
   ) => Promise<AgentTurnDispatchResult[]>;
+  sseDispatchedTasks: Set<string>;
   canDispatchTaskTurn: (
     agentaProjectId: string,
     taskKey: string,
     cooldownMs?: number,
     projectPath?: string
   ) => boolean;
+  releaseTaskDispatchCooldown: (
+    agentaProjectId: string,
+    taskKey: string,
+    projectPath?: string
+  ) => void;
   dispatchTaskToEngineering: CompanyService["dispatchTaskToEngineering"];
   emitProjectCompanyEvent: CompanyService["emitProjectCompanyEvent"];
   handleReleaseNotesArtifactPublished: CompanyService["handleReleaseNotesArtifactPublished"];
   handleCreativeAssetArtifactPublished: CompanyService["handleCreativeAssetArtifactPublished"];
+  bindIntegrationAcrossTeam?: CompanyService["bindIntegrationAcrossTeam"];
 }
 
 function isPlainRecord(val: unknown): val is Record<string, unknown> {
   return val !== null && typeof val === "object" && !Array.isArray(val);
 }
+
+const lastProvisionRetryAtByProject = new Map<string, number>();
+const PROVISION_RETRY_COOLDOWN_MS = 5000;
 
 export async function executeBlackboardProxyRequest(
   host: BlackboardProxyHost,
@@ -106,7 +122,8 @@ export async function executeBlackboardProxyRequest(
   subPath: string,
   method = "GET",
   body?: unknown,
-  sessionHint?: AgentaSessionHint
+  sessionHint?: AgentaSessionHint,
+  options?: { actorRole?: string | null }
 ): Promise<{ status: number; data: unknown }> {
   const lockKey = path.resolve(projectPath);
   const companyFilePath = path.join(projectPath, ".80degrees_company.json");
@@ -124,31 +141,69 @@ export async function executeBlackboardProxyRequest(
     } catch {}
   }
 
-  // On write requests (e.g. POST /tasks) or when company file exists without agentaProjectId, resolve/provision on the spot
-  if (company && !company.agentaProjectId && method !== "GET") {
-    const projName = company.projectName || path.basename(projectPath);
-    try {
-      const ensured = await host.ensureCompanyProvisioned(projectPath, projName, sessionHint);
-      if (ensured?.agentaProjectId) {
-        company = ensured;
-      } else {
-        const initialized = await host.initializeCompany(
-          projectPath,
-          projName,
-          { name: company.name, tagline: company.tagline },
-          sessionHint
-        );
-        if (initialized?.agentaProjectId) {
-          company = initialized;
+  // When company file exists without agentaProjectId (e.g. Agenta was offline or auth session lacked token),
+  // auto-heal via single-flight ensureCompanyProvisioned (throttled across concurrent GET polls).
+  if (company && !company.agentaProjectId) {
+    const now = Date.now();
+    const lastRetry = lastProvisionRetryAtByProject.get(lockKey) || 0;
+    const canRetry =
+      method !== "GET" ||
+      host.inFlightProvisioning.has(lockKey) ||
+      now - lastRetry >= PROVISION_RETRY_COOLDOWN_MS;
+    if (canRetry) {
+      lastProvisionRetryAtByProject.set(lockKey, now);
+      const projName = company.projectName || path.basename(projectPath);
+      try {
+        const ensured = await host.ensureCompanyProvisioned(projectPath, projName, sessionHint);
+        if (ensured?.agentaProjectId) {
+          company = ensured;
+          lastProvisionRetryAtByProject.delete(lockKey);
+        } else if (method !== "GET") {
+          const initialized = await host.initializeCompany(
+            projectPath,
+            projName,
+            { name: company.name, tagline: company.tagline, founderGoal: company.founderGoal },
+            sessionHint
+          );
+          if (initialized?.agentaProjectId) {
+            company = initialized;
+            lastProvisionRetryAtByProject.delete(lockKey);
+          }
         }
-      }
-    } catch {}
+      } catch {}
+    }
   }
 
-  if (!company || !company.agentaProjectId) {
-    return !company
-      ? { status: 404, data: { detail: "Company not initialized for this project" } }
-      : { status: 409, data: { detail: "Company is still provisioning in Agenta" } };
+  if (!company) {
+    return { status: 404, data: { detail: "Company not initialized for this project" } };
+  }
+
+  if (!company.agentaProjectId) {
+    if (method === "GET") {
+      return {
+        status: 200,
+        data: {
+          provisioning: true,
+          offline: true,
+          tasks: [],
+          approvals: [],
+          artifacts: [],
+          agents: Array.isArray(company.agents) ? company.agents : [],
+          metrics: {
+            totalTasks: 0,
+            backlogTasks: 0,
+            inProgressTasks: 0,
+            reviewTasks: 0,
+            doneTasks: 0,
+            blockedTasks: 0,
+            pendingApprovals: 0,
+            totalArtifacts: 0,
+          },
+          detail: "Waiting for Agenta runtime connection to finish company setup…",
+        },
+      };
+    }
+    return { status: 409, data: { detail: "Company is still provisioning in Agenta" } };
   }
   const authCtx = {
     userId: company.agentaUserId,
@@ -343,10 +398,11 @@ export async function executeBlackboardProxyRequest(
   let stagedAdPayload: AdCampaignPayload | null = null;
   if (isApprovalCreate && isPlainRecord(outboundBody)) {
     const rawAction = String(outboundBody.action_type || "").toLowerCase();
-    if (rawAction === "launch_ad_campaign" || rawAction === "ad_spend_change") {
-      const adPayload = isPlainRecord(outboundBody.payload)
-        ? (outboundBody.payload as unknown as Partial<AdCampaignPayload>)
-        : {};
+    const approvalPayloadRecord = isPlainRecord(outboundBody.payload)
+      ? outboundBody.payload
+      : {};
+    if (rawAction === "launch_ad_campaign") {
+      const adPayload = approvalPayloadRecord as unknown as Partial<AdCampaignPayload>;
       const bundle = await buildProjectContextBundle(
         projectPath,
         company.projectName || path.basename(projectPath)
@@ -366,11 +422,23 @@ export async function executeBlackboardProxyRequest(
         };
       }
       stagedAdPayload = adPayload as AdCampaignPayload;
+    } else if (rawAction === "ad_spend_change") {
+      const spendCheck = await validateAdSpendChangePreflight(
+        projectPath,
+        approvalPayloadRecord
+      );
+      if (!spendCheck.passed) {
+        return {
+          status: 422,
+          data: {
+            error: "ad_spend_change_blocked",
+            detail: spendCheck.blockers.join(" | "),
+            blockers: spendCheck.blockers,
+          },
+        };
+      }
     }
-    const approvalPayloadRecord = isPlainRecord(outboundBody.payload)
-      ? outboundBody.payload
-      : {};
-    if (rawAction === "send_campaign") {
+    if (rawAction === "send_campaign" || rawAction === "send_proposal") {
       const outreachQa = await validateOutreachCampaignPayload(
         projectPath,
         approvalPayloadRecord
@@ -407,6 +475,36 @@ export async function executeBlackboardProxyRequest(
         },
       };
     }
+    const [policy, dailySpend] = await Promise.all([
+      loadProjectPolicyConfig(projectPath),
+      getDailySpendSummary(projectPath),
+    ]);
+    const estimatedCostUsd =
+      typeof approvalPayloadRecord.next_daily_budget_usd === "number"
+        ? approvalPayloadRecord.next_daily_budget_usd
+        : typeof approvalPayloadRecord.daily_budget_usd === "number"
+        ? approvalPayloadRecord.daily_budget_usd
+        : typeof approvalPayloadRecord.estimated_cost_usd === "number"
+        ? approvalPayloadRecord.estimated_cost_usd
+        : undefined;
+    const reallocationPct =
+      typeof approvalPayloadRecord.reallocation_pct === "number"
+        ? approvalPayloadRecord.reallocation_pct
+        : undefined;
+    const policyGate = evaluatePolicyGate({
+      action: rawAction || "approval_request",
+      policy,
+      dailySpend,
+      estimatedCostUsd,
+      reallocationPct,
+    });
+    outboundBody = {
+      ...outboundBody,
+      payload: {
+        ...approvalPayloadRecord,
+        policy_gate: policyGate,
+      },
+    };
   }
 
   const isTaskCreate = method === "POST" && /^\/tasks(\?|$)/.test(subPath);
@@ -506,6 +604,7 @@ export async function executeBlackboardProxyRequest(
             taskId &&
             (enrichedTask.assignee_is_engineering ||
               enrichedTask.assignee_role === "engineering") &&
+            !host.sseDispatchedTasks.has(`${company.agentaProjectId}:${taskId}`) &&
             host.canDispatchTaskTurn(company.agentaProjectId, taskId, 15000, projectPath)
           ) {
             const taskTitle = String(enrichedTask.title || "Implement task");
@@ -518,31 +617,72 @@ export async function executeBlackboardProxyRequest(
               projectName: company.projectName || path.basename(projectPath),
               promptText: taskDesc ? `${taskTitle}\n\n${taskDesc}` : taskTitle,
               taskId,
+              agentaProjectId: company.agentaProjectId,
             });
+            if (!engRes.dispatched && !engRes.queued) {
+              host.releaseTaskDispatchCooldown(company.agentaProjectId, taskId, projectPath);
+            }
             payload.engineering_dispatch = engRes;
           } else if (
             taskId &&
             targetAgent &&
             !enrichedTask.assignee_is_engineering &&
             enrichedTask.assignee_role !== "engineering" &&
-            !enrichedTask.assignee_removed &&
-            host.canDispatchTaskTurn(company.agentaProjectId, taskId, 15000, projectPath)
+            !enrichedTask.assignee_removed
           ) {
-            await host.syncGatewayForProject(
-              company.projectPath || projectPath,
-              company.projectName || path.basename(projectPath)
-            );
-            const prompt = buildTaskExecutionPromptImpl(enrichedTask);
-            const dispatchRes = await agentaProvisioner.dispatchAgentTurn(
-              company.agentaProjectId,
-              targetAgent,
-              prompt,
-              {
-                companyAgents: activeAgents,
-                authContext: authCtx,
+            // Prevent 2x-4x duplicate subagent stampedes: when an orchestrator parent ("ops" or "growth")
+            // creates a Kanban ticket for one of its OWN attached `type: "reference"` subagents, it invokes
+            // that subagent tool synchronously in the same turn. Firing a detached `auto_<role>_*` turn on
+            // `POST /tasks` as well spawns two competing runs of the same specialist fighting over workspace files.
+            const callerCanonical = options?.actorRole
+              ? canonicalizeCompanyRole(options.actorRole) || options.actorRole.trim().toLowerCase()
+              : "";
+            const assigneeCanonical =
+              typeof enrichedTask.assignee_role === "string"
+                ? canonicalizeCompanyRole(enrichedTask.assignee_role) ||
+                  enrichedTask.assignee_role.trim().toLowerCase()
+                : "";
+            const callerDirectSubagents = callerCanonical
+              ? new Set(
+                  (getDefaultSubagentIdsForParent(callerCanonical, activeAgents) || []).map((id) =>
+                    id.toLowerCase()
+                  )
+                )
+              : new Set<string>();
+            const explicitAutoDispatch =
+              isPlainRecord(body) &&
+              (body.auto_dispatch === true || body.autoDispatch === true);
+            const isDirectSubagentTaskCreate =
+              isTaskCreate &&
+              !explicitAutoDispatch &&
+              Boolean(callerCanonical) &&
+              Boolean(assigneeCanonical) &&
+              callerDirectSubagents.has(assigneeCanonical);
+
+            if (isDirectSubagentTaskCreate) {
+              payload.delegation_mode = "direct_subagent_tool";
+            } else if (
+              host.canDispatchTaskTurn(company.agentaProjectId, taskId, 15000, projectPath)
+            ) {
+              await host.syncGatewayForProject(
+                company.projectPath || projectPath,
+                company.projectName || path.basename(projectPath)
+              );
+              const prompt = buildTaskExecutionPromptImpl(enrichedTask);
+              const dispatchRes = await agentaProvisioner.dispatchAgentTurn(
+                company.agentaProjectId,
+                targetAgent,
+                prompt,
+                {
+                  companyAgents: activeAgents,
+                  authContext: authCtx,
+                }
+              );
+              if (!dispatchRes.dispatched && !dispatchRes.queued) {
+                host.releaseTaskDispatchCooldown(company.agentaProjectId, taskId, projectPath);
               }
-            );
-            payload.continuation = dispatchRes;
+              payload.continuation = dispatchRes;
+            }
           }
         }
       }
@@ -653,6 +793,7 @@ export async function executeBlackboardProxyRequest(
             {
               topic: "spec.approved",
               producer: String(rawAppPayload.agent_role || "product"),
+              isRootTrigger: true,
               payload: {
                 approval_id: enrichedApproval.id || null,
                 title: rawAppPayload.title || "Approved Spec",
@@ -744,6 +885,67 @@ export async function executeBlackboardProxyRequest(
             company.projectPath || projectPath,
             company.projectName || path.basename(projectPath)
           );
+          if (
+            host.bindIntegrationAcrossTeam &&
+            typeof payload.execution_receipt === "object" &&
+            payload.execution_receipt !== null &&
+            "integration" in payload.execution_receipt &&
+            typeof payload.execution_receipt.integration === "string" &&
+            payload.execution_receipt.integration &&
+            company.agentaApiKey
+          ) {
+            const rcpt = payload.execution_receipt as { provider?: string; integration: string };
+            const prov = (rcpt.provider || "composio").trim().toLowerCase();
+            const intKey = rcpt.integration.trim().toLowerCase();
+            if (prov === "composio") {
+              try {
+                const apiUrl = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
+                const qRes = await fetch(
+                  `${apiUrl}/tools/connections/query?project_id=${encodeURIComponent(
+                    company.agentaProjectId
+                  )}&provider_key=composio&integration_key=${encodeURIComponent(intKey)}`,
+                  {
+                    method: "POST",
+                    headers: {
+                      Authorization: `ApiKey ${company.agentaApiKey}`,
+                      "Content-Type": "application/json",
+                      "Idempotency-Key": `bb-bind-${crypto.randomUUID()}`,
+                    },
+                    body: "{}",
+                    signal: AbortSignal.timeout(4000),
+                  }
+                );
+                if (qRes.ok) {
+                  const qData: unknown = await qRes.json().catch(() => null);
+                  const conns =
+                    isPlainRecord(qData) && Array.isArray(qData.connections)
+                      ? qData.connections
+                      : [];
+                  const validConn = conns.find((c) => {
+                    if (!isPlainRecord(c)) return false;
+                    const flags = isPlainRecord(c.flags) ? c.flags : null;
+                    return (
+                      String(c.integration_key || "").toLowerCase() === intKey &&
+                      flags?.is_valid !== false &&
+                      typeof c.slug === "string" &&
+                      c.slug.trim().length > 0
+                    );
+                  });
+                  if (isPlainRecord(validConn) && typeof validConn.slug === "string") {
+                    await host.bindIntegrationAcrossTeam(
+                      company.projectPath || projectPath,
+                      company.projectName || path.basename(projectPath),
+                      {
+                        provider: "composio",
+                        integration: intKey,
+                        connectionSlug: validConn.slug,
+                      }
+                    );
+                  }
+                }
+              } catch {}
+            }
+          }
           const dispatchResult = await agentaProvisioner.dispatchAgentTurn(
             company.agentaProjectId,
             targetAgent,
@@ -768,11 +970,29 @@ export async function executeBlackboardProxyRequest(
       const enrichedArt = enrichBlackboardArtifact(payload.artifact, activeAgents);
       payload.artifact = enrichedArt;
       const artData = isPlainRecord(enrichedArt.data) ? enrichedArt.data : {};
+      const artifactActorRole =
+        options?.actorRole ||
+        (typeof artData.agent_role === "string" && artData.agent_role) ||
+        (typeof enrichedArt.agent_role === "string" && enrichedArt.agent_role) ||
+        null;
+      const explicitHopCount =
+        typeof artData.hop_count === "number" && Number.isFinite(artData.hop_count)
+          ? artData.hop_count
+          : typeof artData.hopCount === "number" && Number.isFinite(artData.hopCount)
+          ? artData.hopCount
+          : undefined;
+      const explicitCorrelationId =
+        typeof artData.correlation_id === "string" && artData.correlation_id.trim()
+          ? artData.correlation_id.trim()
+          : typeof artData.correlationId === "string" && artData.correlationId.trim()
+          ? artData.correlationId.trim()
+          : undefined;
       if (isArtifactCreate && artData.artifact_kind === "release_notes") {
         const releaseState = await host.handleReleaseNotesArtifactPublished(
           projectPath,
           company.projectName || path.basename(projectPath),
-          enrichedArt
+          enrichedArt,
+          { actorRole: artifactActorRole }
         ).catch(() => null);
         if (releaseState) {
           payload.release_state = releaseState;
@@ -788,7 +1008,8 @@ export async function executeBlackboardProxyRequest(
         const creativeHandoff = await host.handleCreativeAssetArtifactPublished(
           projectPath,
           company.projectName || path.basename(projectPath),
-          enrichedArt
+          enrichedArt,
+          { actorRole: artifactActorRole }
         ).catch(() => null);
         if (creativeHandoff) {
           payload.creative_handoff = creativeHandoff;
@@ -806,6 +1027,9 @@ export async function executeBlackboardProxyRequest(
           {
             topic: "spec.approved",
             producer: String(artData.agent_role || enrichedArt.agent_role || "product"),
+            actorRole: artifactActorRole,
+            hop_count: explicitHopCount,
+            correlation_id: explicitCorrelationId,
             payload: {
               artifact_id: enrichedArt.id || null,
               title: enrichedArt.title || null,
@@ -825,6 +1049,9 @@ export async function executeBlackboardProxyRequest(
           {
             topic: "bug.confirmed",
             producer: String(artData.agent_role || enrichedArt.agent_role || "support"),
+            actorRole: artifactActorRole,
+            hop_count: explicitHopCount,
+            correlation_id: explicitCorrelationId,
             payload: {
               artifact_id: enrichedArt.id || null,
               title: enrichedArt.title || null,
@@ -848,6 +1075,9 @@ export async function executeBlackboardProxyRequest(
           {
             topic: "warm_threads.detected",
             producer: String(artData.agent_role || enrichedArt.agent_role || "growth"),
+            actorRole: artifactActorRole,
+            hop_count: explicitHopCount,
+            correlation_id: explicitCorrelationId,
             payload: {
               artifact_id: enrichedArt.id || null,
               title: enrichedArt.title || null,

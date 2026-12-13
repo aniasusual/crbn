@@ -59,7 +59,7 @@ describe("REM Phase 2.3 — Hybrid ScrapeCreators Key Resolver, Atomic Credit Ca
 
   });
 
-  test("enforces atomic credit ceiling under concurrent Promise.all calls, caches for 24h, and records platform spend", async () => {
+  test("enforces atomic credit ceiling under concurrent Promise.all calls, caches for 24h, and records spend strictly for user vault API keys", async () => {
     let networkHits = 0;
     const gate = Promise.withResolvers<void>();
     const sc = new ScrapeCreatorsClient({
@@ -91,10 +91,27 @@ describe("REM Phase 2.3 — Hybrid ScrapeCreators Key Resolver, Atomic Credit Ca
     expect(sc.spent).toBe(3);
     expect(networkHits).toBe(3);
 
-    const recordedUsd = await sc.flushPlatformSpend(tempDir, "growth");
-    expect(recordedUsd).toBe(0.006);
+    // Platform-owned key does NOT bill the user's API key spend ledger
+    const platformRecordedUsd = await sc.flushPlatformSpend(tempDir, "growth");
+    expect(platformRecordedUsd).toBe(0);
+    expect((await getDailySpendSummary(tempDir)).total_usd).toBe(0);
+
+    // User's own Vault API key DOES record exact API key cost
+    const vaultSc = new ScrapeCreatorsClient({
+      apiKey: "user_vault_key",
+      keySource: "vault",
+      budget: 3,
+      fetchImpl: (async (url: string | URL | Request) =>
+        Response.json({ url: String(url), ok: true })) as unknown as typeof fetch,
+    });
+    await vaultSc.get("/v1/google/search", { query: "vault-1" });
+    await vaultSc.get("/v1/google/search", { query: "vault-2" });
+    await vaultSc.get("/v1/google/search", { query: "vault-3" });
+    const vaultRecordedUsd = await vaultSc.flushPlatformSpend(tempDir, "growth");
+    expect(vaultRecordedUsd).toBe(0.006);
     const summary = await getDailySpendSummary(tempDir);
     expect(summary.total_usd).toBe(0.006);
+    expect(summary.company_llm_usd).toBe(0.006);
   });
 
   test("extracts 60d+ Meta proven winners, App Store ppid/ct forensics, social cadence, founders, and affiliated Reddit threads", async () => {

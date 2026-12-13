@@ -187,6 +187,23 @@ function sandboxRootEnd(segments) {
   return -1;
 }
 
+const PI_SKILL_SNAPSHOT_RE =
+  /^(?:\/?(?:private\/)?tmp\/agenta-pi-skills|\/?var\/folders\/[^/]+\/[^/]+\/T\/agenta-pi-skills|(?:.*\/)?agents\/skills)\/[a-f0-9]{16,128}\/([a-z0-9][a-z0-9._-]*)(?:\/(.+))?$/i;
+
+const CONTAINER_OS_REL_PREFIX_RE =
+  /^(?:tmp\/agenta[\w-]*|private\/tmp|var\/(?:lib|tmp|folders)|proc|sys|etc|usr|dev|root|home\/sandbox)(?:\/|$)/i;
+
+export function extractPiSkillRelativePath(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath) return null;
+  const normalizedSlashes = rawPath.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  const match = normalizedSlashes.match(PI_SKILL_SNAPSHOT_RE);
+  if (!match) return null;
+  const slug = match[1];
+  const subRel = (match[2] || 'SKILL.md').replace(/^\/+/, '');
+  if (!slug || !subRel || subRel.split('/').includes('..')) return null;
+  return `skills/${slug}/${subRel}`;
+}
+
 /**
  * Turn an Agenta tool path (`/var/lib/agenta/mounts/<scope>/<mount>/...` or cwd-relative)
  * into `{ origin: 'agent' | 'session', path }`.
@@ -248,16 +265,39 @@ export function normalizeChatFilePath(rawPath) {
   cleaned = cleaned.replace(/:\d+(?:[-+:,]\d+)*(?::raw)?$/, '');
   if (!cleaned) return '';
 
-  const toolResolved = drivePathFromToolPath(cleaned);
-  if (toolResolved) {
-    return toolResolved.origin === 'agent'
-      ? `${AGENT_FILES_DIR}/${toolResolved.path}`
-      : toolResolved.path;
+  const piSkillPath = extractPiSkillRelativePath(cleaned);
+  if (piSkillPath) {
+    return piSkillPath;
   }
 
-  // Strip leading `./` or `/`
+  // If `cleaned` is an absolute container/OS path (`/tmp/...`, `/etc/...`, `/usr/...`),
+  // only accept it if `drivePathFromToolPath` recognizes it as a mounted workspace/agent drive.
+  if (cleaned.startsWith('/')) {
+    const toolResolved = drivePathFromToolPath(cleaned);
+    if (!toolResolved) return '';
+    const resolvedPath =
+      toolResolved.origin === 'agent'
+        ? `${AGENT_FILES_DIR}/${toolResolved.path}`
+        : toolResolved.path;
+    return extractPiSkillRelativePath(resolvedPath) || resolvedPath;
+  }
+
+  const toolResolved = drivePathFromToolPath(cleaned);
+  if (toolResolved) {
+    const resolvedPath =
+      toolResolved.origin === 'agent'
+        ? `${AGENT_FILES_DIR}/${toolResolved.path}`
+        : toolResolved.path;
+    if (CONTAINER_OS_REL_PREFIX_RE.test(resolvedPath)) {
+      return extractPiSkillRelativePath(resolvedPath) || '';
+    }
+    return extractPiSkillRelativePath(resolvedPath) || resolvedPath;
+  }
+
   const rel = cleaned.replace(/^(?:\.\/|\/)+/, '').replace(/\/+$/, '');
-  if (!rel || rel.split('/').includes('..')) return '';
+  if (!rel || rel.split('/').includes('..') || CONTAINER_OS_REL_PREFIX_RE.test(rel)) {
+    return '';
+  }
   return rel;
 }
 

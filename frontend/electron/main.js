@@ -15,6 +15,9 @@ const isDev = !app.isPackaged;
 const devPort = process.env.VITE_PORT || 5173;
 const devHost = process.env.VITE_HOST || 'localhost';
 const devUrl = process.env.ELECTRON_DEV_URL || `http://${devHost}:${devPort}`;
+const DEFAULT_PROD_AGENTA_API_URL = 'https://api.80degreeslabs.com/api';
+const DEFAULT_PROD_AGENTA_WEB_URL = 'https://api.80degreeslabs.com';
+const DEFAULT_PROD_CRBN_GATEWAY_URL = 'https://gateway.80degreeslabs.com';
 
 let mainWindow = null;
 let backendProcess = null;
@@ -213,6 +216,14 @@ async function startBackend() {
     BACKEND_HOST: '127.0.0.1',
     NODE_ENV: isDev ? 'development' : 'production',
     APP_VERSION: app.getVersion(),
+    ...(!isDev
+      ? {
+          AGENTA_API_URL: process.env.AGENTA_API_URL || DEFAULT_PROD_AGENTA_API_URL,
+          AGENTA_WEB_URL: process.env.AGENTA_WEB_URL || DEFAULT_PROD_AGENTA_WEB_URL,
+          CRBN_GATEWAY_ADMIN_URL:
+            process.env.CRBN_GATEWAY_ADMIN_URL || DEFAULT_PROD_CRBN_GATEWAY_URL,
+        }
+      : {}),
     TEMPLATES_DIR: path.join(backendDir, 'templates'),
     RESOURCES_PATH: process.resourcesPath || path.join(__dirname, '..'),
     USER_DATA_DIR: userDataDir,
@@ -375,7 +386,8 @@ ipcMain.handle('focus-window', () => {
 });
 ipcMain.handle('get-agenta-session', async () => {
   try {
-    const agentaUrl = process.env.AGENTA_WEB_URL || 'http://localhost';
+    const agentaUrl =
+      process.env.AGENTA_WEB_URL || (isDev ? 'http://localhost' : DEFAULT_PROD_AGENTA_WEB_URL);
     const cookies = await session.defaultSession.cookies.get({ url: agentaUrl });
     const accessTokenCookie = cookies.find((c) => c.name === 'sAccessToken');
     const accessToken = accessTokenCookie?.value || undefined;

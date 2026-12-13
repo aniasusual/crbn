@@ -122,14 +122,14 @@ export const DEPARTMENT_DESCRIPTORS: Record<DashboardDepartment, DepartmentDescr
   hq: {
     department: "hq",
     title: "Executive HQ",
-    subtitle: "Company OKRs, Cross-Department Velocity & Founder Brief",
+    subtitle: "What your team is working on and what needs your approval.",
     candidateAgentIds: ["ops", "cos", "chief-of-staff"],
     specialistLabels: ["Product", "Engineering", "Growth", "Sales", "Support", "Finance"],
   },
   product: {
     department: "product",
     title: "Product & Design",
-    subtitle: "PRDs, Roadmap Priorities, UI/UX Specs & User Research",
+    subtitle: "Customer research, product plans, and signup improvements.",
     candidateAgentIds: [
       "product",
       "lead-product",
@@ -142,7 +142,7 @@ export const DEPARTMENT_DESCRIPTORS: Record<DashboardDepartment, DepartmentDescr
   growth: {
     department: "growth",
     title: "Growth & Launch",
-    subtitle: "Acquisition Loops, Launch Kits, SEO & Lifecycle Campaigns",
+    subtitle: "Getting users, launch posts, demo videos, and search traffic.",
     candidateAgentIds: [
       "growth",
       "lead-growth",
@@ -161,14 +161,14 @@ export const DEPARTMENT_DESCRIPTORS: Record<DashboardDepartment, DepartmentDescr
   sales: {
     department: "sales",
     title: "Sales & Pipeline",
-    subtitle: "ICP Prospecting, Outbound Sequences & Deal Proposals",
+    subtitle: "Potential customers to reach out to and draft messages.",
     candidateAgentIds: ["sales", "lead-sales", "lead.sales", "ops"],
     specialistLabels: ["Lead Prospector", "Outbound SDR", "Deal & Proposal"],
   },
   support: {
     department: "support",
     title: "Customer & Support",
-    subtitle: "Support Triage, Bug Escalations, CSAT & Retention",
+    subtitle: "User questions, bug reports, and help docs.",
     candidateAgentIds: [
       "support",
       "lead-customer",
@@ -181,7 +181,7 @@ export const DEPARTMENT_DESCRIPTORS: Record<DashboardDepartment, DepartmentDescr
   finance: {
     department: "finance",
     title: "Finance & Ops",
-    subtitle: "Unit Economics, Spend Controls, RevOps & Compliance",
+    subtitle: "Pricing, running costs, and basic legal pages.",
     candidateAgentIds: [
       "finance",
       "lead-finance-ops",

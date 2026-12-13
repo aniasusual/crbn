@@ -54,12 +54,17 @@ try {
       ) {
         val = val.slice(1, -1);
       }
+      // Security invariant: CRBN_PLATFORM_GEMINI_API_KEY belongs strictly on crbn-gateway, never in desktop backend process.env
+      if (key === "CRBN_PLATFORM_GEMINI_API_KEY") continue;
       if (key && val && (process.env[key] === undefined || process.env[key] === "")) {
         process.env[key] = val;
       }
     }
   }
 } catch {}
+if ("CRBN_PLATFORM_GEMINI_API_KEY" in process.env) {
+  delete process.env.CRBN_PLATFORM_GEMINI_API_KEY;
+}
 
 const requestedPort = process.env.BACKEND_PORT || process.env.PORT;
 const PORT = requestedPort !== undefined ? Number(requestedPort) : 8000;
@@ -206,25 +211,34 @@ function extractAgentaSessionHint(req: Request) {
   let uid = req.headers.get("x-agenta-uid")?.trim() || undefined;
   const sessionHandle = req.headers.get("x-agenta-session-handle")?.trim() || undefined;
   let accessToken = req.headers.get("x-agenta-access-token")?.trim() || undefined;
+  let email = req.headers.get("x-agenta-email")?.trim() || undefined;
+  let name: string | undefined;
   let authState: "authenticated" | "logged-out" | undefined =
     authStateRaw === "authenticated" || authStateRaw === "logged-out"
       ? authStateRaw
       : undefined;
 
   const verified = requestAuthSessions.get(req);
-  if (verified && !uid && verified.agentaUid) {
-    uid = verified.agentaUid;
+  if (verified) {
     authState = authState || "authenticated";
-  }
-  if (verified && !accessToken && verified.agentaAccessToken) {
-    accessToken = verified.agentaAccessToken;
-    authState = authState || "authenticated";
+    if (!email && verified.user?.email) {
+      email = verified.user.email.trim();
+    }
+    if (verified.user?.name) {
+      name = verified.user.name.trim() || undefined;
+    }
+    if (!uid && verified.agentaUid) {
+      uid = verified.agentaUid;
+    }
+    if (!accessToken && verified.agentaAccessToken) {
+      accessToken = verified.agentaAccessToken;
+    }
   }
 
-  if (!authState && !uid && !sessionHandle && !accessToken) {
+  if (!authState && !uid && !sessionHandle && !accessToken && !email) {
     return undefined;
   }
-  return { authState, uid, sessionHandle, accessToken };
+  return { authState, uid, sessionHandle, accessToken, email, name };
 }
 
 const activeSockets = new Set<(msg: Record<string, unknown>) => void>();
@@ -385,7 +399,13 @@ const _server = Bun.serve<WsData>({
 
       const isAuthorizedInternalLlmProxy = verifyInternalLlmProxyAuth(req, url.pathname);
       if (isAuthEnforced() && !isAuthorizedInternalLlmProxy) {
-        const verifiedSession = authService.authenticateHttpRequest(req);
+        let verifiedSession = authService.authenticateHttpRequest(req);
+        if (
+          verifiedSession.agentaRefreshToken &&
+          (url.pathname.includes("/company") || url.pathname.startsWith("/api/companies"))
+        ) {
+          verifiedSession = await authService.ensureFreshAgentaToken(verifiedSession);
+        }
         requestAuthSessions.set(req, verifiedSession);
       }
 

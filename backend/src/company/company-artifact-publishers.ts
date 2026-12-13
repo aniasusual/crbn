@@ -107,11 +107,15 @@ export async function publishReleaseNotesArtifactEffects(params: {
   projectPath: string;
   projectName: string;
   enrichedArtifact: Record<string, unknown>;
+  actorRole?: string | null;
   inMemoryDashboards: Map<string, DepartmentDashboard>;
   emitUiEvent: (payload: Record<string, unknown>) => void;
   emitProjectEvent: (evt: {
     topic: CompanyEventTopic;
     producer: string;
+    actorRole?: string | null;
+    hop_count?: number;
+    correlation_id?: string;
     payload?: Record<string, unknown>;
   }) => Promise<unknown>;
 }): Promise<CompanyReleaseState> {
@@ -152,10 +156,25 @@ export async function publishReleaseNotesArtifactEffects(params: {
     emitUiEvent: params.emitUiEvent,
   }).catch(() => {});
 
+  const explicitHop =
+    typeof data.hop_count === "number" && Number.isFinite(data.hop_count)
+      ? data.hop_count
+      : typeof data.hopCount === "number" && Number.isFinite(data.hopCount)
+      ? data.hopCount
+      : undefined;
+  const explicitCorr =
+    typeof data.correlation_id === "string" && data.correlation_id.trim()
+      ? data.correlation_id.trim()
+      : typeof data.correlationId === "string" && data.correlationId.trim()
+      ? data.correlationId.trim()
+      : undefined;
   await params
     .emitProjectEvent({
       topic: "release_notes.published",
-      producer: "changelog",
+      producer: String(data.agent_role || enrichedArtifact.agent_role || "changelog"),
+      actorRole: params.actorRole,
+      hop_count: explicitHop,
+      correlation_id: explicitCorr,
       payload: {
         artifact_id: enrichedArtifact.id || null,
         version,
@@ -190,11 +209,15 @@ export async function publishCreativeAssetArtifactEffects(params: {
   projectPath: string;
   projectName: string;
   enrichedArtifact: Record<string, unknown>;
+  actorRole?: string | null;
   inMemoryDashboards: Map<string, DepartmentDashboard>;
   emitUiEvent: (payload: Record<string, unknown>) => void;
   emitProjectEvent: (evt: {
     topic: CompanyEventTopic;
     producer: string;
+    actorRole?: string | null;
+    hop_count?: number;
+    correlation_id?: string;
     payload?: Record<string, unknown>;
   }) => Promise<unknown>;
 }): Promise<{
@@ -300,10 +323,25 @@ export async function publishCreativeAssetArtifactEffects(params: {
 
   let eventEmitted = false;
   if (data.emit_event !== false) {
+    const explicitHop =
+      typeof data.hop_count === "number" && Number.isFinite(data.hop_count)
+        ? data.hop_count
+        : typeof data.hopCount === "number" && Number.isFinite(data.hopCount)
+        ? data.hopCount
+        : undefined;
+    const explicitCorr =
+      typeof data.correlation_id === "string" && data.correlation_id.trim()
+        ? data.correlation_id.trim()
+        : typeof data.correlationId === "string" && data.correlationId.trim()
+        ? data.correlationId.trim()
+        : undefined;
     await params
       .emitProjectEvent({
         topic: "campaign.assets_ready",
-        producer: "creative",
+        producer: String(data.agent_role || enrichedArtifact.agent_role || "creative"),
+        actorRole: params.actorRole,
+        hop_count: explicitHop,
+        correlation_id: explicitCorr,
         payload: {
           artifact_id: enrichedArtifact.id || null,
           artifact_kind: artifactKind,

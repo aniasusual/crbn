@@ -1,7 +1,8 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { API_BASE_URL } from '../../config';
 import { PermissionPolicySelect, PolicyGlyph } from './AgentaPermissionsSection';
-
+import './AgentSpecPanel.css';
 /* ==========================================================================
    1. Agenta Wire Types, Tool Utils & Integration Permission Policy
       Exact port of `toolUtils.ts` and `integrationPolicy.ts`
@@ -529,6 +530,118 @@ export function ToolManagementList({
       Exact port of `ConnectDrawer.tsx`
    ========================================================================== */
 
+function isDesktopShellExternalAvailable() {
+  if (typeof window === 'undefined') return false;
+  if (typeof window.crbnDesktop?.openExternal === 'function') return true;
+  if (typeof window.require === 'function') {
+    try {
+      const { shell } = window.require('electron');
+      if (typeof shell?.openExternal === 'function') return true;
+    } catch {}
+  }
+  return false;
+}
+
+export function prepareComposioAuthPopup(appLabel = 'Integration') {
+  if (typeof window === 'undefined' || isDesktopShellExternalAvailable()) {
+    return null;
+  }
+  try {
+    const w = 620;
+    const h = 740;
+    const left = Math.max(20, Math.round((window.screen.width - w) / 2));
+    const top = Math.max(20, Math.round((window.screen.height - h) / 2));
+    const popup = window.open(
+      'about:blank',
+      'crbn_composio_auth',
+      `popup=yes,width=${w},height=${h},left=${left},top=${top}`
+    );
+    if (popup && popup.document) {
+      popup.document.title = `Connecting ${appLabel}…`;
+      popup.document.body.innerHTML =
+        '<div style="font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;align-items:center;justify-content:center;height:90vh;color:#555;font-size:14px;">Preparing secure sign-in…</div>';
+    }
+    return popup;
+  } catch {
+    return null;
+  }
+}
+
+export function launchComposioAuthUrl(targetUrl, preopenedPopup = null) {
+  if (!targetUrl || typeof window === 'undefined') return;
+  if (typeof window.crbnDesktop?.openExternal === 'function') {
+    window.crbnDesktop.openExternal(targetUrl);
+    return;
+  }
+  if (typeof window.require === 'function') {
+    try {
+      const { shell } = window.require('electron');
+      if (typeof shell?.openExternal === 'function') {
+        shell.openExternal(targetUrl);
+        return;
+      }
+    } catch {}
+  }
+  if (preopenedPopup && !preopenedPopup.closed) {
+    try {
+      preopenedPopup.location.replace(targetUrl);
+      preopenedPopup.focus?.();
+      return;
+    } catch {}
+  }
+  window.open(targetUrl, 'crbn_composio_auth');
+}
+
+export function closeComposioAuthPopup(popup) {
+  if (!popup) return;
+  try {
+    if (!popup.closed) popup.close();
+  } catch {}
+}
+
+function extractApiErrorMessage(errBody, status) {
+  const detail = errBody?.detail;
+  if (typeof detail === 'string' && detail.trim()) return detail.trim();
+  if (detail && typeof detail === 'object' && typeof detail.message === 'string') {
+    return detail.message.trim();
+  }
+  if (typeof errBody?.message === 'string' && errBody.message.trim()) {
+    return errBody.message.trim();
+  }
+  if (typeof errBody?.error === 'string' && errBody.error.trim()) {
+    return errBody.error.trim();
+  }
+  return `Connection failed (HTTP ${status})`;
+}
+
+export async function bindIntegrationAcrossCompanyTeam(
+  projectName,
+  { provider = 'composio', integration, connectionSlug }
+) {
+  const cleanInt = String(integration || '').trim().toLowerCase();
+  const cleanSlug = String(connectionSlug || '').trim();
+  if (!projectName || !cleanInt || !cleanSlug) return null;
+  const res = await fetch(
+    `${API_BASE_URL}/api/projects/${encodeURIComponent(
+      projectName
+    )}/company/integrations/bind`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider,
+        integration: cleanInt,
+        connectionSlug: cleanSlug,
+      }),
+    }
+  );
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error(extractApiErrorMessage(errBody, res.status));
+  }
+  return await res.json().catch(() => null);
+}
+
 export function ConnectIntegrationModal({
   open,
   projectName,
@@ -537,10 +650,21 @@ export function ConnectIntegrationModal({
   onClose,
   onConnected,
 }) {
+  const integrationKey = String(integration?.key || '').trim().toLowerCase();
+  const catalogDetail = useIntegrationDetail(
+    open ? projectName : null,
+    open ? integrationKey : null
+  );
+  const mergedIntegration = catalogDetail
+    ? { ...integration, ...catalogDetail, key: integrationKey || catalogDetail.key }
+    : integration;
+
   const displayName =
-    integration?.name || humanizeIntegrationKey(integration?.key) || 'Integration';
-  const authSchemes = Array.isArray(integration?.auth_schemes)
-    ? integration.auth_schemes
+    mergedIntegration?.name ||
+    humanizeIntegrationKey(integrationKey) ||
+    'Integration';
+  const authSchemes = Array.isArray(mergedIntegration?.auth_schemes)
+    ? mergedIntegration.auth_schemes
     : ['oauth'];
   const modes = useMemo(() => {
     const list = [];
@@ -562,105 +686,171 @@ export function ConnectIntegrationModal({
   const seedName =
     existingCount > 0 ? `${displayName} ${existingCount + 1}` : displayName;
   const [name, setName] = useState(seedName);
-  const [owner, setOwner] = useState('project');
   const [selectedMode, setSelectedMode] = useState(modes[0] || 'oauth');
-  const [apiKeyVal, setApiKeyVal] = useState('');
   const [loading, setLoading] = useState(false);
   const [waitingOauth, setWaitingOauth] = useState(false);
+  const [authRedirectUrl, setAuthRedirectUrl] = useState(null);
   const [error, setError] = useState(null);
-  const oauthPollRef = useRef(null);
+  const oauthCleanupRef = useRef(null);
+
+  const stopOAuthWatch = useCallback(() => {
+    if (oauthCleanupRef.current) {
+      oauthCleanupRef.current();
+      oauthCleanupRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     setName(seedName);
     setSelectedMode(modes[0] || 'oauth');
     setWaitingOauth(false);
+    setAuthRedirectUrl(null);
     setError(null);
-    return () => {
-      if (oauthPollRef.current) {
-        window.clearInterval(oauthPollRef.current);
-        oauthPollRef.current = null;
-      }
-    };
-  }, [seedName, modes, open]);
-  if (!open || !integration) return null;
+    return () => stopOAuthWatch();
+  }, [seedName, modes, open, stopOAuthWatch]);
 
-  const slug = `${integration.key}-${name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 18)}-${Math.random().toString(36).slice(2, 5)}`;
+  if (!open || !integration || typeof document === 'undefined') return null;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!name.trim()) {
-      setError('Connection name is required');
+    if (!name.trim() || !integrationKey) {
+      setError('Enter a name for this connection.');
       return;
     }
+    stopOAuthWatch();
     setLoading(true);
     setError(null);
-    const openExternalBrowser = (targetUrl) => {
-      if (!targetUrl || typeof window === 'undefined') return;
-      if (typeof window.crbnDesktop?.openExternal === 'function') {
-        window.crbnDesktop.openExternal(targetUrl);
-        return;
-      }
-      if (typeof window.require === 'function') {
-        try {
-          const { shell } = window.require('electron');
-          if (shell?.openExternal) {
-            shell.openExternal(targetUrl);
-            return;
-          }
-        } catch {}
-      }
-      window.open(targetUrl, '_blank', 'noopener,noreferrer');
-    };
+    setAuthRedirectUrl(null);
+
+    // Pre-open popup synchronously on click in web browsers so popup blockers never block OAuth
+    const preopenedPopup = prepareComposioAuthPopup(displayName);
+
     try {
-      const scopeQuery = owner === 'user' ? '?scope=user' : '';
       const baseToolsUrl = `${API_BASE_URL}/api/projects/${encodeURIComponent(
         projectName
       )}/company/tools`;
-      const res = await fetch(`${baseToolsUrl}/connections/${scopeQuery}`, {
+
+      // Reuse & refresh an existing pending connection for this integration if one exists
+      let createdConn = null;
+      const qParams = new URLSearchParams({
+        provider_key: 'composio',
+        integration_key: integrationKey,
+      });
+      const qRes = await fetch(`${baseToolsUrl}/connections/query?${qParams.toString()}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          connection: {
-            slug,
-            name: name.trim(),
-            provider_key: 'composio',
-            integration_key: integration.key,
-            data: {
-              auth_scheme: selectedMode,
-              ...(selectedMode === 'api_key' && apiKeyVal.trim()
-                ? { api_key: apiKeyVal.trim() }
-                : {}),
-            },
-          },
-        }),
-      });
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody?.detail || `Failed with HTTP ${res.status}`);
+        body: '{}',
+      }).catch(() => null);
+      const qData = qRes?.ok ? await qRes.json().catch(() => null) : null;
+      const pendingMatch = (Array.isArray(qData?.connections) ? qData.connections : []).find(
+        (c) =>
+          String(c?.integration_key || '').toLowerCase() === integrationKey &&
+          c?.flags?.is_valid === false &&
+          c?.id
+      );
+      if (pendingMatch?.id) {
+        const refRes = await fetch(
+          `${baseToolsUrl}/connections/${encodeURIComponent(pendingMatch.id)}/refresh`,
+          { method: 'POST' }
+        ).catch(() => null);
+        if (refRes?.ok) {
+          const refData = await refRes.json().catch(() => null);
+          createdConn = refData?.connection || null;
+        }
       }
-      const data = await res.json();
-      const createdConn = data?.connection;
+
+      if (!createdConn) {
+        const slug = `${integrationKey.replace(/[^a-z0-9-]+/g, '-')}-${name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 18)}-${Math.random().toString(36).slice(2, 5)}`;
+        const res = await fetch(`${baseToolsUrl}/connections/`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            connection: {
+              slug,
+              name: name.trim(),
+              provider_key: 'composio',
+              integration_key: integrationKey,
+              data: {
+                auth_scheme: selectedMode,
+              },
+            },
+          }),
+        });
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          throw new Error(extractApiErrorMessage(errBody, res.status));
+        }
+        const data = await res.json();
+        createdConn = data?.connection;
+      }
+
       const redirectUrl = createdConn?.data?.redirect_url;
       if (typeof redirectUrl === 'string' && redirectUrl) {
-        openExternalBrowser(redirectUrl);
+        setAuthRedirectUrl(redirectUrl);
+        launchComposioAuthUrl(redirectUrl, preopenedPopup);
         const connId = createdConn?.id;
+        const connSlug = createdConn?.slug;
         if (!connId) {
-          throw new Error('OAuth redirect started, but no connection ID was returned to verify sign-in.');
+          throw new Error(
+            'Sign-in page opened, but no connection ID was returned to verify completion.'
+          );
         }
         setWaitingOauth(true);
+        let settled = false;
+
+        const settleConnected = async (finalConn) => {
+          if (settled) return;
+          settled = true;
+          stopOAuthWatch();
+          closeComposioAuthPopup(preopenedPopup);
+          const resolvedConn = finalConn || createdConn;
+          if (resolvedConn?.slug) {
+            await bindIntegrationAcrossCompanyTeam(projectName, {
+              provider: 'composio',
+              integration: integrationKey,
+              connectionSlug: resolvedConn.slug,
+            }).catch(() => null);
+          }
+          setWaitingOauth(false);
+          await onConnected?.(resolvedConn, 'project');
+          onClose();
+        };
+
+        const onWindowMessage = async (event) => {
+          const d = event?.data;
+          if (!d || d.type !== 'tools:oauth:complete') return;
+          if (typeof d.slug === 'string' && connSlug && d.slug !== connSlug) return;
+          if (
+            typeof d.slug !== 'string' &&
+            typeof d.integration === 'string' &&
+            d.integration.toLowerCase() !== integrationKey
+          ) {
+            return;
+          }
+          try {
+            const checkRes = await fetch(
+              `${baseToolsUrl}/connections/${encodeURIComponent(connId)}`
+            );
+            const checkData = checkRes.ok ? await checkRes.json().catch(() => null) : null;
+            if (checkData?.connection?.flags?.is_valid === true) {
+              await settleConnected(checkData.connection);
+            }
+          } catch {}
+        };
+        window.addEventListener('message', onWindowMessage);
+
         let ticks = 0;
-        if (oauthPollRef.current) window.clearInterval(oauthPollRef.current);
-        oauthPollRef.current = window.setInterval(async () => {
+        const pollId = window.setInterval(async () => {
+          if (settled) return;
           ticks += 1;
-          if (ticks > 120) {
-            window.clearInterval(oauthPollRef.current);
-            oauthPollRef.current = null;
+          if (ticks > 150) {
+            stopOAuthWatch();
             setWaitingOauth(false);
-            setError('Browser sign-in timed out after 3 minutes. Please try connecting again.');
+            setError('Sign-in timed out after 3 minutes. Click Connect to try again.');
             return;
           }
           try {
@@ -670,147 +860,141 @@ export function ConnectIntegrationModal({
             if (checkRes.ok) {
               const checkData = await checkRes.json().catch(() => null);
               if (checkData?.connection?.flags?.is_valid === true) {
-                window.clearInterval(oauthPollRef.current);
-                oauthPollRef.current = null;
-                setWaitingOauth(false);
-                onConnected?.(checkData.connection, owner);
-                onClose();
+                await settleConnected(checkData.connection);
               }
             }
           } catch {}
-        }, 1500);
+        }, 1200);
+
+        oauthCleanupRef.current = () => {
+          window.removeEventListener('message', onWindowMessage);
+          window.clearInterval(pollId);
+        };
         return;
       }
-      onConnected?.(createdConn, owner);
+
+      // No-auth toolkit: immediately valid -> bind across whole company team
+      closeComposioAuthPopup(preopenedPopup);
+      if (createdConn?.slug) {
+        await bindIntegrationAcrossCompanyTeam(projectName, {
+          provider: 'composio',
+          integration: integrationKey,
+          connectionSlug: createdConn.slug,
+        }).catch(() => null);
+      }
+      await onConnected?.(createdConn, 'project');
       onClose();
     } catch (err) {
+      closeComposioAuthPopup(preopenedPopup);
       setError(err instanceof Error ? err.message : 'Failed to create connection');
     } finally {
       setLoading(false);
     }
   };
 
-  return (
-    <div className="ag-spec-modal-backdrop" onClick={onClose}>
+  return createPortal(
+    <div
+      className="ag-spec-modal-backdrop"
+      style={{ zIndex: 10030 }}
+      onClick={() => {
+        stopOAuthWatch();
+        onClose();
+      }}
+    >
       <div
         className="ag-spec-modal ag-int-connect-modal"
         onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Connect ${displayName}`}
       >
         <div className="ag-spec-modal__header">
           <div className="ag-int-connect-modal__title-wrap">
             <LogoTile
-              logo={integration.logo}
-              integrationKey={integration.key}
+              logo={mergedIntegration?.logo}
+              integrationKey={integrationKey}
               size={18}
             />
-            <span className="ag-spec-modal__title">Connect {displayName}</span>
+            <span className="ag-spec-modal__title" style={{ fontFamily: 'inherit' }}>
+              Connect {displayName}
+            </span>
           </div>
-          <button type="button" className="ag-spec-modal__close" onClick={onClose}>
+          <button
+            type="button"
+            className="ag-spec-modal__close"
+            onClick={() => {
+              stopOAuthWatch();
+              onClose();
+            }}
+          >
             ×
           </button>
         </div>
 
         <form onSubmit={handleSubmit}>
           <div className="ag-spec-modal__body">
-            {integration.description && (
-              <p className="ag-int-connect-modal__desc">{integration.description}</p>
+            {mergedIntegration?.description && (
+              <p className="ag-int-connect-modal__desc">{mergedIntegration.description}</p>
             )}
 
             <label className="ag-int-field">
-              <span className="ag-int-field__label">Name</span>
+              <span className="ag-int-field__label">Account label</span>
               <input
                 type="text"
                 className="ag-spec-inline-form__input"
-                placeholder={`e.g. My ${displayName} Account`}
+                placeholder={`e.g. ${displayName}`}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
+                disabled={waitingOauth}
                 autoFocus
               />
             </label>
 
-            <div className="ag-int-field">
-              <span className="ag-int-field__label">Who can use it</span>
-              <div className="ag-int-owner-radios">
-                <label
-                  className={`ag-int-owner-option ${
-                    owner === 'project' ? 'is-selected' : ''
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="conn_owner"
-                    value="project"
-                    checked={owner === 'project'}
-                    onChange={() => setOwner('project')}
-                  />
-                  <div>
-                    <div className="ag-int-owner-option__title">
-                      Everyone in {projectName || 'this project'}
-                    </div>
-                    <div className="ag-int-owner-option__note">
-                      An agent in this project can use it as the agent&apos;s account, for every person who runs it.
-                    </div>
-                  </div>
-                </label>
-
-                <label
-                  className={`ag-int-owner-option ${
-                    owner === 'user' ? 'is-selected' : ''
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="conn_owner"
-                    value="user"
-                    checked={owner === 'user'}
-                    onChange={() => setOwner('user')}
-                  />
-                  <div>
-                    <div className="ag-int-owner-option__title">Only me</div>
-                    <div className="ag-int-owner-option__note">
-                      Used when you run an agent that uses each person&apos;s own{' '}
-                      {displayName}. Your first {displayName} account becomes your default.
-                    </div>
-                  </div>
-                </label>
-              </div>
-            </div>
-
             {modes.length > 1 && (
               <div className="ag-int-field">
-                <span className="ag-int-field__label">Auth Method</span>
+                <span className="ag-int-field__label">Sign-in method</span>
                 <PermissionPolicySelect
                   value={selectedMode}
-                  ariaLabel="Auth Method"
+                  disabled={waitingOauth}
+                  ariaLabel="Sign-in method"
                   options={modes.map((m) => ({
                     value: m,
-                    title: m === 'oauth' ? 'OAuth 2.0' : 'API Key',
+                    title: m === 'oauth' ? 'Browser sign-in (OAuth)' : 'API key (hosted)',
                     help:
                       m === 'oauth'
-                        ? 'Sign in with provider OAuth flow'
-                        : 'Authenticate with an API key or token',
+                        ? `Authorize ${displayName} in your browser`
+                        : 'Enter your API key on the secure Composio page',
                   }))}
                   onChange={(val) => setSelectedMode(val)}
                 />
               </div>
             )}
 
-            {selectedMode === 'api_key' && (
-              <label className="ag-int-field">
-                <span className="ag-int-field__label">API Key</span>
-                <input
-                  type="password"
-                  className="ag-spec-inline-form__input"
-                  placeholder={`Enter ${displayName} API key...`}
-                  value={apiKeyVal}
-                  onChange={(e) => setApiKeyVal(e.target.value)}
-                />
-              </label>
-            )}
-
             {waitingOauth && (
               <div className="ag-int-info-banner">
-                Waiting for you to finish signing in inside your browser…
+                <div>Finish signing in to {displayName} in your browser window…</div>
+                {authRedirectUrl && (
+                  <a
+                    href={authRedirectUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(ev) => {
+                      if (isDesktopShellExternalAvailable()) {
+                        ev.preventDefault();
+                        launchComposioAuthUrl(authRedirectUrl, null);
+                      }
+                    }}
+                    style={{
+                      display: 'inline-block',
+                      marginTop: 6,
+                      fontWeight: 600,
+                      color: 'var(--red)',
+                      textDecoration: 'underline',
+                    }}
+                  >
+                    Open sign-in page again ↗
+                  </a>
+                )}
               </div>
             )}
             {error && <div className="ag-int-error-banner">{error}</div>}
@@ -821,10 +1005,7 @@ export function ConnectIntegrationModal({
               type="button"
               className="ag-spec-inline-form__btn"
               onClick={() => {
-                if (oauthPollRef.current) {
-                  window.clearInterval(oauthPollRef.current);
-                  oauthPollRef.current = null;
-                }
+                stopOAuthWatch();
                 setWaitingOauth(false);
                 onClose();
               }}
@@ -836,12 +1017,13 @@ export function ConnectIntegrationModal({
               disabled={loading || waitingOauth}
               className="ag-spec-inline-form__btn ag-spec-inline-form__btn--primary"
             >
-              {waitingOauth ? 'Waiting for sign-in…' : loading ? 'Connecting…' : 'Connect'}
+              {waitingOauth ? 'Waiting for sign-in…' : loading ? 'Opening sign-in…' : 'Connect'}
             </button>
           </div>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
@@ -1140,30 +1322,63 @@ export function AgentIntegrationDrawer({
     onRefreshConnections?.();
   };
 
-  const handleRefreshConnection = async (connId) => {
+  const handleRefreshConnection = async (connId, appName = 'Integration') => {
     if (!connId || !projectName) return;
+    const preopenedPopup = prepareComposioAuthPopup(appName);
     try {
+      const baseToolsUrl = `${API_BASE_URL}/api/projects/${encodeURIComponent(
+        projectName
+      )}/company/tools`;
       const res = await fetch(
-        `${API_BASE_URL}/api/projects/${encodeURIComponent(
-          projectName
-        )}/company/tools/connections/${encodeURIComponent(connId)}/refresh`,
+        `${baseToolsUrl}/connections/${encodeURIComponent(connId)}/refresh`,
         { method: 'POST' }
       );
       const data = await res.json().catch(() => null);
       if (!res.ok) {
-        window.alert(data?.detail || `Failed to refresh connection (HTTP ${res.status}).`);
+        closeComposioAuthPopup(preopenedPopup);
+        window.alert(extractApiErrorMessage(data, res.status));
       } else if (typeof data?.connection?.data?.redirect_url === 'string') {
-        window.open(data.connection.data.redirect_url, '_blank', 'noopener,noreferrer');
+        launchComposioAuthUrl(data.connection.data.redirect_url, preopenedPopup);
+        // Poll briefly so list flips from Pending -> Connected automatically once user signs in
+        let polls = 0;
+        const timer = window.setInterval(async () => {
+          polls += 1;
+          if (polls > 90) {
+            window.clearInterval(timer);
+            return;
+          }
+          try {
+            const checkRes = await fetch(
+              `${baseToolsUrl}/connections/${encodeURIComponent(connId)}`
+            );
+            const checkData = checkRes.ok ? await checkRes.json().catch(() => null) : null;
+            if (checkData?.connection?.flags?.is_valid === true) {
+              window.clearInterval(timer);
+              closeComposioAuthPopup(preopenedPopup);
+              if (checkData.connection.slug && checkData.connection.integration_key) {
+                await bindIntegrationAcrossCompanyTeam(projectName, {
+                  provider: 'composio',
+                  integration: checkData.connection.integration_key,
+                  connectionSlug: checkData.connection.slug,
+                }).catch(() => null);
+              }
+              onRefreshConnections?.();
+            }
+          } catch {}
+        }, 1500);
+      } else {
+        closeComposioAuthPopup(preopenedPopup);
       }
     } catch (err) {
+      closeComposioAuthPopup(preopenedPopup);
       window.alert(err instanceof Error ? err.message : 'Network error refreshing connection.');
     }
     onRefreshConnections?.();
   };
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
-  return (
-    <div className="ag-spec-modal-backdrop" onClick={onClose}>
+  return createPortal(
+    <div className="ag-spec-modal-backdrop" style={{ zIndex: 10020 }} onClick={onClose}>
       <div
         className="ag-int-drawer"
         onClick={(e) => e.stopPropagation()}
@@ -1370,14 +1585,24 @@ export function AgentIntegrationDrawer({
 
                             {!multiple && single?.id && (
                               <>
-                                <button
-                                  type="button"
-                                  className="ag-spec-section__add-btn"
-                                  onClick={() => handleRefreshConnection(single.id)}
-                                  title="Refresh connection"
-                                >
-                                  <RefreshSmallIcon size={12} />
-                                </button>
+                                {single?.flags?.is_valid === false ? (
+                                  <button
+                                    type="button"
+                                    className="ag-spec-inline-form__btn ag-spec-inline-form__btn--primary"
+                                    onClick={() => handleRefreshConnection(single.id, displayName)}
+                                  >
+                                    Finish sign-in
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="ag-spec-section__add-btn"
+                                    onClick={() => handleRefreshConnection(single.id, displayName)}
+                                    title="Reconnect account"
+                                  >
+                                    <RefreshSmallIcon size={12} />
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   className="ag-spec-item-row__remove"
@@ -1562,7 +1787,8 @@ export function AgentIntegrationDrawer({
           }}
         />
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
@@ -1826,8 +2052,9 @@ export function IntegrationPermissionDrawer({
     );
   };
 
-  return (
-    <div className="ag-spec-modal-backdrop" onClick={onClose}>
+  if (typeof document === 'undefined') return null;
+  return createPortal(
+    <div className="ag-spec-modal-backdrop" style={{ zIndex: 10020 }} onClick={onClose}>
       <div
         className="ag-int-drawer"
         onClick={(e) => e.stopPropagation()}
@@ -1880,19 +2107,9 @@ export function IntegrationPermissionDrawer({
                 entry.connection
                   ? [{ value: entry.connection, title: entry.connection }]
                   : []),
-                {
-                  value: '__user__',
-                  title: `Each person’s own ${displayName} account`,
-                  help: 'Each user signs in with their personal account',
-                  separatorBefore: projectConnections.length > 0,
-                },
               ]}
               onChange={(val) => {
-                if (val === '__user__') {
-                  onChangeAccount({ accountSource: 'user', connection: '' });
-                } else {
-                  onChangeAccount({ accountSource: undefined, connection: val });
-                }
+                onChangeAccount({ accountSource: undefined, connection: val });
               }}
             />
           </div>
@@ -2021,6 +2238,7 @@ export function IntegrationPermissionDrawer({
           }}
         />
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

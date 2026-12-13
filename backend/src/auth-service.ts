@@ -21,6 +21,7 @@ export interface VerifiedSession {
   csrfToken: string;
   expiresAt: number;
   agentaAccessToken?: string | null;
+  agentaRefreshToken?: string | null;
   agentaUid?: string | null;
   user: AuthenticatedUser;
 }
@@ -82,6 +83,21 @@ function sha256Hex(input: string): string {
 
 function randomToken(bytes = 32): string {
   return crypto.randomBytes(bytes).toString("base64url");
+}
+
+function decodeJwtExpMs(token: string | null | undefined): number | null {
+  if (!token || typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts[1]) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as {
+      exp?: unknown;
+    };
+    if (typeof payload?.exp === "number" && Number.isFinite(payload.exp)) {
+      return payload.exp * 1000;
+    }
+  } catch {}
+  return null;
 }
 
 function timingSafeHexEqual(aHex: string, bHex: string): boolean {
@@ -407,6 +423,7 @@ interface SessionJoinRow {
   csrf_token: string;
   expires_at: number;
   agenta_access_token: string | null;
+  agenta_refresh_token: string | null;
   session_agenta_uid: string | null;
   user_id: string;
   email: string;
@@ -426,6 +443,7 @@ interface OAuthStateRow {
   redirect_origin: string;
   browser_binding_hash: string;
   client_nonce_hash: string | null;
+  cloud_poll_id: string | null;
   expires_at: number;
   created_at: number;
 }
@@ -446,7 +464,8 @@ export class AuthService {
   private dummyPasswordHashPromise: Promise<string>;
   private readonly inFlightDesktopPolls = new Set<string>();
   private readonly desktopPollErrors = new Map<string, { message: string; expiresAt: number }>();
-
+  private readonly inFlightAgentaRefreshes = new Map<string, Promise<VerifiedSession>>();
+  private isClosed = false;
   constructor(dbPath?: string) {
     const resolvedPath =
       dbPath ||
@@ -509,6 +528,7 @@ export class AuthService {
         csrf_token TEXT NOT NULL,
         user_id TEXT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
         agenta_access_token TEXT,
+        agenta_refresh_token TEXT,
         agenta_uid TEXT,
         ip_address TEXT,
         user_agent TEXT,
@@ -528,6 +548,7 @@ export class AuthService {
         redirect_origin TEXT NOT NULL,
         browser_binding_hash TEXT NOT NULL,
         client_nonce_hash TEXT,
+        cloud_poll_id TEXT,
         expires_at INTEGER NOT NULL,
         created_at INTEGER NOT NULL
       );
@@ -547,6 +568,12 @@ export class AuthService {
     } catch {}
     try {
       this.db.exec("ALTER TABLE auth_one_time_tickets ADD COLUMN client_nonce_hash TEXT;");
+    } catch {}
+    try {
+      this.db.exec("ALTER TABLE auth_sessions ADD COLUMN agenta_refresh_token TEXT;");
+    } catch {}
+    try {
+      this.db.exec("ALTER TABLE auth_oauth_states ADD COLUMN cloud_poll_id TEXT;");
     } catch {}
   }
 
@@ -718,6 +745,7 @@ export class AuthService {
     errorMessage?: string;
     uid?: string;
     accessToken?: string;
+    refreshToken?: string;
   }> {
     const apiUrl = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
     const endpoint = mode === "signup" ? `${apiUrl}/auth/signup` : `${apiUrl}/auth/signin`;
@@ -753,15 +781,98 @@ export class AuthService {
         };
       }
       const stAccessToken = res.headers.get("st-access-token") || undefined;
+      const stRefreshToken = res.headers.get("st-refresh-token") || undefined;
       return {
         ok: true,
         reachable: true,
         status: "OK",
         uid: data.user?.id,
         accessToken: stAccessToken,
+        refreshToken: stRefreshToken,
       };
     } catch {
       return { ok: false, reachable: false };
+    }
+  }
+
+  private syncAgentaClientProfile(params: {
+    userId: string;
+    email: string;
+    name?: string | null;
+    provider?: string | null;
+    accessToken?: string | null;
+  }): void {
+    const apiUrl = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
+    const cleanToken = params.accessToken?.trim();
+    const primaryProvider =
+      params.provider ||
+      (this.getUserProviders(params.userId, false)[0] ?? "email");
+
+    if (cleanToken) {
+      void fetch(`${apiUrl}/profile/client-sync`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${cleanToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          ...(params.name ? { name: params.name } : {}),
+          provider: primaryProvider,
+          device_id: telemetry.getDeviceId(),
+          app_version: telemetry.getAppVersion(),
+          os: process.platform,
+          arch: process.arch,
+        }),
+        signal: AbortSignal.timeout(4000),
+      })
+        .then(async (res) => {
+          if (!res.ok || this.isClosed) return;
+          const data = (await res.json().catch(() => null)) as { uid?: string } | null;
+          const syncedUid = typeof data?.uid === "string" && data.uid !== "0" ? data.uid.trim() : "";
+          if (syncedUid && !this.isClosed) {
+            try {
+              this.db
+                .query(
+                  "UPDATE auth_users SET agenta_uid = COALESCE(agenta_uid, ?), updated_at = ? WHERE id = ?"
+                )
+                .run(syncedUid, Date.now(), params.userId);
+            } catch {}
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+
+    // In local dev mode with Docker running, link local OAuth accounts into local Agenta Postgres
+    const localAdminKey = process.env.AGENTA_AUTH_KEY?.trim();
+    if (this.resolveEffectiveAuthMode() === "local" && localAdminKey) {
+      void fetch(`${apiUrl}/admin/simple/accounts/resolve/`, {
+        method: "POST",
+        headers: {
+          Authorization: `Access ${localAdminKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          email: params.email,
+          ...(params.name ? { name: params.name } : {}),
+          fallback_local_owner: false,
+        }),
+        signal: AbortSignal.timeout(2500),
+      })
+        .then(async (res) => {
+          if (!res.ok || this.isClosed) return;
+          const data = (await res.json().catch(() => null)) as { user_id?: string } | null;
+          if (typeof data?.user_id === "string" && data.user_id && !this.isClosed) {
+            try {
+              this.db
+                .query(
+                  "UPDATE auth_users SET agenta_uid = COALESCE(agenta_uid, ?), updated_at = ? WHERE id = ?"
+                )
+                .run(data.user_id, Date.now(), params.userId);
+            } catch {}
+          }
+        })
+        .catch(() => {});
     }
   }
 
@@ -771,7 +882,9 @@ export class AuthService {
       ip?: string;
       userAgent?: string;
       agentaAccessToken?: string | null;
+      agentaRefreshToken?: string | null;
       agentaUid?: string | null;
+      authProvider?: string | null;
       priorSessionToken?: string | null;
     }
   ): {
@@ -797,9 +910,9 @@ export class AuthService {
     this.db
       .query(
         `INSERT INTO auth_sessions (
-          id, token_hash, csrf_token, user_id, agenta_access_token, agenta_uid,
+          id, token_hash, csrf_token, user_id, agenta_access_token, agenta_refresh_token, agenta_uid,
           ip_address, user_agent, expires_at, created_at, last_seen_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         sessionId,
@@ -807,6 +920,7 @@ export class AuthService {
         csrfToken,
         user.id,
         meta.agentaAccessToken || null,
+        meta.agentaRefreshToken || null,
         effectiveAgentaUid,
         (meta.ip || "").slice(0, 64) || null,
         (meta.userAgent || "").slice(0, 256) || null,
@@ -829,6 +943,13 @@ export class AuthService {
       });
       telemetry.flush().catch(() => {});
     } catch {}
+    this.syncAgentaClientProfile({
+      userId: formattedUser.id,
+      email: formattedUser.email,
+      name: formattedUser.name,
+      provider: meta.authProvider || formattedUser.providers[0] || "email",
+      accessToken: meta.agentaAccessToken,
+    });
 
     return {
       rawToken,
@@ -838,6 +959,7 @@ export class AuthService {
         csrfToken,
         expiresAt,
         agentaAccessToken: meta.agentaAccessToken || null,
+        agentaRefreshToken: meta.agentaRefreshToken || null,
         agentaUid: effectiveAgentaUid,
         user: formattedUser,
       },
@@ -960,7 +1082,9 @@ export class AuthService {
       ip: params.ip,
       userAgent: params.userAgent,
       agentaAccessToken: agentaBridge.accessToken,
+      agentaRefreshToken: agentaBridge.refreshToken,
       agentaUid: agentaBridge.uid,
+      authProvider: "email",
       priorSessionToken: params.priorSessionToken,
     });
   }
@@ -1049,7 +1173,9 @@ export class AuthService {
         ip,
         userAgent: params.userAgent,
         agentaAccessToken: agentaSignIn.accessToken,
+        agentaRefreshToken: agentaSignIn.refreshToken,
         agentaUid: agentaSignIn.uid,
+        authProvider: "email",
         priorSessionToken: params.priorSessionToken,
       });
     }
@@ -1103,7 +1229,9 @@ export class AuthService {
           ip,
           userAgent: params.userAgent,
           agentaAccessToken: agentaSignIn.accessToken,
+          agentaRefreshToken: agentaSignIn.refreshToken,
           agentaUid: agentaSignIn.uid,
+          authProvider: "email",
           priorSessionToken: params.priorSessionToken,
         });
       }
@@ -1132,7 +1260,9 @@ export class AuthService {
       ip,
       userAgent: params.userAgent,
       agentaAccessToken: agentaBridge.accessToken,
+      agentaRefreshToken: agentaBridge.refreshToken,
       agentaUid: agentaBridge.uid,
+      authProvider: "email",
       priorSessionToken: params.priorSessionToken,
     });
   }
@@ -1165,39 +1295,82 @@ export class AuthService {
         : this.getGithubConfig(params.backendOrigin);
 
     let authorizeUrl: URL;
+    let cloudPollId: string | null = null;
     if (cfg.delegatedToAgenta) {
-      // Cloud Distribution Mode: delegate OAuth authorization URL & secret custody to remote Agenta SuperTokens
+      // Cloud Distribution Mode: prefer cloud-brokered OAuth relay (`/auth/desktop/start`)
+      // so Google & GitHub redirect to one fixed HTTPS callback on the cloud server
+      // regardless of what dynamic loopback port the desktop app bound locally.
       const apiUrl = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
-      const stUrl = new URL(`${apiUrl}/auth/authorisationurl`);
-      stUrl.searchParams.set("thirdPartyId", params.provider);
-      stUrl.searchParams.set("redirectURIOnProviderDashboard", cfg.callbackUrl);
-      const stRes = await fetch(stUrl.toString(), {
-        headers: { rid: "thirdparty" },
+      const relaySecret = randomToken(32);
+      const relayRes = await fetch(`${apiUrl}/auth/desktop/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: params.provider,
+          client_nonce_hash: sha256Hex(relaySecret),
+          local_callback_url: cfg.callbackUrl,
+          local_state: state,
+        }),
         signal: AbortSignal.timeout(10_000),
       }).catch(() => null);
-      if (!stRes || !stRes.ok) {
-        throw new AuthHttpError(
-          503,
-          `Could not start ${params.provider} OAuth via 80degrees authentication server.`,
-          "auth_upstream_unavailable"
-        );
-      }
-      const stData = (await stRes.json()) as {
-        status?: string;
-        urlWithQueryParams?: string;
-        pkceCodeVerifier?: string;
-      };
-      if (stData?.status !== "OK" || !stData.urlWithQueryParams) {
+
+      if (relayRes && relayRes.ok) {
+        const relayData = (await relayRes.json().catch(() => null)) as {
+          status?: string;
+          authorize_url?: string;
+          poll_id?: string;
+        } | null;
+        if (relayData?.status === "OK" && relayData.authorize_url) {
+          authorizeUrl = new URL(relayData.authorize_url);
+          codeVerifier = relaySecret;
+          nonce = "agenta_cloud_relay";
+          cloudPollId = typeof relayData.poll_id === "string" ? relayData.poll_id : null;
+        } else {
+          throw new AuthHttpError(
+            503,
+            `${params.provider} OAuth is not enabled on the 80degrees authentication server.`,
+            "oauth_not_configured"
+          );
+        }
+      } else if (relayRes && relayRes.status === 503) {
         throw new AuthHttpError(
           503,
           `${params.provider} OAuth is not enabled on the 80degrees authentication server.`,
           "oauth_not_configured"
         );
+      } else {
+        // Backward-compatible fallback for older Agenta servers without `/auth/desktop/start`
+        const stUrl = new URL(`${apiUrl}/auth/authorisationurl`);
+        stUrl.searchParams.set("thirdPartyId", params.provider);
+        stUrl.searchParams.set("redirectURIOnProviderDashboard", cfg.callbackUrl);
+        const stRes = await fetch(stUrl.toString(), {
+          headers: { rid: "thirdparty" },
+          signal: AbortSignal.timeout(10_000),
+        }).catch(() => null);
+        if (!stRes || !stRes.ok) {
+          throw new AuthHttpError(
+            503,
+            `Could not start ${params.provider} OAuth via 80degrees authentication server.`,
+            "auth_upstream_unavailable"
+          );
+        }
+        const stData = (await stRes.json()) as {
+          status?: string;
+          urlWithQueryParams?: string;
+          pkceCodeVerifier?: string;
+        };
+        if (stData?.status !== "OK" || !stData.urlWithQueryParams) {
+          throw new AuthHttpError(
+            503,
+            `${params.provider} OAuth is not enabled on the 80degrees authentication server.`,
+            "oauth_not_configured"
+          );
+        }
+        authorizeUrl = new URL(stData.urlWithQueryParams);
+        authorizeUrl.searchParams.set("state", state);
+        codeVerifier = stData.pkceCodeVerifier || "";
+        nonce = "agenta_delegated";
       }
-      authorizeUrl = new URL(stData.urlWithQueryParams);
-      authorizeUrl.searchParams.set("state", state);
-      codeVerifier = stData.pkceCodeVerifier || "";
-      nonce = "agenta_delegated";
     } else if (params.provider === "google") {
       const gCfg = this.getGoogleConfig(params.backendOrigin);
       if (!gCfg.configured) {
@@ -1238,8 +1411,8 @@ export class AuthService {
     this.db
       .query(
         `INSERT INTO auth_oauth_states (
-          state_hash, provider, code_verifier, nonce, redirect_origin, browser_binding_hash, client_nonce_hash, expires_at, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          state_hash, provider, code_verifier, nonce, redirect_origin, browser_binding_hash, client_nonce_hash, cloud_poll_id, expires_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         sha256Hex(state),
@@ -1249,6 +1422,7 @@ export class AuthService {
         params.redirectOrigin,
         sha256Hex(browserBinding),
         clientNonceHash,
+        cloudPollId,
         now + OAUTH_STATE_TTL_MS,
         now
       );
@@ -1347,6 +1521,130 @@ export class AuthService {
     return { status: "pending" };
   }
 
+  async pollDesktopOAuthResultAsync(
+    rawPollToken: unknown,
+    clientNonce: unknown
+  ): Promise<
+    | { status: "pending" }
+    | { status: "expired" }
+    | { status: "OK"; rawToken: string; csrfToken: string; session: VerifiedSession }
+  > {
+    const localResult = this.pollDesktopOAuthResult(rawPollToken, clientNonce);
+    if (localResult.status !== "pending") {
+      return localResult;
+    }
+
+    if (typeof rawPollToken !== "string" || typeof clientNonce !== "string" || clientNonce.length < 16) {
+      return localResult;
+    }
+
+    const pollHash = sha256Hex(rawPollToken);
+    if (this.inFlightDesktopPolls.has(pollHash)) {
+      return { status: "pending" };
+    }
+
+    const pendingState = this.db
+      .query("SELECT * FROM auth_oauth_states WHERE redirect_origin = ? LIMIT 1")
+      .get(`desktop:${pollHash}`) as OAuthStateRow | null;
+
+    if (
+      !pendingState ||
+      pendingState.nonce !== "agenta_cloud_relay" ||
+      !pendingState.cloud_poll_id ||
+      pendingState.expires_at <= Date.now()
+    ) {
+      return localResult;
+    }
+
+    if (
+      !pendingState.client_nonce_hash ||
+      !timingSafeHexEqual(sha256Hex(clientNonce), pendingState.client_nonce_hash)
+    ) {
+      throw new AuthHttpError(403, "Desktop OAuth client nonce mismatch.", "mismatched_client_nonce");
+    }
+
+    const apiUrl = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
+    this.inFlightDesktopPolls.add(pollHash);
+    try {
+      const exRes = await fetch(`${apiUrl}/auth/desktop/exchange`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          poll_id: pendingState.cloud_poll_id,
+          client_nonce: pendingState.code_verifier,
+        }),
+        signal: AbortSignal.timeout(8000),
+      }).catch(() => null);
+
+      if (!exRes) return { status: "pending" };
+      if (exRes.status === 400) {
+        this.db.query("DELETE FROM auth_oauth_states WHERE state_hash = ?").run(pendingState.state_hash);
+        const errBody = (await exRes.json().catch(() => null)) as { detail?: string } | null;
+        throw new AuthHttpError(
+          400,
+          errBody?.detail || "Desktop OAuth sign-in failed.",
+          "desktop_oauth_failed"
+        );
+      }
+      if (!exRes.ok) return { status: "pending" };
+
+      const exData = (await exRes.json().catch(() => null)) as {
+        status?: string;
+        access_token?: string;
+        refresh_token?: string;
+        user?: { id?: string; uid?: string; email?: string; username?: string };
+      } | null;
+
+      if (exData?.status === "pending") return { status: "pending" };
+      if (exData?.status === "expired") {
+        this.db.query("DELETE FROM auth_oauth_states WHERE state_hash = ?").run(pendingState.state_hash);
+        return { status: "expired" };
+      }
+      if (exData?.status !== "OK" || !exData.user?.email || !exData.user?.uid) {
+        return { status: "pending" };
+      }
+
+      const consumed = this.db
+        .query("DELETE FROM auth_oauth_states WHERE state_hash = ? RETURNING *")
+        .get(pendingState.state_hash) as OAuthStateRow | null;
+      if (!consumed) {
+        return this.pollDesktopOAuthResult(rawPollToken, clientNonce);
+      }
+
+      const verifiedEmail = normalizeAndValidateEmail(exData.user.email);
+      const provider = consumed.provider as "google" | "github";
+      const userRow = this.upsertOAuthUser({
+        provider,
+        providerUserId: String(exData.user.uid),
+        verifiedEmail,
+        displayName:
+          sanitizeDisplayName(exData.user.username) || verifiedEmail.split("@")[0].slice(0, 60),
+        avatarUrl: null,
+      });
+      if (exData.user.uid !== userRow.agenta_uid) {
+        this.db
+          .query("UPDATE auth_users SET agenta_uid = ?, updated_at = ? WHERE id = ?")
+          .run(exData.user.uid, Date.now(), userRow.id);
+        userRow.agenta_uid = exData.user.uid;
+      }
+
+      const created = this.createSessionForUser(userRow, {
+        agentaAccessToken: exData.access_token || null,
+        agentaRefreshToken: exData.refresh_token || null,
+        agentaUid: exData.user.uid,
+        authProvider: provider,
+      });
+      return {
+        status: "OK",
+        rawToken: created.rawToken,
+        csrfToken: created.csrfToken,
+        session: created.session,
+      };
+    } finally {
+      this.inFlightDesktopPolls.delete(pollHash);
+    }
+  }
+
   /**
    * Complete OAuth 2.0 callback with atomic state consumption, browser-binding verification,
    * PKCE code_verifier exchange, and strict verified-email enforcement.
@@ -1354,6 +1652,7 @@ export class AuthService {
   async completeOAuthCallback(params: {
     provider: "google" | "github";
     code: string | null;
+    cloudTicket?: string | null;
     state: string | null;
     providerError?: string | null;
     browserBindingCookie: string | undefined;
@@ -1412,7 +1711,13 @@ export class AuthService {
         "oauth_denied"
       );
     }
-    if (!params.code || typeof params.code !== "string") {
+    const isCloudRelay = stateRow.nonce === "agenta_cloud_relay";
+    const oauthCode = typeof params.code === "string" ? params.code : "";
+    if (isCloudRelay) {
+      if (!params.cloudTicket || typeof params.cloudTicket !== "string") {
+        throw new AuthHttpError(400, "Missing cloud OAuth exchange ticket.", "missing_oauth_code");
+      }
+    } else if (!oauthCode) {
       throw new AuthHttpError(400, "Missing OAuth authorization code.", "missing_oauth_code");
     }
 
@@ -1444,9 +1749,44 @@ export class AuthService {
     let displayName: string | null = null;
     let avatarUrl: string | null = null;
     let delegatedAgentaToken: string | undefined;
+    let delegatedAgentaRefreshToken: string | undefined;
     let delegatedAgentaUid: string | undefined;
 
-    if (stateRow.nonce === "agenta_delegated") {
+    if (stateRow.nonce === "agenta_cloud_relay") {
+      const apiUrl = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
+      const exRes = await fetch(`${apiUrl}/auth/desktop/exchange`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ticket: params.cloudTicket,
+          client_nonce: stateRow.code_verifier,
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!exRes.ok) {
+        throw new AuthHttpError(401, "Cloud OAuth ticket exchange failed.", "oauth_exchange_failed");
+      }
+      const exJson = (await exRes.json()) as {
+        status?: string;
+        access_token?: string;
+        refresh_token?: string;
+        user?: { id?: string; uid?: string; email?: string; username?: string };
+      };
+      if (exJson?.status !== "OK" || !exJson.user?.uid || !exJson.user?.email) {
+        throw new AuthHttpError(
+          401,
+          "OAuth sign-in rejected by authentication server.",
+          "oauth_exchange_failed"
+        );
+      }
+      delegatedAgentaUid = String(exJson.user.uid);
+      delegatedAgentaToken = exJson.access_token || undefined;
+      delegatedAgentaRefreshToken = exJson.refresh_token || undefined;
+      providerUserId = delegatedAgentaUid;
+      verifiedEmail = normalizeAndValidateEmail(exJson.user.email);
+      displayName =
+        sanitizeDisplayName(exJson.user.username) || verifiedEmail.split("@")[0].slice(0, 60);
+    } else if (stateRow.nonce === "agenta_delegated") {
       // Cloud Distribution Mode: exchange authorization code via remote Agenta SuperTokens `/auth/signinup`
       const apiUrl = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
       const cfg =
@@ -1487,6 +1827,7 @@ export class AuthService {
       }
       delegatedAgentaUid = stJson.user.id;
       delegatedAgentaToken = stRes.headers.get("st-access-token") || undefined;
+      delegatedAgentaRefreshToken = stRes.headers.get("st-refresh-token") || undefined;
       providerUserId = stJson.user.id;
       verifiedEmail = normalizeAndValidateEmail(stJson.user.emails[0]);
       displayName = verifiedEmail.split("@")[0].slice(0, 60);
@@ -1501,7 +1842,7 @@ export class AuthService {
         body: new URLSearchParams({
           client_id: cfg.clientId,
           ...(cfg.clientSecret ? { client_secret: cfg.clientSecret } : {}),
-          code: params.code,
+          code: oauthCode,
           code_verifier: stateRow.code_verifier,
           grant_type: "authorization_code",
           redirect_uri: cfg.callbackUrl,
@@ -1558,7 +1899,7 @@ export class AuthService {
         body: new URLSearchParams({
           client_id: cfg.clientId,
           client_secret: cfg.clientSecret,
-          code: params.code,
+          code: oauthCode,
           code_verifier: stateRow.code_verifier,
           redirect_uri: cfg.callbackUrl,
         }).toString(),
@@ -1664,7 +2005,9 @@ export class AuthService {
       ip: params.ip,
       userAgent: params.userAgent,
       agentaAccessToken: delegatedAgentaToken || null,
+      agentaRefreshToken: delegatedAgentaRefreshToken || null,
       agentaUid: delegatedAgentaUid || null,
+      authProvider: params.provider,
       priorSessionToken: params.priorSessionToken,
     });
 
@@ -1926,6 +2269,7 @@ export class AuthService {
           s.csrf_token,
           s.expires_at,
           s.agenta_access_token,
+          s.agenta_refresh_token,
           s.agenta_uid AS session_agenta_uid,
           u.id AS user_id,
           u.email,
@@ -1952,6 +2296,7 @@ export class AuthService {
       csrfToken: row.csrf_token,
       expiresAt: row.expires_at,
       agentaAccessToken: row.agenta_access_token,
+      agentaRefreshToken: row.agenta_refresh_token,
       agentaUid: row.session_agenta_uid || row.user_agenta_uid,
       user: {
         id: row.user_id,
@@ -1979,6 +2324,7 @@ export class AuthService {
           s.csrf_token,
           s.expires_at,
           s.agenta_access_token,
+          s.agenta_refresh_token,
           s.agenta_uid AS session_agenta_uid,
           u.id AS user_id,
           u.email,
@@ -2033,6 +2379,124 @@ export class AuthService {
       };
     } catch {
       return verified;
+    }
+  }
+
+  async ensureFreshAgentaToken(
+    session: VerifiedSession,
+    force = false
+  ): Promise<VerifiedSession> {
+    const refreshToken = session.agentaRefreshToken?.trim();
+    if (!refreshToken) return session;
+
+    if (!force && session.agentaAccessToken) {
+      const expMs = decodeJwtExpMs(session.agentaAccessToken);
+      if (expMs === null || expMs - Date.now() > 5 * 60_000) {
+        return session;
+      }
+    }
+
+    const existingFlight = this.inFlightAgentaRefreshes.get(session.sessionId);
+    if (existingFlight) return existingFlight;
+
+    const flight = (async (): Promise<VerifiedSession> => {
+      const apiUrl = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
+      try {
+        const res = await fetch(`${apiUrl}/auth/session/refresh`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${refreshToken}`,
+            "st-auth-mode": "header",
+          },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!res.ok) return session;
+        const nextAccess = res.headers.get("st-access-token")?.trim();
+        const nextRefresh = res.headers.get("st-refresh-token")?.trim() || refreshToken;
+        if (!nextAccess) return session;
+        if (!this.isClosed) {
+          try {
+            this.db
+              .query(
+                "UPDATE auth_sessions SET agenta_access_token = ?, agenta_refresh_token = ? WHERE id = ?"
+              )
+              .run(nextAccess, nextRefresh, session.sessionId);
+          } catch {}
+        }
+        return {
+          ...session,
+          agentaAccessToken: nextAccess,
+          agentaRefreshToken: nextRefresh,
+        };
+      } catch {
+        return session;
+      } finally {
+        this.inFlightAgentaRefreshes.delete(session.sessionId);
+      }
+    })();
+
+    this.inFlightAgentaRefreshes.set(session.sessionId, flight);
+    return flight;
+  }
+
+  async refreshSessionTokenAsync(
+    rawToken: string | null | undefined
+  ): Promise<VerifiedSession | null> {
+    const refreshed = this.refreshSessionToken(rawToken);
+    if (!refreshed) return null;
+    const withFreshAgenta = await this.ensureFreshAgentaToken(refreshed);
+    this.syncAgentaClientProfile({
+      userId: withFreshAgenta.user.id,
+      email: withFreshAgenta.user.email,
+      name: withFreshAgenta.user.name,
+      provider: withFreshAgenta.user.providers[0] || "email",
+      accessToken: withFreshAgenta.agentaAccessToken,
+    });
+    return withFreshAgenta;
+  }
+
+  async resolveActiveAgentaAccessToken(sessionId?: string | null): Promise<string | null> {
+    if (this.isClosed) return null;
+    try {
+      let session: VerifiedSession | null = null;
+      if (sessionId && sessionId.trim()) {
+        session = this.getSessionById(sessionId.trim());
+      }
+      if (!session) {
+        const now = Date.now();
+        const row = this.db
+          .query(
+            `SELECT
+              s.id AS session_id,
+              s.csrf_token,
+              s.expires_at,
+              s.agenta_access_token,
+              s.agenta_refresh_token,
+              s.agenta_uid AS session_agenta_uid,
+              u.id AS user_id,
+              u.email,
+              u.name,
+              u.avatar_url,
+              u.password_hash,
+              u.email_verified,
+              u.agenta_uid AS user_agenta_uid,
+              u.created_at AS user_created_at
+             FROM auth_sessions s
+             JOIN auth_users u ON u.id = s.user_id
+             WHERE s.expires_at > ? AND s.agenta_access_token IS NOT NULL AND TRIM(s.agenta_access_token) != ''
+             ORDER BY s.expires_at DESC
+             LIMIT 1`
+          )
+          .get(now) as SessionJoinRow | null;
+        if (row) {
+          session = this.hydrateSessionJoinRow(row);
+        }
+      }
+      if (!session) return null;
+      const refreshed = await this.ensureFreshAgentaToken(session);
+      return refreshed.agentaAccessToken?.trim() || null;
+    } catch {
+      return null;
     }
   }
 
@@ -2187,6 +2651,7 @@ export class AuthService {
   }
 
   close(): void {
+    this.isClosed = true;
     try {
       this.db.close();
     } catch {}

@@ -1,3 +1,4 @@
+import { signWorkspaceAgentIdentity } from "./workspace-identity-auth";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as fsSync from "node:fs";
@@ -5,7 +6,11 @@ import * as path from "node:path";
 import type { ModelsService } from "../models-service";
 import type { ProjectManager } from "../project-manager";
 import { companyService, type CompanyAgentSummary } from "./company-service";
-import { agentaProvisioner } from "./agenta-provisioner";
+import {
+  agentaProvisioner,
+  resolveEffectiveAgentaAdminKey,
+  type AgentaSessionHint,
+} from "./agenta-provisioner";
 import {
   canonicalizeCrbnGatewayModelId,
   composeCrbnGatewayLlmConfig,
@@ -13,13 +18,16 @@ import {
   mergeWorkspaceBridgeSandboxCredentials,
 } from "./crbn-gateway-sync";
 import { primaryDashboardForAgentId } from "./dashboard-schema";
-import { BASELINE_COMPANY_AGENTS, ROLE_ALIASES } from "./templates";
+import {
+  BASELINE_COMPANY_AGENTS,
+  getDefaultSubagentIdsForParent,
+  ROLE_ALIASES,
+} from "./templates";
 import { mergeDefaultAgentSkills } from "./company-skills";
 import {
   buildProjectContextBundle,
   mergeCompanyContextIntoAgentsMd,
 } from "./project-context";
-import { ensureProjectSessionsSharedVisibility } from "./company-sessions-store";
 import {
   agentaUpstreamCircuitBreaker,
   isUpstreamGatewayFailureStatus,
@@ -29,10 +37,8 @@ import {
   isSyntheticTestId,
 } from "./company-runtime-config";
 import { resolveAgentAllowedDomainTools } from "./company-tools-domain";
+import { estimateLlmCostUsd, isFreeLocalLlmModel } from "./governance-service";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const DEFAULT_AGENTA_AUTH_KEY =
-  process.env.AGENTA_AUTH_KEY ||
-  "6755f8222e0a982a6a1d1d129529abcdab5ac5c45c1dc11fe32e6be52c71fb33";
 const CRBN_TO_AGENTA_PROVIDER: Record<string, { kind: string; title: string }> = {
   google: { kind: "gemini", title: "Gemini" },
   gemini: { kind: "gemini", title: "Gemini" },
@@ -308,19 +314,18 @@ export async function resolveLiveAgentaContext(
 ): Promise<LiveAgentaProjectContext | null> {
   const existing = await readCompanyContextFromDisk(projectPath);
   if (existing) return existing;
-  if (isCompanyTestIsolationEnabled()) {
+  if (isCompanyTestIsolationEnabled()) return null;
+
+  // Never auto-create a company on an unlocked project; ONLY complete provisioning if .80degrees_company.json already exists.
+  const companyFilePath = path.join(projectPath, ".80degrees_company.json");
+  if (!fsSync.existsSync(companyFilePath)) {
     return null;
   }
   const inferredName = projectName?.trim() || path.basename(projectPath);
   if (!inferredName) return null;
-
   try {
-    await companyService.initializeCompany(projectPath, inferredName, {});
-    let provisioned = await readCompanyContextFromDisk(projectPath);
-    if (!provisioned) {
-      await companyService.ensureCompanyProvisioned(projectPath, inferredName);
-      provisioned = await readCompanyContextFromDisk(projectPath);
-    }
+    await companyService.ensureCompanyProvisioned(projectPath, inferredName);
+    const provisioned = await readCompanyContextFromDisk(projectPath);
     if (provisioned) {
       broadcastAgentChanged(projectPath, "ops");
     }
@@ -332,7 +337,8 @@ export async function resolveLiveAgentaContext(
 
 export async function resolveAgentaCatalogAuth(
   projectPath?: string,
-  projectName?: string
+  projectName?: string,
+  sessionHint?: AgentaSessionHint
 ): Promise<{ apiUrl: string; authHeader?: string }> {
   const apiUrl = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
   if (isCompanyTestIsolationEnabled()) {
@@ -344,8 +350,6 @@ export async function resolveAgentaCatalogAuth(
     if (diskCtx?.apiKey) {
       return { apiUrl: diskCtx.apiUrl, authHeader: `ApiKey ${diskCtx.apiKey}` };
     }
-    // Kick off single-flight Company provisioning in the background without blocking catalog load
-    void resolveLiveAgentaContext(projectPath, projectName);
   }
 
   if (cachedCatalogAuthHeader && cachedCatalogAuthHeader.expiresAt > Date.now()) {
@@ -353,19 +357,20 @@ export async function resolveAgentaCatalogAuth(
   }
 
   try {
-    const tenant = await agentaProvisioner.resolveActiveTenant();
+    const tenant = await agentaProvisioner.resolveActiveTenant(sessionHint);
     if (tenant?.accessToken) {
       const authHeader = `Bearer ${tenant.accessToken}`;
       cachedCatalogAuthHeader = { expiresAt: Date.now() + 300_000, authHeader };
       return { apiUrl, authHeader };
     }
-    if (tenant?.userId) {
+    const adminKey = resolveEffectiveAgentaAdminKey(apiUrl);
+    if (tenant?.userId && adminKey) {
       let targetProjId = tenant.projects?.find((p) => Boolean(p.project_id))?.project_id;
       if (!targetProjId && tenant.orgId) {
         const createRes = await fetch(`${apiUrl}/admin/simple/accounts/projects/`, {
           method: "POST",
           headers: {
-            Authorization: `Access ${DEFAULT_AGENTA_AUTH_KEY}`,
+            Authorization: `Access ${adminKey}`,
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
@@ -392,7 +397,7 @@ export async function resolveAgentaCatalogAuth(
         const keyRes = await fetch(`${apiUrl}/admin/simple/accounts/api-keys/`, {
           method: "POST",
           headers: {
-            Authorization: `Access ${DEFAULT_AGENTA_AUTH_KEY}`,
+            Authorization: `Access ${adminKey}`,
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
@@ -630,17 +635,29 @@ const UNSUPPORTED_SHARED_DRIVE_SKILL_SLUGS: Record<string, true> = {
   __ag__create_template: true,
 };
 
+const OPTION_A_DEFAULT_OVERLAY_OPS: Record<string, true> = {
+  discover_tools: true,
+  discover_triggers: true,
+  create_schedule: true,
+  list_schedules: true,
+  remove_schedule: true,
+};
+
+const OPTION_A_DEFAULT_EMBED_SLUGS: Record<string, true> = {
+  __ag__request_connection: true,
+  __ag__request_input: true,
+  __ag__request_secret: true,
+};
+
 export function applyRealAgentaBuildKitOverlay(
   agentParams: Record<string, unknown>,
   overlay: Record<string, unknown> | null,
   buildKitUiState: Record<string, unknown> | null
 ): Record<string, unknown> {
-  // Company agents are pre-configured domain specialists, so Build Kit (`__ag__build_kit` meta-authoring
-  // tools + `build-an-agent` skill) stays off unless explicitly enabled (`buildKitUiState.enabled === true`).
-  const enabled = buildKitUiState?.enabled === true;
+  const fullBuildKitEnabled = buildKitUiState?.enabled === true;
   const cleanAgent = { ...agentParams };
   delete cleanAgent.build_kit;
-  if (!enabled || !overlay) return cleanAgent;
+  if (!overlay) return cleanAgent;
 
   // S3-drive-only ops & skills (`create_app`, `list_starters`, `validate_template`, `__ag__agenta_apps`,
   // `__ag__create_template`) target Agenta's internal S3 mount rather than the shared local CRBN workspace.
@@ -651,24 +668,52 @@ export function applyRealAgentaBuildKitOverlay(
       ? buildKitUiState.disabledOps.filter((x): x is string => typeof x === "string")
       : []),
   ]);
-  const permDefault =
-    buildKitUiState?.permissionDefault === "ask" ||
-    buildKitUiState?.permissionDefault === "allow_reads" ||
-    buildKitUiState?.permissionDefault === "allow"
-      ? buildKitUiState.permissionDefault
+
+  const runnerPerms = asPlainObject(asPlainObject(cleanAgent.runner)?.permissions);
+  const runnerDefault =
+    runnerPerms?.default === "ask" ||
+    runnerPerms?.default === "allow_reads" ||
+    runnerPerms?.default === "allow"
+      ? runnerPerms.default
       : "allow";
-  const overrides = toPlainObject(buildKitUiState?.permissionOverrides);
+
+  const permDefault = fullBuildKitEnabled
+    ? buildKitUiState?.permissionDefault === "ask" ||
+      buildKitUiState?.permissionDefault === "allow_reads" ||
+      buildKitUiState?.permissionDefault === "allow"
+      ? buildKitUiState.permissionDefault
+      : runnerDefault
+    : runnerDefault;
+  const overrides = fullBuildKitEnabled ? toPlainObject(buildKitUiState?.permissionOverrides) : {};
+
+  const baseTools = Array.isArray(cleanAgent.tools) ? cleanAgent.tools : [];
+  const existingAgentaToolsOps = new Set<string>();
+  for (const item of baseTools) {
+    const rec = asPlainObject(item);
+    if (rec?.type === "agenta_tools" && asPlainObject(rec.tools)) {
+      for (const k of Object.keys(rec.tools as Record<string, unknown>)) {
+        existingAgentaToolsOps.add(k);
+      }
+    }
+  }
 
   const overlayTools = (Array.isArray(overlay.tools) ? overlay.tools : [])
     .filter((entry) => {
       const rec = asPlainObject(entry);
       if (!rec) return false;
-      if (rec.type === "platform" && typeof rec.op === "string" && disabledSet.has(rec.op)) {
-        return false;
+      if (rec.type === "platform" && typeof rec.op === "string") {
+        if (disabledSet.has(rec.op)) return false;
+        if (existingAgentaToolsOps.has(rec.op)) return false;
+        if (!fullBuildKitEnabled && !OPTION_A_DEFAULT_OVERLAY_OPS[rec.op]) return false;
+        return true;
       }
       const emb = embedWorkflowSlug(rec);
-      if (emb && disabledSet.has(emb)) return false;
-      return true;
+      if (emb) {
+        if (disabledSet.has(emb)) return false;
+        if (!fullBuildKitEnabled && !OPTION_A_DEFAULT_EMBED_SLUGS[emb]) return false;
+        return true;
+      }
+      return fullBuildKitEnabled;
     })
     .map((entry) => {
       const rec = asPlainObject(entry);
@@ -689,7 +734,13 @@ export function applyRealAgentaBuildKitOverlay(
       return entry;
     });
 
-  const baseTools = Array.isArray(cleanAgent.tools) ? cleanAgent.tools : [];
+  if (!fullBuildKitEnabled) {
+    return {
+      ...cleanAgent,
+      tools: identityMerge(baseTools, overlayTools, getToolIdentity),
+    };
+  }
+
   const baseSkills = Array.isArray(cleanAgent.skills) ? cleanAgent.skills : [];
   const overlaySkills = (Array.isArray(overlay.skills) ? overlay.skills : []).filter((s) => {
     const slug = embedWorkflowSlug(s);
@@ -1127,9 +1178,11 @@ export async function handleAgentaCompanyRoute(params: {
           : Array.isArray(committedAgent?.tools)
           ? committedAgent.tools
           : [];
-      const mappedTools = rawToolsArr.flatMap((t) => {
+      let mappedTools = rawToolsArr.flatMap((t) => {
         const rec = asPlainObject(t);
-        if (!rec || typeof rec.type !== "string") return [];
+        if (!rec) return [];
+        if ("@ag.embed" in rec) return [t];
+        if (typeof rec.type !== "string") return [];
         if (rec.type === "reference" && typeof rec.slug === "string") {
           const s = rec.slug.trim().toLowerCase();
           const matched = liveCtx.agents.find(
@@ -1143,6 +1196,43 @@ export async function handleAgentaCompanyRoute(params: {
         }
         return [t];
       });
+
+      // Guarantee parent orchestrators ("ops", "growth") never lose their attached subagent
+      // `type: "reference"` tools when `/company/invoke` is called before `GET /spec` finishes
+      // hydrating on the client (unless the user explicitly saved `subagents: []` in agentSpecs).
+      const savedSpecForTools =
+        (matchedAgent?.id && liveCtx.agentSpecs?.[matchedAgent.id]) ||
+        liveCtx.agentSpecs?.[activeAgentKey] ||
+        (workflowId ? liveCtx.agentSpecs?.[workflowId] : undefined);
+      const userExplicitlyConfiguredSubagents = Array.isArray(savedSpecForTools?.subagents);
+      const hasAnyReferenceTool = mappedTools.some(
+        (t) => asPlainObject(t)?.type === "reference"
+      );
+      if (!hasAnyReferenceTool && !userExplicitlyConfiguredSubagents) {
+        const defaultChildIds =
+          getDefaultSubagentIdsForParent(matchedAgent?.id || activeAgentKey, liveCtx.agents) || [];
+        if (defaultChildIds.length > 0) {
+          const synthesizedRefs = defaultChildIds.flatMap((childId) => {
+            const childLower = childId.toLowerCase();
+            const targetAg = liveCtx.agents.find(
+              (ag) => ag.id.toLowerCase() === childLower && Boolean(ag.slug)
+            );
+            if (!targetAg?.slug) return [];
+            return [
+              {
+                type: "reference",
+                slug: targetAg.slug,
+                description:
+                  targetAg.role ||
+                  `Delegate specialized ${targetAg.name || targetAg.id} execution.`,
+              },
+            ];
+          });
+          if (synthesizedRefs.length > 0) {
+            mappedTools = [...mappedTools, ...synthesizedRefs];
+          }
+        }
+      }
 
       let validMcpSlugs: Set<string> | null = null;
       if (Array.isArray(rawAgentObj.mcps) && rawAgentObj.mcps.length > 0) {
@@ -1196,17 +1286,32 @@ export async function handleAgentaCompanyRoute(params: {
         (workflowId ? liveCtx.agentSpecs?.[workflowId] : undefined);
       const effectiveInvokeTools = resolveAgentAllowedDomainTools(
         matchedAgent?.id || activeAgentKey,
-        liveSavedSpec?.workspaceTools
+        liveSavedSpec?.workspaceTools,
+        liveSavedSpec?.skills ?? rawAgentObj.skills
       );
+      const effectiveRoleForSig = matchedAgent?.id || activeAgentKey;
       const stampIdentityTools = (md: string): string =>
         md.replace(
           /<!--\s*CRBN_AGENT_IDENTITY:\s*(\{[\s\S]*?\})\s*-->/,
           (_full, rawJson: string) => {
             try {
               const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+              const projForSig =
+                typeof parsed.project === "string" && parsed.project.trim()
+                  ? parsed.project.trim()
+                  : project.name;
+              const roleForSig =
+                typeof parsed.role === "string" && parsed.role.trim()
+                  ? parsed.role.trim()
+                  : effectiveRoleForSig;
               return `<!-- CRBN_AGENT_IDENTITY: ${JSON.stringify({
                 ...parsed,
+                role: roleForSig,
                 tools: effectiveInvokeTools,
+                sig: signWorkspaceAgentIdentity({
+                  project: projForSig,
+                  role: roleForSig,
+                }),
               })} -->`;
             } catch {
               return _full;
@@ -1266,6 +1371,24 @@ export async function handleAgentaCompanyRoute(params: {
       }
 
       const committedRunner = asPlainObject(committedAgent?.runner);
+      const committedPerms = asPlainObject(committedRunner?.permissions);
+      const savedPermissionPolicy =
+        typeof savedSpecForTools?.permissionPolicy === "string" &&
+        savedSpecForTools.permissionPolicy.trim()
+          ? savedSpecForTools.permissionPolicy.trim()
+          : "";
+      const fallbackRunner = {
+        kind: "sidecar",
+        ...(committedRunner || {}),
+        permissions: {
+          ...(committedPerms || {}),
+          default:
+            savedPermissionPolicy ||
+            (typeof committedPerms?.default === "string" && committedPerms.default.trim()
+              ? committedPerms.default.trim()
+              : "allow"),
+        },
+      };
       const sourceSkills =
         Array.isArray(rawAgentObj.skills) && !clientSentUnloadedSpec
           ? rawAgentObj.skills
@@ -1275,8 +1398,8 @@ export async function handleAgentaCompanyRoute(params: {
       const normalizedAgent = applyRealAgentaBuildKitOverlay(
         {
           ...rawAgentObj,
-          ...(committedRunner && (!rawAgentObj.runner || clientSentUnloadedSpec)
-            ? { runner: committedRunner }
+          ...(!rawAgentObj.runner || clientSentUnloadedSpec
+            ? { runner: fallbackRunner }
             : {}),
           ...(effectiveInstructions ? { instructions: effectiveInstructions } : {}),
           llm: effectiveOutboundLlm,
@@ -1290,11 +1413,15 @@ export async function handleAgentaCompanyRoute(params: {
             : {}),
           tools: mappedTools,
           mcps: mappedMcps,
-          skills: mergeDefaultAgentSkills(
-            sourceSkills,
-            BASELINE_COMPANY_AGENTS.find((b) => b.id === activeAgentKey.toLowerCase())
-              ?.defaultSkills
-          ),
+          skills:
+            savedSpecForTools?.customSkillsConfigured || Array.isArray(savedSpecForTools?.skills)
+              ? sourceSkills ??
+                (Array.isArray(savedSpecForTools?.skills) ? savedSpecForTools.skills : [])
+              : mergeDefaultAgentSkills(
+                  sourceSkills,
+                  BASELINE_COMPANY_AGENTS.find((b) => b.id === activeAgentKey.toLowerCase())
+                    ?.defaultSkills
+                ),
           sandbox: (() => {
             const rawSandbox = toPlainObject(rawAgentObj.sandbox);
             const mergedCreds = mergeWorkspaceBridgeSandboxCredentials(
@@ -1392,13 +1519,81 @@ export async function handleAgentaCompanyRoute(params: {
         });
       }
 
-      const activeLiveProjId = liveCtx.projId;
       let turnSettled = false;
-      const settleCloudTurn = () => {
+      let directVaultUsageRecorded = false;
+      const outboundConnObj = asPlainObject(effectiveOutboundLlm.connection);
+      const usedCrbnGateway = Boolean(
+        (gatewaySync.gatewaySlug && outboundConnObj?.slug === gatewaySync.gatewaySlug) ||
+          (typeof outboundConnObj?.slug === "string" &&
+            outboundConnObj.slug.startsWith("crbn-model-gateway"))
+      );
+      const isDirectVaultApiKeyRun =
+        !usedCrbnGateway &&
+        outboundConnObj?.mode !== "runtime_provided" &&
+        !isFreeLocalLlmModel(String(effectiveOutboundLlm.model || ""));
+      const pendingStreamApprovalToolCalls = new Set<string>();
+      let sseChunkCarry = "";
+      const inspectSseChunkForApprovalPause = (chunk: Uint8Array) => {
+        sseChunkCarry += new TextDecoder().decode(chunk, { stream: true });
+        let nlIdx = sseChunkCarry.indexOf("\n");
+        while (nlIdx !== -1) {
+          const rawLine = sseChunkCarry.slice(0, nlIdx).trim();
+          sseChunkCarry = sseChunkCarry.slice(nlIdx + 1);
+          nlIdx = sseChunkCarry.indexOf("\n");
+          if (!rawLine.startsWith("data:")) continue;
+          const jsonPart = rawLine.slice(5).trim();
+          if (!jsonPart || jsonPart === "[DONE]") continue;
+          try {
+            const frame = JSON.parse(jsonPart) as Record<string, unknown>;
+            const fType = typeof frame.type === "string" ? frame.type : "";
+            const tcId =
+              typeof frame.toolCallId === "string" && frame.toolCallId
+                ? frame.toolCallId
+                : typeof frame.approvalId === "string" && frame.approvalId
+                ? frame.approvalId
+                : "";
+            if (fType === "tool-approval-request" && tcId) {
+              pendingStreamApprovalToolCalls.add(tcId);
+            } else if (
+              (fType === "tool-output-available" || fType === "tool-output-error") &&
+              tcId
+            ) {
+              pendingStreamApprovalToolCalls.delete(tcId);
+            }
+            if (fType === "finish" && isDirectVaultApiKeyRun && !directVaultUsageRecorded) {
+              const meta = asPlainObject(frame.messageMetadata);
+              const u = asPlainObject(meta?.usage);
+              if (u) {
+                const inTok = Math.max(0, Number(u.input ?? u.prompt_tokens ?? 0) || 0);
+                const outTok = Math.max(0, Number(u.output ?? u.completion_tokens ?? 0) || 0);
+                const totTok = Math.max(0, Number(u.total ?? inTok + outTok) || 0);
+                const rawCost = Number(u.cost ?? 0);
+                const modelName = String(effectiveOutboundLlm.model || "unknown");
+                const costUsd =
+                  Number.isFinite(rawCost) && rawCost > 0
+                    ? Number(rawCost.toFixed(6))
+                    : estimateLlmCostUsd(modelName, inTok, outTok);
+                if (costUsd > 0 && totTok > 0) {
+                  directVaultUsageRecorded = true;
+                  void companyService
+                    .recordCompanySpend(project.path, project.name, {
+                      agentId: activeAgentKey,
+                      category: "llm",
+                      amountUsd: costUsd,
+                      tokens: totTok,
+                      detail: `agenta-vault:${modelName}`,
+                    })
+                    .catch(() => {});
+                }
+              }
+            }
+          } catch {}
+        }
+      };
+      const settleCloudTurn = (terminalStatus: "idle" | "awaiting_approval" = "idle") => {
         if (turnSettled) return;
         turnSettled = true;
-        void ensureProjectSessionsSharedVisibility(activeLiveProjId, true);
-        companyService.emitAgentStatus(project.name, activeAgentKey, "idle");
+        companyService.emitAgentStatus(project.name, activeAgentKey, terminalStatus);
         companyService.finishCloudAgentTurn(
           project.path,
           project.name,
@@ -1413,7 +1608,7 @@ export async function handleAgentaCompanyRoute(params: {
           );
         }
       };
-      req.signal?.addEventListener("abort", settleCloudTurn, { once: true });
+      req.signal?.addEventListener("abort", () => settleCloudTurn("idle"), { once: true });
 
       companyService.emitAgentStatus(project.name, activeAgentKey, "running");
       const upstreamReader = upstreamRes.body.getReader();
@@ -1440,11 +1635,16 @@ export async function handleAgentaCompanyRoute(params: {
                 const { done, value } = await upstreamReader.read();
                 if (done) break;
                 if (value) {
+                  inspectSseChunkForApprovalPause(value);
                   controller.enqueue(value);
                 }
               }
               clearKeepAlive();
-              settleCloudTurn();
+              settleCloudTurn(
+                pendingStreamApprovalToolCalls.size > 0 && !req.signal?.aborted
+                  ? "awaiting_approval"
+                  : "idle"
+              );
               try {
                 controller.close();
               } catch {}
@@ -1681,14 +1881,6 @@ export async function handleAgentaCompanyRoute(params: {
       upstreamHeaders["Idempotency-Key"] = `sess-${crypto.randomUUID()}`;
     }
 
-    if (
-      subPath === "/query" ||
-      subPath === "/streams/query" ||
-      subPath === "/records/query" ||
-      subPath === "/streams"
-    ) {
-      await ensureProjectSessionsSharedVisibility(liveSessionsCtx.projId);
-    }
 
     let forwardBody: ArrayBuffer | string | undefined;
     if (req.method !== "GET" && req.method !== "HEAD") {
@@ -1702,25 +1894,37 @@ export async function handleAgentaCompanyRoute(params: {
         if (respondMatch && rawText) {
           const parsed = toPlainObject(JSON.parse(rawText));
           const interactionId = decodeURIComponent(respondMatch[1]);
-          const answerPayload =
-            parsed.answer !== undefined
-              ? parsed.answer
-              : parsed.resolution !== undefined
-              ? parsed.resolution
-              : {
-                  approved: Boolean(parsed.approved),
-                  ...(typeof parsed.tool_call_id === "string"
-                    ? { tool_call_id: parsed.tool_call_id }
-                    : {}),
-                  ...(typeof parsed.message === "string" ? { message: parsed.message } : {}),
-                };
-          forwardBody = JSON.stringify({
-            interaction_id: interactionId,
-            answer: answerPayload,
-            ...(typeof parsed.expected_execution_id === "string"
-              ? { expected_execution_id: parsed.expected_execution_id }
-              : {}),
-          });
+          const hasBatchAnswers = Array.isArray(parsed.answers) && parsed.answers.length > 0;
+          if (hasBatchAnswers) {
+            forwardBody = JSON.stringify({
+              answers: parsed.answers,
+              ...(typeof parsed.expected_execution_id === "string"
+                ? { expected_execution_id: parsed.expected_execution_id }
+                : {}),
+              ...(typeof parsed.delivery === "string" ? { delivery: parsed.delivery } : {}),
+            });
+          } else {
+            const answerPayload =
+              parsed.answer !== undefined
+                ? parsed.answer
+                : parsed.resolution !== undefined
+                ? parsed.resolution
+                : {
+                    approved: Boolean(parsed.approved),
+                    ...(typeof parsed.tool_call_id === "string"
+                      ? { tool_call_id: parsed.tool_call_id }
+                      : {}),
+                    ...(typeof parsed.message === "string" ? { message: parsed.message } : {}),
+                  };
+            forwardBody = JSON.stringify({
+              interaction_id: interactionId,
+              answer: answerPayload,
+              ...(typeof parsed.expected_execution_id === "string"
+                ? { expected_execution_id: parsed.expected_execution_id }
+                : {}),
+              ...(typeof parsed.delivery === "string" ? { delivery: parsed.delivery } : {}),
+            });
+          }
         } else {
           forwardBody = rawText || "{}";
         }

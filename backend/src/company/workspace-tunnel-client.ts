@@ -6,6 +6,7 @@ import {
 } from "./local-workspace-executor";
 import { logCompany } from "./logger";
 
+import { verifyRemoteWorkspaceActor } from "./workspace-identity-auth";
 export interface WorkspaceTunnelConnectionConfig {
   gatewayBaseUrl: string;
   bearerToken: string;
@@ -17,6 +18,29 @@ export interface WorkspaceTunnelConnectionConfig {
   jobFirstWaitMs?: number;
   onToolRequestObserved?: (toolName: string) => void;
   onFileMutated?: (notice: WorkspaceMutationNotice) => void | Promise<void>;
+  onLlmUsageObserved?: (usage: ObservedGatewayLlmUsage) => void | Promise<void>;
+  onConnected?: (info: { projectPath: string; projectName: string }) => void | Promise<void>;
+}
+
+export interface ObservedGatewayLlmUsage {
+  eventId?: string;
+  projectPath: string;
+  projectName: string;
+  agentId: string;
+  provider: string;
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  costUsd: number;
+  timestamp: number;
+}
+
+export interface GatewayBudgetPolicySyncState {
+  blocked: boolean;
+  reason: string;
+  dailySpendUsd?: number;
+  capUsd?: number;
 }
 
 interface IncomingToolRequestFrame {
@@ -24,6 +48,7 @@ interface IncomingToolRequestFrame {
   callId: string;
   project?: string;
   agentId?: string;
+  agentSig?: string;
   tool: string;
   input?: Record<string, unknown>;
   acceptAsyncJob?: boolean;
@@ -81,6 +106,33 @@ class SingleProjectWorkspaceTunnel {
     }
     if (next.onFileMutated) {
       this.config.onFileMutated = next.onFileMutated;
+    }
+    if (next.onLlmUsageObserved) {
+      this.config.onLlmUsageObserved = next.onLlmUsageObserved;
+    }
+    if (next.onConnected) {
+      this.config.onConnected = next.onConnected;
+    }
+  }
+
+  sendBudgetPolicySync(state: GatewayBudgetPolicySyncState): boolean {
+    if (!this.isConnected || !this.ws) return false;
+    try {
+      this.ws.send(
+        JSON.stringify({
+          type: "budget_policy_sync",
+          project: this.config.projectName,
+          blocked: state.blocked,
+          reason: state.reason,
+          ...(typeof state.dailySpendUsd === "number"
+            ? { dailySpendUsd: state.dailySpendUsd }
+            : {}),
+          ...(typeof state.capUsd === "number" ? { capUsd: state.capUsd } : {}),
+        })
+      );
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -163,6 +215,12 @@ class SingleProjectWorkspaceTunnel {
       this.connected = true;
       this.reconnectDelayMs = INITIAL_RECONNECT_MS;
       settle(true);
+      void Promise.resolve(
+        this.config.onConnected?.({
+          projectPath: this.config.projectPath,
+          projectName: this.config.projectName,
+        })
+      ).catch(() => {});
     });
 
     socket.addEventListener("message", (event) => {
@@ -183,6 +241,46 @@ class SingleProjectWorkspaceTunnel {
         try {
           socket.send(JSON.stringify({ type: "pong", ts: Date.now() }));
         } catch {}
+        return;
+      }
+
+      if (payload.type === "llm_usage") {
+        const promptTokens = Math.max(0, Number(payload.promptTokens ?? 0) || 0);
+        const completionTokens = Math.max(0, Number(payload.completionTokens ?? 0) || 0);
+        const totalTokens =
+          Math.max(0, Number(payload.totalTokens ?? 0) || 0) ||
+          promptTokens + completionTokens;
+        const costUsd =
+          typeof payload.costUsd === "number" && Number.isFinite(payload.costUsd)
+            ? Math.max(0, payload.costUsd)
+            : 0;
+        void Promise.resolve(
+          this.config.onLlmUsageObserved?.({
+            eventId: typeof payload.eventId === "string" ? payload.eventId : undefined,
+            projectPath: this.config.projectPath,
+            projectName: this.config.projectName,
+            agentId:
+              typeof payload.agentId === "string" && payload.agentId.trim()
+                ? payload.agentId.trim()
+                : "ops",
+            provider:
+              typeof payload.provider === "string" && payload.provider.trim()
+                ? payload.provider.trim()
+                : "unknown",
+            model:
+              typeof payload.model === "string" && payload.model.trim()
+                ? payload.model.trim()
+                : "unknown",
+            promptTokens,
+            completionTokens,
+            totalTokens,
+            costUsd,
+            timestamp:
+              typeof payload.timestamp === "number" && Number.isFinite(payload.timestamp)
+                ? payload.timestamp
+                : Date.now(),
+          })
+        ).catch(() => {});
         return;
       }
 
@@ -216,6 +314,38 @@ class SingleProjectWorkspaceTunnel {
     const toolName = (frame.tool || "").trim() as WorkspaceToolName;
     this.config.onToolRequestObserved?.(toolName);
 
+    const actorCheck = verifyRemoteWorkspaceActor({
+      expectedProject: this.config.projectName,
+      projectPath: this.config.projectPath,
+      requestedProject: frame.project,
+      actorAgentId: frame.agentId || "ops",
+      agentSig: frame.agentSig,
+    });
+    if (!actorCheck.allowed) {
+      if (socket.readyState === WebSocket.OPEN) {
+        try {
+          socket.send(
+            JSON.stringify({
+              type: "tool_response",
+              callId: frame.callId,
+              result: {
+                ok: false,
+                isError: true,
+                error: actorCheck.reason || "Unauthorized remote agent identity.",
+                content: [
+                  {
+                    type: "text",
+                    text: actorCheck.reason || "Unauthorized remote agent identity.",
+                  },
+                ],
+              },
+            })
+          );
+        } catch {}
+      }
+      return;
+    }
+
     const executor = new LocalWorkspaceExecutor({
       projectPath: this.config.projectPath,
       projectName: this.config.projectName,
@@ -229,7 +359,7 @@ class SingleProjectWorkspaceTunnel {
     const result = await executor.execute({
       tool: toolName,
       input: frame.input && typeof frame.input === "object" ? frame.input : {},
-      actorAgentId: frame.agentId || "ops",
+      actorAgentId: actorCheck.canonicalRole,
       acceptAsyncJob: Boolean(frame.acceptAsyncJob),
       idempotencyKey:
         typeof frame.idempotencyKey === "string" ? frame.idempotencyKey : undefined,
@@ -251,6 +381,11 @@ class SingleProjectWorkspaceTunnel {
 export class WorkspaceTunnelManager {
   private readonly tunnels = new Map<string, SingleProjectWorkspaceTunnel>();
   private globalMutationListener?: (notice: WorkspaceMutationNotice) => void | Promise<void>;
+  private globalLlmUsageListener?: (usage: ObservedGatewayLlmUsage) => void | Promise<void>;
+  private globalConnectedListener?: (info: {
+    projectPath: string;
+    projectName: string;
+  }) => void | Promise<void>;
 
   setGlobalMutationListener(
     listener?: (notice: WorkspaceMutationNotice) => void | Promise<void>
@@ -258,11 +393,34 @@ export class WorkspaceTunnelManager {
     this.globalMutationListener = listener;
   }
 
+  setGlobalLlmUsageListener(
+    listener?: (usage: ObservedGatewayLlmUsage) => void | Promise<void>
+  ): void {
+    this.globalLlmUsageListener = listener;
+  }
+
+  setGlobalConnectedListener(
+    listener?: (info: { projectPath: string; projectName: string }) => void | Promise<void>
+  ): void {
+    this.globalConnectedListener = listener;
+  }
+
+  sendBudgetPolicySync(
+    projectPath: string,
+    state: GatewayBudgetPolicySyncState
+  ): boolean {
+    const tunnel = this.tunnels.get(path.resolve(projectPath));
+    if (!tunnel) return false;
+    return tunnel.sendBudgetPolicySync(state);
+  }
+
   async ensureConnected(config: WorkspaceTunnelConnectionConfig): Promise<boolean> {
     const key = path.resolve(config.projectPath);
     const mergedConfig: WorkspaceTunnelConnectionConfig = {
       ...config,
       onFileMutated: config.onFileMutated ?? this.globalMutationListener,
+      onLlmUsageObserved: config.onLlmUsageObserved ?? this.globalLlmUsageListener,
+      onConnected: config.onConnected ?? this.globalConnectedListener,
     };
     const existing = this.tunnels.get(key);
     if (existing) {

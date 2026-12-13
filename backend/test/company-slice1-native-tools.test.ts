@@ -150,12 +150,24 @@ describe("Slice 1 — First-Class Typed Native Bridge Tools & Canonical Domain V
       "blackboard",
       "crbn_research",
     ]);
+    expect(getAllowedCompanyToolNamesForRole("product")).toEqual([
+      "blackboard",
+      "crbn_engineering",
+      "crbn_research",
+      "crbn_demo",
+      "crbn_media",
+    ]);
     expect(getAllowedCompanyToolNamesForRole("sales")).toEqual([
       "blackboard",
       "crbn_research",
       "crbn_leads",
+      "crbn_demo",
+      "crbn_media",
     ]);
-    expect(getAllowedCompanyToolNamesForRole("changelog")).toEqual(["blackboard"]);
+    expect(getAllowedCompanyToolNamesForRole("changelog")).toEqual([
+      "blackboard",
+      "crbn_media",
+    ]);
   });
 
   test("proxyBlackboardRequest normalizes custom artifact types (seo_strategy, video, spec) and todo task status before calling Agenta API", async () => {

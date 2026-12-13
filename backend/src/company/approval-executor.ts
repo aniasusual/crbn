@@ -3,6 +3,7 @@ import * as fsSync from "node:fs";
 import * as path from "node:path";
 import {
   activateAdCampaignByApproval,
+  applyAdSpendChangeByApproval,
   type StagedAdCampaignRecord,
 } from "./ads-guard";
 import {
@@ -484,6 +485,128 @@ export async function executeApprovedCompanyAction(params: {
       return {
         receipt,
         activatedCampaign: activated,
+        shouldDispatchAgentContinuation: !composioAction,
+      };
+    }
+
+    // 2a-bis. Paid Ad Campaign Spend / Budget Change (`ad_spend_change`)
+    if (act === "ad_spend_change") {
+      if (!isConnected) {
+        const updatedCampaign = await applyAdSpendChangeByApproval(projectPath, payload, {
+          providerConnected: false,
+        });
+        if (!updatedCampaign) {
+          const errMsg = "Target ad campaign not found or invalid daily_budget_usd for ad_spend_change.";
+          const receipt = dbUpsertExecutionReceipt(projectPath, {
+            approval_id: approvalId,
+            action_type: act,
+            mode: "draft_only",
+            status: "execution_failed",
+            provider: target.provider,
+            integration: target.integration,
+            summary: errMsg,
+            error: errMsg,
+            executed_at: now,
+          });
+          return {
+            receipt,
+            shouldDispatchAgentContinuation: false,
+          };
+        }
+        const receipt = dbUpsertExecutionReceipt(projectPath, {
+          approval_id: approvalId,
+          action_type: act,
+          mode: "draft_only",
+          status: "approved_ready_to_export",
+          provider: target.provider,
+          integration: target.integration,
+          launch_pack_path: updatedCampaign.launch_pack_path ?? null,
+          summary: `Updated daily budget on "${updatedCampaign.name}" to $${updatedCampaign.daily_budget_usd.toFixed(2)}/day and refreshed Launch Pack.`,
+          executed_at: now,
+        });
+        return {
+          receipt,
+          activatedCampaign: updatedCampaign,
+          shouldDispatchAgentContinuation: false,
+        };
+      }
+
+      const composioAction =
+        typeof payload.composio_action === "string" && payload.composio_action.trim()
+          ? payload.composio_action.trim()
+          : null;
+      let externalId: string | null =
+        typeof payload.external_campaign_id === "string" ? payload.external_campaign_id : null;
+      let externalUrl: string | null =
+        typeof payload.external_url === "string" ? payload.external_url : null;
+
+      if (composioAction && auth) {
+        const callRes = await proxyCompanyToolsRequest({
+          auth,
+          subPath: "/call",
+          method: "POST",
+          body: {
+            provider: target.provider,
+            integration: target.integration,
+            action: composioAction,
+            arguments: isPlainRecord(payload.arguments) ? payload.arguments : payload,
+          },
+        });
+        const isCallError =
+          callRes.status >= 400 ||
+          (isPlainRecord(callRes.data) && callRes.data.ok === false);
+        if (isCallError) {
+          const errMsg =
+            (isPlainRecord(callRes.data) &&
+              typeof callRes.data.message === "string" &&
+              callRes.data.message) ||
+            (isPlainRecord(callRes.data) &&
+              typeof callRes.data.detail === "string" &&
+              callRes.data.detail) ||
+            `HTTP ${callRes.status}`;
+          const receipt = dbUpsertExecutionReceipt(projectPath, {
+            approval_id: approvalId,
+            action_type: act,
+            mode: "live",
+            status: "execution_failed",
+            provider: target.provider,
+            integration: target.integration,
+            summary: `Failed to update ad budget on ${target.integration}: ${errMsg}`,
+            error: errMsg,
+            executed_at: now,
+          });
+          return {
+            receipt,
+            shouldDispatchAgentContinuation: false,
+          };
+        }
+        const extracted = extractExternalReceiptIds(callRes.data);
+        externalId = extracted.externalId || externalId;
+        externalUrl = extracted.externalUrl || externalUrl;
+      }
+
+      const updatedCampaign = await applyAdSpendChangeByApproval(projectPath, payload, {
+        providerConnected: true,
+        externalCampaignId: externalId,
+        externalUrl,
+      });
+      const receipt = dbUpsertExecutionReceipt(projectPath, {
+        approval_id: approvalId,
+        action_type: act,
+        mode: "live",
+        status: composioAction ? "executed_live" : "dispatched_connected",
+        provider: target.provider,
+        integration: target.integration,
+        external_id: updatedCampaign?.external_campaign_id ?? externalId ?? null,
+        external_url: externalUrl,
+        summary: updatedCampaign
+          ? `Updated daily budget on "${updatedCampaign.name}" to $${updatedCampaign.daily_budget_usd.toFixed(2)}/day on ${target.integration}.`
+          : `Approved ad spend change on ${target.integration}.`,
+        executed_at: now,
+      });
+      return {
+        receipt,
+        activatedCampaign: updatedCampaign,
         shouldDispatchAgentContinuation: !composioAction,
       };
     }

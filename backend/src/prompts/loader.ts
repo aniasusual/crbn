@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 const rootCache = new Map<string, string>();
-const rawPromptCache = new Map<string, string>();
+const rawPromptCache = new Map<string, { mtimeMs: number; content: string }>();
 export function resolveBackendResourceRoot(subdir: "prompts" | "skills"): string {
   const cached = rootCache.get(subdir);
   if (cached) return cached;
@@ -39,16 +39,18 @@ export function getSkillsRoot(): string {
 
 export function readPromptAsset(relPath: string): string {
   const normalized = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
-  const cached = rawPromptCache.get(normalized);
-  if (cached !== undefined) return cached;
-
   const root = getPromptsRoot();
   const absPath = path.resolve(root, normalized);
   if (!absPath.startsWith(root + path.sep)) {
     throw new Error(`Prompt path escapes prompts root: ${relPath}`);
   }
+  const mtimeMs = fs.statSync(absPath).mtimeMs;
+  const cached = rawPromptCache.get(normalized);
+  if (cached !== undefined && cached.mtimeMs === mtimeMs) {
+    return cached.content;
+  }
   const content = fs.readFileSync(absPath, "utf-8");
-  rawPromptCache.set(normalized, content);
+  rawPromptCache.set(normalized, { mtimeMs, content });
   return content;
 }
 

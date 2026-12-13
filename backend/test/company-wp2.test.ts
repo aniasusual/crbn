@@ -12,7 +12,6 @@ import {
   extractProductTruth,
   invalidateDeploymentProbeCache,
   probeDeploymentUrl,
-  validateAgainstProductTruth,
 } from "../src/company/product-truth";
 import {
   resolvePreviewCaptureTarget,
@@ -220,28 +219,6 @@ describe("WP2: PRODUCT_TRUTH, Minute-0 Capture, Uncapped Delta Sync, Screenshots
     expect(truth.recent_commits[0]?.message).toBe("feat: add 2-way SMS confirmation and pricing tiers");
     expect(truth.release_state.unreleased_commit_count).toBeGreaterThanOrEqual(1);
 
-    // Anti-slop validator catches slop words & unverified pricing while accepting clean product copy
-    const badCheck = validateAgainstProductTruth(
-      "Unlock a revolutionary seamless dental platform starting at $199/mo!",
-      truth
-    );
-    expect(badCheck.valid).toBe(false);
-    expect(badCheck.violations.some((v) => v.gate === "banned_slop")).toBe(true);
-    expect(badCheck.violations.some((v) => v.gate === "unverified_pricing")).toBe(true);
-
-    const goodCheck = validateAgainstProductTruth(
-      "ChairPulse fills empty dental chairs automatically starting at $49/chair/mo.",
-      truth
-    );
-    expect(goodCheck.valid).toBe(true);
-
-    // Stage guard blocks launch claims in idea_only stage
-    const ideaGuard = validateAgainstProductTruth(
-      "ChairPulse is now live — try it today!",
-      { ...truth, stage: "idea_only" }
-    );
-    expect(ideaGuard.valid).toBe(false);
-    expect(ideaGuard.violations.some((v) => v.gate === "stage_guard")).toBe(true);
   });
 
   test("probes live deployment URL (live, auth_protected, unreachable) and selects preview capture target cleanly", async () => {

@@ -2,36 +2,12 @@ import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import {
-  BANNED_SLOP_PHRASES,
-  validateAgainstProductTruth,
-  type ProductTruth,
-} from "./product-truth";
-import { buildProjectContextBundle } from "./project-context";
+  assertNoSymlinkChain,
+  awaitInFlightWorkspaceFileProducers,
+} from "./local-workspace-executor";
+import type { ProductTruth } from "./product-truth";
 import { listSavedTeardownRuns, loadSavedTeardownRun } from "./rem/index";
 import { isObjectRecord, type EvidenceBundle } from "./rem/types";
-
-const REQUIRED_TEARDOWN_SECTIONS = [
-  "TL;DR",
-  "Channel scorecard",
-  "The engine",
-  "Paid",
-  "Organic social",
-  "SEO",
-  "Founders",
-  "Reddit",
-  "Funnel",
-  "Steal this playbook",
-  "Unknowns",
-] as const;
-
-const INVENTED_AD_SPEND_RE =
-  /\$\s?\d[\d,.]*\s?(?:k|m|thousand|million)?\s*(?:\/\s?(?:mo|month|day|wk|week|yr|year))?\s*(?:in|of|on|per month in)?\s*(?:paid\s+)?ad\s+spend\b/gi;
-
-const AI_CONTRAST_TELL_RE =
-  /\bit(?:'s| is) not (?:just |about )?[^.!?\n]{2,50},\s*it(?:'s| is)\b/i;
-
-const RAW_UUID_IN_PROSE_RE =
-  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
 
 export interface TeardownValidationCheck {
   name: string;
@@ -45,18 +21,6 @@ export interface TeardownValidationResult {
   checks: TeardownValidationCheck[];
 }
 
-function extractMarkdownSectionBody(markdown: string, headingNeedle: string): string {
-  const lines = markdown.split(/\r?\n/);
-  const lowerNeedle = headingNeedle.toLowerCase();
-  const startIdx = lines.findIndex(
-    (l) => /^#{1,3}\s/.test(l) && l.toLowerCase().includes(lowerNeedle)
-  );
-  if (startIdx < 0) return "";
-  const rest = lines.slice(startIdx + 1);
-  const nextHeadingOffset = rest.findIndex((l) => /^#{1,2}\s/.test(l));
-  return (nextHeadingOffset < 0 ? rest : rest.slice(0, nextHeadingOffset)).join("\n");
-}
-
 export function extractCitedEvidenceIds(text: string): string[] {
   const matches = [...text.matchAll(/\[(E\d+(?:\s*,\s*E\d+)*)\]/g)];
   const ids = matches.flatMap((m) => m[1]!.split(/\s*,\s*/).map((s) => s.trim()));
@@ -64,78 +28,35 @@ export function extractCitedEvidenceIds(text: string): string[] {
 }
 
 /**
- * Deterministic 6-check validator for competitor marketing teardown reports (`REM` contract).
+ * Referential-integrity validator for evidence-backed teardown reports:
+ * verifies non-empty content and ensures every cited `[E#]` ID resolves
+ * to an actual evidence record in the saved `EvidenceBundle`.
  */
 export function validateCompetitorTeardownMarkdown(
   markdown: string,
   bundle: Pick<EvidenceBundle, "evidence" | "unknowns">
 ): TeardownValidationResult {
+  const trimmed = String(markdown || "").trim();
   const validIds = new Set(bundle.evidence.map((e) => e.id));
-  const cited = extractCitedEvidenceIds(markdown);
+  const cited = extractCitedEvidenceIds(trimmed);
   const dangling = cited.filter((id) => !validIds.has(id));
-
-  const headings = [...markdown.matchAll(/^#{1,3}\s+(.+)$/gm)].map((m) =>
-    m[1]!.toLowerCase()
-  );
-  const missingSections = REQUIRED_TEARDOWN_SECTIONS.filter(
-    (sec) => !headings.some((h) => h.includes(sec.toLowerCase()))
-  );
-
-  const playbookBody = extractMarkdownSectionBody(markdown, "steal this playbook");
-  const playbookSteps = playbookBody.split(/\r?\n/).filter((l) => /^\s*\d+\./.test(l));
-  const groundedSteps = playbookSteps.filter((l) => /\[E\d+/.test(l));
-
-  const tldrBody = extractMarkdownSectionBody(markdown, "tl;dr");
-  const tldrBullets = tldrBody.split(/\r?\n/).filter((l) => /^\s*[-*]/.test(l));
-  const groundedTldr = tldrBullets.filter((l) => /\[E\d+/.test(l));
-
-  const spendFabrications = [...markdown.matchAll(INVENTED_AD_SPEND_RE)].map((m) => m[0]);
+  const requiresCitations = bundle.evidence.length > 0;
 
   const checks: TeardownValidationCheck[] = [
     {
+      name: "non_empty_content",
+      ok: trimmed.length > 0,
+      detail: trimmed.length > 0 ? "Teardown markdown is non-empty" : "Teardown markdown is empty",
+    },
+    {
       name: "citations_resolve",
-      ok: dangling.length === 0 && cited.length > 0,
+      ok: dangling.length === 0 && (!requiresCitations || cited.length > 0),
       detail:
         dangling.length > 0
           ? `Unknown evidence IDs cited: ${dangling.join(", ")}`
-          : cited.length === 0
-          ? "Report cites zero [E#] evidence IDs"
-          : `${cited.length} [E#] citations verified`,
-    },
-    {
-      name: "required_sections",
-      ok: missingSections.length === 0,
-      detail:
-        missingSections.length > 0
-          ? `Missing required sections: ${missingSections.join(", ")}`
-          : "All 11 required sections present",
-    },
-    {
-      name: "playbook_grounded",
-      ok:
-        playbookSteps.length >= 5 &&
-        groundedSteps.length >= Math.ceil(playbookSteps.length * 0.8),
-      detail: `${groundedSteps.length}/${playbookSteps.length} playbook steps cite [E#] (need >=5 steps and >=80% cited)`,
-    },
-    {
-      name: "tldr_grounded",
-      ok: tldrBullets.length >= 3 && groundedTldr.length === tldrBullets.length,
-      detail: `${groundedTldr.length}/${tldrBullets.length} TL;DR bullets cite [E#] (need >=3 bullets and 100% cited)`,
-    },
-    {
-      name: "no_invented_spend",
-      ok: spendFabrications.length === 0,
-      detail:
-        spendFabrications.length > 0
-          ? `Invented dollar ad spend figures prohibited: ${spendFabrications.join("; ")}`
-          : "Zero invented dollar ad spend figures",
-    },
-    {
-      name: "unknowns_reported",
-      ok:
-        bundle.unknowns.length === 0 ||
-        headings.some((h) => h.includes("unknowns")),
-      detail: `${bundle.unknowns.length} unknown channel(s) in bundle`,
+          : requiresCitations && cited.length === 0
+          ? "Bundle contains collected evidence items, but report cites zero [E#] evidence IDs"
+          : `${cited.length} [E#] citations verified against bundle`,
     },
   ];
 
@@ -148,15 +69,7 @@ export function validateCompetitorTeardownMarkdown(
 }
 
 export interface DeliverableViolation {
-  gate:
-    | "banned_slop"
-    | "ai_tell"
-    | "stage_guard"
-    | "unverified_pricing"
-    | "dangling_citation"
-    | "invented_ad_spend"
-    | "teardown_structure"
-    | "uuid_leak";
+  gate: "empty_deliverable" | "invalid_artifact_path" | "dangling_citation";
   message: string;
 }
 
@@ -166,128 +79,183 @@ export interface DeliverableValidationResult {
   fixSummary?: string;
 }
 
-const CUSTOMER_FACING_KINDS: Record<string, true> = {
-  launch_kit: true,
-  email_sequence: true,
-  ad_campaign: true,
-  seo_article: true,
-  creator_brief: true,
-  proposal: true,
-  publish_post: true,
-  publish_content: true,
-  send_campaign: true,
-  send_proposal: true,
-  launch_ad_campaign: true,
-};
+const IDENTITY_METADATA_KEYS: ReadonlySet<string> = new Set([
+  "agent_role",
+  "agent_name",
+  "artifact_kind",
+]);
 
-const RESEARCH_KINDS: Record<string, true> = {
-  research: true,
-  competitor_teardown: true,
-  social_intel_report: true,
-  competitor_matrix: true,
-  voice_of_customer: true,
-  prd: true,
-};
+const SINGLE_FILE_PATH_KEYS = [
+  "markdown_path",
+  "file_path",
+  "report_path",
+  "artifact_path",
+  "video_path",
+  "deck_path",
+  "image_path",
+  "asset_path",
+] as const;
 
-const EXEMPT_SYSTEM_KINDS: Record<string, true> = {
-  git_milestone: true,
-  live_url: true,
-  bug_reproduction: true,
-  release_notes: true,
-  demo_video: true,
-  carousel_deck: true,
-  social_graphic: true,
-  ad_creative: true,
-};
+const MULTI_FILE_PATH_KEYS = [
+  "media_files",
+  "media_paths",
+  "asset_paths",
+] as const;
 
-function collectStringsFromPayload(payload: Record<string, unknown>): string[] {
-  const textKeys = [
-    "summary",
-    "body",
-    "text",
-    "content",
-    "markdown",
-    "hook",
-    "headline",
-    "subheadline",
-    "subject",
-    "primary_text",
-    "caption",
-  ];
-  const arrayKeys = ["headlines", "primary_texts", "posts", "emails", "tweets", "hooks"];
-  const collected: string[] = [];
+function analyzeStructuredPayload(payload: Record<string, unknown>): {
+  strings: string[];
+  hasPrimitiveData: boolean;
+} {
+  const strings: string[] = [];
+  let hasPrimitiveData = false;
 
-  for (const k of textKeys) {
-    const val = payload[k];
+  const visit = (val: unknown, depth: number) => {
+    if (depth > 5 || val === null || val === undefined) return;
+    if (typeof val === "string") {
+      const clean = val.trim();
+      if (clean) {
+        strings.push(clean);
+        hasPrimitiveData = true;
+      }
+      return;
+    }
+    if (typeof val === "boolean") {
+      hasPrimitiveData = true;
+      return;
+    }
+    if (typeof val === "number" && Number.isFinite(val)) {
+      hasPrimitiveData = true;
+      return;
+    }
+    if (Array.isArray(val)) {
+      for (const item of val) visit(item, depth + 1);
+      return;
+    }
+    if (isObjectRecord(val)) {
+      for (const [k, v] of Object.entries(val)) {
+        if (IDENTITY_METADATA_KEYS.has(k)) continue;
+        visit(v, depth + 1);
+      }
+    }
+  };
+
+  visit(payload, 0);
+  return { strings, hasPrimitiveData };
+}
+
+function collectReferencedPathStrings(payload: Record<string, unknown>): string[] {
+  const rawPaths: string[] = [];
+  for (const key of SINGLE_FILE_PATH_KEYS) {
+    const val = payload[key];
     if (typeof val === "string" && val.trim()) {
-      collected.push(val);
+      rawPaths.push(val.trim());
     }
   }
-  for (const k of arrayKeys) {
-    const arr = payload[k];
-    if (Array.isArray(arr)) {
-      for (const entry of arr) {
-        if (typeof entry === "string" && entry.trim()) {
-          collected.push(entry);
-        } else if (isObjectRecord(entry)) {
-          collected.push(...collectStringsFromPayload(entry));
+  for (const key of MULTI_FILE_PATH_KEYS) {
+    const val = payload[key];
+    if (Array.isArray(val)) {
+      for (const item of val) {
+        if (typeof item === "string" && item.trim()) {
+          rawPaths.push(item.trim());
         }
       }
     }
   }
-  return collected;
+  return [...new Set(rawPaths)];
 }
 
-async function readReferencedWorkspaceMarkdown(
+async function inspectReferencedWorkspaceFiles(
   projectPath: string,
   payload: Record<string, unknown>
-): Promise<string | null> {
-  const candidates = [
-    payload.markdown_path,
-    payload.file_path,
-    payload.report_path,
-    payload.artifact_path,
-  ];
-  const relRaw = candidates.find((c): c is string => typeof c === "string" && c.trim().length > 0);
-  if (!relRaw) return null;
-
-  const normalizedRel = relRaw.trim().replace(/^agent-files\/+/, "").replace(/^\/+/, "");
-  if (!normalizedRel.endsWith(".md") || normalizedRel.includes("..")) return null;
-
+): Promise<{
+  validFileCount: number;
+  textContents: string[];
+  pathErrors: string[];
+}> {
+  const candidates = collectReferencedPathStrings(payload);
   const rootAbs = path.resolve(projectPath);
-  const targetAbs = path.resolve(rootAbs, normalizedRel);
-  if (!targetAbs.startsWith(rootAbs + path.sep) || !fsSync.existsSync(targetAbs)) {
-    return null;
-  }
-  try {
-    const stat = await fs.stat(targetAbs);
-    if (!stat.isFile() || stat.size > 512 * 1024) return null;
-    return await fs.readFile(targetAbs, "utf-8");
-  } catch {
-    return null;
-  }
-}
+  let validFileCount = 0;
+  const textContents: string[] = [];
+  const pathErrors: string[] = [];
 
-async function loadTruthIfAvailable(projectPath: string): Promise<ProductTruth | null> {
-  const candidates = [
-    path.join(projectPath, "company", "PRODUCT_TRUTH.json"),
-    path.join(projectPath, "PRODUCT_TRUTH.json"),
-  ];
-  for (const p of candidates) {
-    if (fsSync.existsSync(p)) {
-      try {
-        return JSON.parse(await fs.readFile(p, "utf-8")) as ProductTruth;
-      } catch {}
+  for (const rawCandidate of candidates) {
+    if (/^https?:\/\//i.test(rawCandidate)) {
+      continue;
+    }
+    const normalizedRel = rawCandidate.replace(/^agent-files\/+/i, "").replace(/^\/+/, "");
+    const targetAbs = path.resolve(rootAbs, normalizedRel);
+    if (
+      !normalizedRel ||
+      normalizedRel.includes("..") ||
+      (targetAbs !== rootAbs && !targetAbs.startsWith(rootAbs + path.sep))
+    ) {
+      pathErrors.push(
+        `Referenced artifact path "${rawCandidate}" resolves outside the workspace root.`
+      );
+      continue;
+    }
+
+    try {
+      await assertNoSymlinkChain(rootAbs, targetAbs);
+    } catch (err) {
+      pathErrors.push(
+        `Referenced artifact path "${normalizedRel}" traverses a symlink (${
+          err instanceof Error ? err.message : String(err)
+        }).`
+      );
+      continue;
+    }
+
+    if (!fsSync.existsSync(targetAbs)) {
+      await awaitInFlightWorkspaceFileProducers(rootAbs, 15_000);
+      if (fsSync.existsSync(targetAbs)) {
+        try {
+          await assertNoSymlinkChain(rootAbs, targetAbs);
+        } catch (err) {
+          pathErrors.push(
+            `Referenced artifact path "${normalizedRel}" traverses a symlink (${
+              err instanceof Error ? err.message : String(err)
+            }).`
+          );
+          continue;
+        }
+      }
+    }
+
+    if (!fsSync.existsSync(targetAbs)) {
+      pathErrors.push(
+        `Referenced artifact file "${normalizedRel}" does not exist on disk. Write the file before registering the artifact.`
+      );
+      continue;
+    }
+
+    try {
+      const stat = await fs.stat(targetAbs);
+      if (!stat.isFile()) {
+        pathErrors.push(`Referenced artifact path "${normalizedRel}" is a directory, not a file.`);
+        continue;
+      }
+      if (stat.size === 0) {
+        pathErrors.push(`Referenced artifact file "${normalizedRel}" is empty (0 bytes).`);
+        continue;
+      }
+      validFileCount++;
+      if (/\.(?:md|mdx|txt|json|csv|html)$/i.test(normalizedRel) && stat.size <= 512 * 1024) {
+        textContents.push(await fs.readFile(targetAbs, "utf-8"));
+      }
+    } catch {
+      pathErrors.push(`Referenced artifact file "${normalizedRel}" could not be read on disk.`);
     }
   }
-  try {
-    const bundle = await buildProjectContextBundle(projectPath, path.basename(projectPath));
-    return bundle.productTruth;
-  } catch {
-    return null;
-  }
+
+  return { validFileCount, textContents, pathErrors };
 }
 
+/**
+ * Universal structural and referential-integrity validator for Blackboard deliverables and approvals.
+ * Enforces file existence/confinement across all artifact kinds, structured non-empty payloads,
+ * and `[E#]` referential integrity against saved teardown EvidenceBundles—never hardcoded prose word bans.
+ */
 export async function validateCompanyDeliverable(params: {
   projectPath: string;
   kind: string;
@@ -296,172 +264,90 @@ export async function validateCompanyDeliverable(params: {
   productTruth?: ProductTruth | null;
 }): Promise<DeliverableValidationResult> {
   const normKind = params.kind.trim().toLowerCase();
-  if (Object.hasOwn(EXEMPT_SYSTEM_KINDS, normKind)) {
-    return { valid: true, violations: [] };
-  }
-
   const payload = params.payload ?? {};
   const semanticKind =
     typeof payload.artifact_kind === "string" && payload.artifact_kind.trim()
       ? payload.artifact_kind.trim().toLowerCase()
       : normKind;
 
-  if (Object.hasOwn(EXEMPT_SYSTEM_KINDS, semanticKind)) {
-    return { valid: true, violations: [] };
+  const violations: DeliverableViolation[] = [];
+  const fileInspection = await inspectReferencedWorkspaceFiles(params.projectPath, payload);
+  for (const pathErr of fileInspection.pathErrors) {
+    violations.push({
+      gate: "invalid_artifact_path",
+      message: pathErr,
+    });
   }
 
-  const isCustomerFacing = Object.hasOwn(CUSTOMER_FACING_KINDS, semanticKind);
-  const isResearch = Object.hasOwn(RESEARCH_KINDS, semanticKind);
-  if (!isCustomerFacing && !isResearch) {
-    return { valid: true, violations: [] };
+  const { strings: inlineStrings, hasPrimitiveData } = analyzeStructuredPayload(payload);
+  const hasAnyContent =
+    hasPrimitiveData ||
+    fileInspection.validFileCount > 0 ||
+    fileInspection.textContents.some((t) => t.trim().length > 0);
+
+  if (!hasAnyContent) {
+    violations.push({
+      gate: "empty_deliverable",
+      message: `Deliverable payload for "${semanticKind}" contains no content or valid artifact file.`,
+    });
   }
 
-  const linkedMarkdown = await readReferencedWorkspaceMarkdown(params.projectPath, payload);
-  const inlineParts = [
+  // Referential integrity on `[E#]` evidence citations when bound to a teardown bundle
+  const combinedText = [
     typeof params.title === "string" ? params.title : "",
-    ...collectStringsFromPayload(payload),
-  ].filter(Boolean);
-  const combinedProse = [inlineParts.join("\n"), linkedMarkdown ?? ""]
+    ...inlineStrings,
+    ...fileInspection.textContents,
+  ]
     .filter(Boolean)
     .join("\n\n");
 
-  if (!combinedProse.trim()) {
-    return { valid: true, violations: [] };
-  }
+  const citedIds = extractCitedEvidenceIds(combinedText);
+  const explicitRunId =
+    (typeof payload.runId === "string" && payload.runId.trim()) ||
+    (typeof payload.run_id === "string" && payload.run_id.trim()) ||
+    "";
+  const domainRef =
+    (typeof payload.competitor_domain === "string" && payload.competitor_domain.trim()) ||
+    (typeof payload.domain === "string" && payload.domain.trim()) ||
+    "";
+  const isTeardownKind = semanticKind === "competitor_teardown";
 
-  const violations: DeliverableViolation[] = [];
-
-  // 1. Customer-facing deliverables: full ProductTruth + Stage + Pricing + AI-Tell + UUID-leak gate
-  if (isCustomerFacing) {
-    const truth = params.productTruth ?? (await loadTruthIfAvailable(params.projectPath));
-    if (truth) {
-      const truthCheck = validateAgainstProductTruth(combinedProse, truth);
-      for (const v of truthCheck.violations) {
-        // Allow competitor comparison copy to mention rival prices if explicitly framed with `vs` or `[E#]`
-        if (
-          v.gate === "unverified_pricing" &&
-          (/\bvs\.?\b|competitor|alternative|\[E\d+\]/i.test(combinedProse))
-        ) {
-          continue;
-        }
-        violations.push({
-          gate: v.gate,
-          message: v.message,
-        });
-      }
-    } else {
-      for (const phrase of BANNED_SLOP_PHRASES) {
-        const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const m = combinedProse.match(new RegExp(`\\b${escaped}\\b`, "i"));
-        if (m) {
-          violations.push({
-            gate: "banned_slop",
-            message: `Remove generic AI filler phrase "${m[0]}". Use concrete product language.`,
-          });
-        }
-      }
+  if (explicitRunId || isTeardownKind || (citedIds.length > 0 && domainRef)) {
+    const lookupKey = explicitRunId || domainRef;
+    let bundle: EvidenceBundle | null = null;
+    if (lookupKey) {
+      bundle = await loadSavedTeardownRun(params.projectPath, lookupKey);
+    }
+    if (!bundle && !explicitRunId && isTeardownKind) {
+      const allRuns = await listSavedTeardownRuns(params.projectPath);
+      bundle = allRuns[0] ?? null;
     }
 
-    const contrastMatch = combinedProse.match(AI_CONTRAST_TELL_RE);
-    if (contrastMatch) {
-      violations.push({
-        gate: "ai_tell",
-        message: `Remove AI contrast-reveal cliché ("${contrastMatch[0]}"); state the concrete capability directly.`,
-      });
-    }
-
-    const uuidMatch = combinedProse.match(RAW_UUID_IN_PROSE_RE);
-    if (uuidMatch) {
-      violations.push({
-        gate: "uuid_leak",
-        message: `Remove raw internal UUID "${uuidMatch[0]}" from customer-facing copy.`,
-      });
-    }
-  }
-
-  // 2. Research & Teardown deliverables: Banned Slop + Zero Invented Ad Spend + [E#] Citation Resolution
-  if (isResearch) {
-    for (const phrase of BANNED_SLOP_PHRASES) {
-      const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const m = combinedProse.match(new RegExp(`\\b${escaped}\\b`, "i"));
-      if (m) {
-        violations.push({
-          gate: "banned_slop",
-          message: `Remove generic AI filler phrase "${m[0]}" from research deliverable.`,
-        });
-      }
-    }
-
-    const spendHits = [...combinedProse.matchAll(INVENTED_AD_SPEND_RE)].map((m) => m[0]);
-    if (spendHits.length > 0) {
-      violations.push({
-        gate: "invented_ad_spend",
-        message: `Do not invent dollar competitor ad-spend figures (${spendHits.join(
-          "; "
-        )}). Cite spend proxies such as active ad count and 60+ day running longevity instead.`,
-      });
-    }
-
-    const citedIds = extractCitedEvidenceIds(combinedProse);
-    const runRef =
-      (typeof payload.runId === "string" && payload.runId.trim()) ||
-      (typeof payload.run_id === "string" && payload.run_id.trim()) ||
-      (typeof payload.competitor_domain === "string" && payload.competitor_domain.trim()) ||
-      (typeof payload.domain === "string" && payload.domain.trim()) ||
-      "";
-
-    if (citedIds.length > 0 || semanticKind === "competitor_teardown" || runRef) {
-      let bundle: EvidenceBundle | null = null;
-      if (runRef) {
-        bundle = await loadSavedTeardownRun(params.projectPath, runRef);
-      }
-      if (!bundle) {
-        const allRuns = await listSavedTeardownRuns(params.projectPath);
-        bundle = allRuns[0] ?? null;
-      }
-
-      if (bundle) {
-        const validSet = new Set(bundle.evidence.map((e) => e.id));
-        const dangling = citedIds.filter((id) => !validSet.has(id));
-        if (dangling.length > 0) {
-          violations.push({
-            gate: "dangling_citation",
-            message: `Dangling evidence citation(s) ${dangling
-              .map((d) => `[${d}]`)
-              .join(", ")} do not exist in teardown run '${bundle.runId}' (valid range: E1..E${
-              bundle.evidence.length
-            }).`,
-          });
-        }
-
-        const isFullTeardownDoc =
-          semanticKind === "competitor_teardown" ||
-          Boolean(
-            linkedMarkdown &&
-              /^#\s+How\s+.+\s+Gets\s+Customers/im.test(linkedMarkdown)
-          );
-        if (isFullTeardownDoc && linkedMarkdown) {
-          const tdCheck = validateCompetitorTeardownMarkdown(linkedMarkdown, bundle);
-          for (const check of tdCheck.checks) {
-            if (!check.ok && check.name !== "citations_resolve" && check.name !== "no_invented_spend") {
-              violations.push({
-                gate: "teardown_structure",
-                message: `Competitor teardown failed '${check.name}': ${check.detail}`,
-              });
-            }
-          }
-        }
-      } else if (citedIds.length > 0) {
+    if (bundle) {
+      const validSet = new Set(bundle.evidence.map((e) => e.id));
+      const dangling = citedIds.filter((id) => !validSet.has(id));
+      if (dangling.length > 0) {
         violations.push({
           gate: "dangling_citation",
-          message: `Deliverable cites ${citedIds
+          message: `Dangling evidence citation(s) ${dangling
             .map((d) => `[${d}]`)
-            .join(", ")}, but no saved crbn_research(source='teardown') run exists in this workspace. Run crbn_research teardown first.`,
+            .join(", ")} do not exist in teardown run '${bundle.runId}' (valid IDs: E1..E${
+            bundle.evidence.length
+          }).`,
+        });
+      } else if ((isTeardownKind || Boolean(explicitRunId)) && bundle.evidence.length > 0 && citedIds.length === 0) {
+        violations.push({
+          gate: "dangling_citation",
+          message: `Teardown run '${bundle.runId}' contains ${bundle.evidence.length} collected evidence item(s), but deliverable cites zero [E#] evidence IDs.`,
         });
       }
+    } else if (explicitRunId) {
+      violations.push({
+        gate: "dangling_citation",
+        message: `Deliverable references teardown run "${explicitRunId}", which does not exist in this workspace.`,
+      });
     }
   }
-
   if (violations.length === 0) {
     return { valid: true, violations: [] };
   }

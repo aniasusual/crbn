@@ -207,3 +207,163 @@
   height: 7px;
   background: var(--app-popover-bg);
 }
+
+/* ==========================================================================
+   Locked Department Overlay & Preview Popup
+   ========================================================================== */
+
+.dept-dock-item--locked .dept-squircle {
+  opacity: 0.62;
+  filter: saturate(0.72) drop-shadow(0 2px 4px rgba(0, 0, 0, 0.14));
+  transition: opacity 140ms ease, filter 140ms ease;
+}
+
+.dept-dock-item--locked:hover .dept-squircle {
+  opacity: 0.88;
+  filter: saturate(0.92) drop-shadow(0 4px 8px rgba(0, 0, 0, 0.2));
+}
+
+.dept-dock-item__lock-badge {
+  position: absolute;
+  bottom: -2px;
+  right: -3px;
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  background: var(--app-popover-bg);
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 16;
+  pointer-events: none;
+}
+
+.dept-lock-pop {
+  position: fixed;
+  z-index: 9999;
+  width: 288px;
+  padding: 13px;
+  border: none;
+  border-radius: 15px;
+  box-shadow: none;
+  background: var(--app-popover-bg);
+  backdrop-filter: blur(32px) saturate(190%);
+  -webkit-backdrop-filter: blur(32px) saturate(190%);
+  color: var(--ink);
+  font-family: var(--font-sans, 'Plus Jakarta Sans', -apple-system, sans-serif);
+  box-sizing: border-box;
+  animation: deptLockPopIn 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes deptLockPopIn {
+  from {
+    opacity: 0;
+    transform: translateX(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+.dept-lock-pop__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 9px;
+}
+
+.dept-lock-pop__titles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.dept-lock-pop__title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.dept-lock-pop__title {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+
+.dept-lock-pop__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 6.5px;
+  border-radius: 999px;
+  background: var(--app-surface-card);
+  color: var(--ink-3);
+  font-size: 10px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.dept-lock-pop__lead {
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dept-lock-pop__desc {
+  margin: 0 0 10px 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+
+.dept-lock-pop__specs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 11px;
+}
+
+.dept-lock-pop__spec-chip {
+  padding: 2.5px 7px;
+  border-radius: 6px;
+  background: var(--app-surface);
+  color: var(--ink-2);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.dept-lock-pop__footer {
+  display: flex;
+}
+
+.dept-lock-pop__cta {
+  width: 100%;
+  height: 30px;
+  border: none;
+  border-radius: 8px;
+  background: var(--app-cta-bg);
+  color: var(--app-cta-fg);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, opacity 0.14s ease;
+}
+
+.dept-lock-pop__cta:hover:not(:disabled) {
+  background: var(--app-cta-hover);
+}
+
+.dept-lock-pop__cta:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

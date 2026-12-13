@@ -10,13 +10,24 @@ services:
       CRBN_GATEWAY_PORT: "8090"
       CRBN_GATEWAY_DATA_DIR: "/data"
       CRBN_GATEWAY_ADMIN_KEY: "${CRBN_GATEWAY_ADMIN_KEY:-}"
+      CRBN_GATEWAY_AGENTA_INTERNAL_URL: "${CRBN_GATEWAY_AGENTA_INTERNAL_URL:-http://api:8000}"
+      CRBN_PLATFORM_GEMINI_API_KEY: "${CRBN_PLATFORM_GEMINI_API_KEY:-}"
     ports:
       - "127.0.0.1:${CRBN_GATEWAY_PORT:-8090}:8090"
     volumes:
       - crbn-gateway-data:/data
     networks:
       - agenta-network
-
+    labels:
+      - "traefik.enable=${CRBN_GATEWAY_TRAEFIK_ENABLE:-false}"
+      - "traefik.crbn.gateway=true"
+      - "traefik.http.routers.crbn-gateway.rule=Host(`${CRBN_GATEWAY_DOMAIN:-gateway.80degreeslabs.com}`)"
+      - "traefik.http.routers.crbn-gateway.priority=2500"
+      - "traefik.http.routers.crbn-gateway.entrypoints=${CRBN_GATEWAY_TRAEFIK_ENTRYPOINTS:-web,web-secure}"
+      - "traefik.http.routers.crbn-gateway.tls=${CRBN_GATEWAY_TRAEFIK_TLS:-true}"
+      - "traefik.http.routers.crbn-gateway.tls.certresolver=myResolver"
+      - "traefik.http.services.crbn-gateway.loadbalancer.server.port=8090"
+      - "traefik.http.routers.crbn-gateway.service=crbn-gateway"
 volumes:
   crbn-gateway-data:
 

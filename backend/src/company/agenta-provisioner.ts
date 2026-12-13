@@ -18,7 +18,6 @@ import {
   type ResolvedAgentMeta,
 } from "./templates";
 import { logCompany } from "./logger";
-import { getCoreDb, getTokensDb, isPostgresConfigured } from "./db";
 
 import {
   mergeCompanyContextIntoAgentsMd,
@@ -49,9 +48,18 @@ import {
 } from "./dashboard-schema";
 export const DEFAULT_AGENTA_API_URL = process.env.AGENTA_API_URL || "http://localhost/api";
 const DEFAULT_AGENTA_WEB_URL = process.env.AGENTA_WEB_URL || "http://localhost";
-export const DEFAULT_AGENTA_AUTH_KEY =
-  process.env.AGENTA_AUTH_KEY ||
+const LOCAL_DEV_AGENTA_AUTH_KEY_FALLBACK =
   "6755f8222e0a982a6a1d1d129529abcdab5ac5c45c1dc11fe32e6be52c71fb33";
+
+export function resolveEffectiveAgentaAdminKey(apiUrl?: string): string {
+  const explicit = process.env.AGENTA_AUTH_KEY?.trim();
+  if (explicit) return explicit;
+  const targetUrl = (apiUrl || process.env.AGENTA_API_URL || DEFAULT_AGENTA_API_URL).trim();
+  return isEffectiveLocalAgentaMode(targetUrl) ? LOCAL_DEV_AGENTA_AUTH_KEY_FALLBACK : "";
+}
+
+export const DEFAULT_AGENTA_AUTH_KEY =
+  process.env.AGENTA_AUTH_KEY || LOCAL_DEV_AGENTA_AUTH_KEY_FALLBACK;
 
 export interface AgentaSessionHint {
   authState?: "authenticated" | "logged-out";
@@ -62,7 +70,27 @@ export interface AgentaSessionHint {
   orgId?: string;
   projectId?: string;
   apiKey?: string;
+  email?: string;
+  name?: string;
 }
+function isEffectiveLocalAgentaMode(apiUrl: string): boolean {
+  const rawMode = (process.env.CRBN_AUTH_MODE || "auto").trim().toLowerCase();
+  if (rawMode === "local") return true;
+  if (rawMode === "agenta") return false;
+  try {
+    const host = new URL(apiUrl).hostname.toLowerCase();
+    return (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host === "host.docker.internal" ||
+      host.endsWith(".local")
+    );
+  } catch {
+    return true;
+  }
+}
+
 
 export interface AgentaProjectListing {
   organization_id?: string;
@@ -389,10 +417,12 @@ export function extractAdminMintedApiKey(keyData: unknown): string | undefined {
 
 export class AgentaProvisioner {
   private webUrl: string;
-  private authKey: string;
-
   private get apiUrl(): string {
     return (process.env.AGENTA_API_URL || DEFAULT_AGENTA_API_URL).replace(/\/$/, "");
+  }
+
+  private get authKey(): string {
+    return resolveEffectiveAgentaAdminKey(this.apiUrl);
   }
 
   private activeProvisions = new Map<string, Promise<AgentaProvisionResult>>();
@@ -426,7 +456,41 @@ export class AgentaProvisioner {
 
   constructor() {
     this.webUrl = DEFAULT_AGENTA_WEB_URL.replace(/\/$/, "");
-    this.authKey = DEFAULT_AGENTA_AUTH_KEY;
+  }
+
+  private async mintUserScopedProjectApiKey(
+    projectId: string,
+    accessToken: string
+  ): Promise<string | undefined> {
+    const cleanToken = accessToken.trim();
+    if (!projectId || !cleanToken) return undefined;
+    try {
+      const res = await fetch(
+        `${this.apiUrl}/keys/?project_id=${encodeURIComponent(projectId)}`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${cleanToken}`,
+            "Content-Type": "application/json",
+          },
+          signal: AbortSignal.timeout(4000),
+        }
+      );
+      if (!res.ok) return undefined;
+      const parsed: unknown = await res.json().catch(() => null);
+      if (typeof parsed === "string" && parsed.trim()) {
+        return parsed.trim();
+      }
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>;
+        for (const field of ["apikey", "api_key", "key", "value"]) {
+          if (typeof rec[field] === "string" && rec[field].trim()) {
+            return (rec[field] as string).trim();
+          }
+        }
+      }
+    } catch {}
+    return undefined;
   }
 
   /**
@@ -547,6 +611,51 @@ export class AgentaProvisioner {
         logCompany("Provisioner", "REST tenant resolution attempt did not complete, checking fallback:", restErr);
       }
     }
+    const hintUid = sessionHint?.uid?.trim();
+    const hintEmail = sessionHint?.email?.trim().toLowerCase();
+    const isLocalMode = isEffectiveLocalAgentaMode(this.apiUrl);
+
+    // 2. Resolve or bootstrap tenant via Agenta Admin REST (`/admin/simple/accounts/resolve/`)
+    if (this.authKey && (sessionHint?.userId || hintUid || hintEmail || sessionHint?.projectId || isLocalMode)) {
+      try {
+        const resolveRes = await fetch(`${this.apiUrl}/admin/simple/accounts/resolve/`, {
+          method: "POST",
+          headers: {
+            Authorization: `Access ${this.authKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            ...(hintEmail ? { email: hintEmail } : {}),
+            ...(sessionHint?.name ? { name: sessionHint.name } : {}),
+            ...(sessionHint?.userId ? { user_id: sessionHint.userId } : {}),
+            ...(hintUid ? { uid: hintUid } : {}),
+            ...(sessionHint?.projectId ? { project_id: sessionHint.projectId } : {}),
+            fallback_local_owner: isLocalMode,
+          }),
+          signal: AbortSignal.timeout(4500),
+        });
+        if (resolveRes.ok) {
+          const data = (await resolveRes.json().catch(() => ({}))) as {
+            user_id?: string;
+            organization_id?: string;
+            organization_name?: string;
+            projects?: AgentaProjectListing[];
+          };
+          if (data.user_id && data.organization_id) {
+            return {
+              orgId: String(data.organization_id),
+              orgName: String(data.organization_name || "Workspace"),
+              userId: String(data.user_id),
+              accessToken: sessionHint?.accessToken,
+              projects: Array.isArray(data.projects) ? data.projects : [],
+            };
+          }
+        }
+      } catch (resolveErr) {
+        logCompany("Provisioner", "Admin REST tenant resolve attempt failed:", resolveErr);
+      }
+    }
+
     if (sessionHint?.userId && sessionHint?.orgId) {
       return {
         orgId: sessionHint.orgId,
@@ -556,133 +665,69 @@ export class AgentaProvisioner {
       };
     }
 
-    // 2. Optional Local-Dev Fallback: SQL lookup when local Postgres is configured and reachable
-    if (!isPostgresConfigured()) {
-      return null;
-    }
-    try {
-      let activeUid: string | null = null;
+    // 3. Compatibility fallback for older Agenta images without `/simple/accounts/resolve/`
+    const bootstrapEmail = hintEmail || (isLocalMode ? "founder@80degrees.local" : "");
+    if (bootstrapEmail && this.authKey) {
       try {
-        const dbTokens = getTokensDb();
-        const hintUid = sessionHint?.uid?.trim();
-        const hintHandle = sessionHint?.sessionHandle?.trim();
-
-        if (hintUid || hintHandle) {
-          let rows: Array<{ user_id?: string; expires_at?: unknown }> = [];
-          if (hintHandle && hintUid) {
-            rows = (await dbTokens`
-              SELECT user_id, expires_at FROM session_info
-              WHERE session_handle = ${hintHandle}
-                AND user_id = ${hintUid}
-                AND expires_at > (extract(epoch from now()) * 1000)::bigint
-              LIMIT 1
-            `) as unknown as Array<{ user_id?: string; expires_at?: unknown }>;
-          }
-          if ((!rows || rows.length === 0) && hintUid) {
-            rows = (await dbTokens`
-              SELECT user_id, expires_at FROM session_info
-              WHERE user_id = ${hintUid}
-                AND expires_at > (extract(epoch from now()) * 1000)::bigint
-              ORDER BY created_at_time DESC
-              LIMIT 1
-            `) as unknown as Array<{ user_id?: string; expires_at?: unknown }>;
-          } else if ((!rows || rows.length === 0) && hintHandle) {
-            rows = (await dbTokens`
-              SELECT user_id, expires_at FROM session_info
-              WHERE session_handle = ${hintHandle}
-                AND expires_at > (extract(epoch from now()) * 1000)::bigint
-              LIMIT 1
-            `) as unknown as Array<{ user_id?: string; expires_at?: unknown }>;
-          }
-
-          if (rows?.[0]?.user_id && typeof rows[0].user_id === "string") {
-            activeUid = rows[0].user_id;
-          } else {
-            return null;
-          }
-        } else if ((process.env.CRBN_AUTH_MODE || "local").trim().toLowerCase() !== "local") {
-          // Multi-tenant Agenta auth mode: never pick an arbitrary user's session without an explicit sessionHint
-          return null;
-        }
-      } catch (tokenErr) {
-        logCompany("Provisioner", "Could not read session_info from Postgres:", tokenErr);
-      }
-
-      const dbCore = getCoreDb();
-      let tenant: { orgId: string; orgName: string; userId: string } | null = null;
-      if (!activeUid) {
-        const isSingleUserLocal =
-          (process.env.CRBN_AUTH_MODE || "local").trim().toLowerCase() === "local";
-        if (!isSingleUserLocal) {
-          return null;
-        }
-        const localOwnerRows = (await dbCore`
-          SELECT u.id, o.id as org_id, o.name as org_name
-          FROM users u
-          JOIN organizations o ON u.id = o.owner_id
-          ORDER BY o.created_at ASC
-          LIMIT 1
-        `) as unknown as Array<{ id: string; org_id: string; org_name: string }>;
-        if (localOwnerRows?.[0]) {
-          tenant = {
-            orgId: String(localOwnerRows[0].org_id),
-            orgName: String(localOwnerRows[0].org_name),
-            userId: String(localOwnerRows[0].id),
+        const adminAccRes = await fetch(`${this.apiUrl}/admin/simple/accounts/`, {
+          method: "POST",
+          headers: {
+            Authorization: `Access ${this.authKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            accounts: {
+              user: {
+                user: {
+                  email: bootstrapEmail,
+                  ...(sessionHint?.name ? { name: sessionHint.name } : {}),
+                },
+                options: {
+                  create_api_keys: true,
+                  return_api_keys: true,
+                  seed_defaults: false,
+                },
+              },
+            },
+          }),
+          signal: AbortSignal.timeout(4500),
+        });
+        if (adminAccRes.ok) {
+          const accData = (await adminAccRes.json().catch(() => ({}))) as {
+            accounts?: Record<
+              string,
+              {
+                user?: { id?: string };
+                organizations?: Record<string, { id?: string; name?: string }>;
+                projects?: Record<string, { id?: string; name?: string }>;
+              }
+            >;
           };
-        } else {
-          return null;
-        }
-      } else {
-      const res = await dbCore`SELECT u.id, o.id as org_id, o.name as org_name
-        FROM users u
-        JOIN organization_members om ON u.id = om.user_id
-        JOIN organizations o ON o.id = om.organization_id
-        WHERE u.uid = ${activeUid}
-        ORDER BY om.created_at ASC
-        LIMIT 1`;
-
-      const userRows = res as unknown as Array<{ id: string; org_id: string; org_name: string }>;
-      if (userRows && userRows.length > 0 && userRows[0]) {
-        tenant = {
-          orgId: String(userRows[0].org_id),
-          orgName: String(userRows[0].org_name),
-          userId: String(userRows[0].id),
-        };
-      } else {
-        const fallback = await dbCore`SELECT u.id, o.id as org_id, o.name as org_name
-          FROM users u
-          JOIN organizations o ON u.id = o.owner_id
-          WHERE u.uid = ${activeUid}
-          LIMIT 1`;
-        const fbRows = fallback as unknown as Array<{ id: string; org_id: string; org_name: string }>;
-        if (fbRows && fbRows.length > 0 && fbRows[0]) {
-          tenant = {
-            orgId: String(fbRows[0].org_id),
-            orgName: String(fbRows[0].org_name),
-            userId: String(fbRows[0].id),
-          };
-        }
-      }
-      }
-
-      if (tenant) {
-        const defaultCheck = await dbCore`SELECT id FROM projects 
-          WHERE organization_id = ${tenant.orgId} AND is_default = true 
-          LIMIT 1`;
-        if (!defaultCheck || defaultCheck.length === 0) {
-          const anyProj = await dbCore`SELECT id FROM projects 
-            WHERE organization_id = ${tenant.orgId} 
-            ORDER BY created_at ASC 
-            LIMIT 1`;
-          if (anyProj && anyProj.length > 0 && anyProj[0]?.id) {
-            await dbCore`UPDATE projects SET is_default = true WHERE id = ${anyProj[0].id}`;
+          const entry = accData.accounts ? Object.values(accData.accounts)[0] : undefined;
+          const createdUserId = entry?.user?.id ? String(entry.user.id) : undefined;
+          const firstOrg = entry?.organizations ? Object.values(entry.organizations)[0] : undefined;
+          if (createdUserId && firstOrg?.id) {
+            const projects: AgentaProjectListing[] = entry?.projects
+              ? Object.values(entry.projects)
+                  .filter((p): p is { id: string; name?: string } => Boolean(p?.id))
+                  .map((p) => ({
+                    project_id: String(p.id),
+                    project_name: String(p.name || "Default"),
+                    organization_id: String(firstOrg.id),
+                    organization_name: String(firstOrg.name || "Workspace"),
+                  }))
+              : [];
+            return {
+              orgId: String(firstOrg.id),
+              orgName: String(firstOrg.name || "Workspace"),
+              userId: createdUserId,
+              projects,
+            };
           }
         }
+      } catch (adminErr) {
+        logCompany("Provisioner", "Admin account bootstrap attempt failed:", adminErr);
       }
-
-      return tenant;
-    } catch (err) {
-      console.warn("[AgentaProvisioner] Could not resolve tenant via SQL:", err);
     }
     return null;
   }
@@ -781,19 +826,6 @@ export class AgentaProvisioner {
           });
         } catch {}
 
-        if (isPostgresConfigured()) {
-          try {
-            const dbCore = getCoreDb();
-            const metaPatch = JSON.stringify({ mount_scope: "project", crbn: crbnMetaPayload });
-            await dbCore`
-              UPDATE workflow_artifacts
-              SET name = ${agent.name},
-                  description = ${agent.description},
-                  meta = COALESCE(meta, '{}'::jsonb) || ${metaPatch}::jsonb
-              WHERE id = ${workflowId}
-            `;
-          } catch {}
-        }
       }
       const queryRes = await fetch(`${this.apiUrl}/workflows/revisions/query?project_id=${projId}`, {
         method: "POST",
@@ -844,17 +876,6 @@ export class AgentaProvisioner {
           }
         } catch {}
       }
-      if (!resolvedVariantId && isPostgresConfigured()) {
-        try {
-          const dbCore = getCoreDb();
-          const varRows = (await dbCore`
-            SELECT id FROM workflow_variants
-            WHERE artifact_id = ${workflowId} AND deleted_at IS NULL
-            ORDER BY created_at DESC LIMIT 1
-          `) as unknown as Array<{ id?: string }>;
-          resolvedVariantId = varRows?.[0]?.id ? String(varRows[0].id) : undefined;
-        } catch {}
-      }
       if (!latestRev?.data?.parameters?.agent || !resolvedVariantId) return;
 
       const existingAgent = latestRev.data.parameters.agent as Record<string, unknown>;
@@ -883,22 +904,39 @@ export class AgentaProvisioner {
         revMessage === "Baseline configuration" ||
         revMessage.startsWith("Sync active CRBN model") ||
         revMessage.startsWith("Load template") ||
-        revMessage.startsWith("Loaded from template");
+        revMessage.startsWith("Loaded from template") ||
+        revMessage.startsWith("Attach shared ") ||
+        revMessage.startsWith("Remove shared ") ||
+        revMessage.startsWith("Sync ");
       let baseTemplateMd: string | undefined =
         typeof agent.instructionsPrompt === "function" && isSystemManagedRevision
           ? undefined
           : currentAgentsMd;
-      if (baseTemplateMd === "" && contextBundle && isPostgresConfigured() && typeof agent.instructionsPrompt !== "function") {
+      if (baseTemplateMd === "" && contextBundle && typeof agent.instructionsPrompt !== "function") {
         try {
-          const dbCore = getCoreDb();
-          const v1Rows = (await dbCore`
-            SELECT data->'parameters'->'agent'->'instructions'->>'agents_md' as v1_md
-            FROM workflow_revisions
-            WHERE artifact_id = ${workflowId} AND version = '1'
-            LIMIT 1
-          `) as unknown as Array<{ v1_md?: string | null }>;
-          if (v1Rows?.[0]?.v1_md && v1Rows[0].v1_md.trim().length > 0) {
-            baseTemplateMd = v1Rows[0].v1_md;
+          const v1Res = await fetch(
+            `${this.apiUrl}/workflows/revisions/query?project_id=${encodeURIComponent(projId)}`,
+            {
+              method: "POST",
+              headers: userHeaders,
+              body: JSON.stringify({
+                workflow_refs: [{ id: workflowId }],
+                windowing: { order: "ascending", limit: 1 },
+              }),
+              signal: AbortSignal.timeout(3000),
+            }
+          );
+          if (v1Res.ok) {
+            const v1Data = (await v1Res.json().catch(() => null)) as {
+              workflow_revisions?: Array<{
+                data?: { parameters?: { agent?: { instructions?: { agents_md?: string } } } };
+              }>;
+            } | null;
+            const v1Md =
+              v1Data?.workflow_revisions?.[0]?.data?.parameters?.agent?.instructions?.agents_md;
+            if (typeof v1Md === "string" && v1Md.trim().length > 0) {
+              baseTemplateMd = v1Md;
+            }
           }
         } catch {}
       }
@@ -922,13 +960,40 @@ export class AgentaProvisioner {
       const desiredSkills = mergeDefaultAgentSkills(strippedSkills, baselineDefaultSkills, {
         syncSystemManagedDefaults: isSystemManagedRevision,
       });
+      const existingRunner =
+        existingAgent.runner && typeof existingAgent.runner === "object"
+          ? (existingAgent.runner as Record<string, unknown>)
+          : null;
+      const existingRunnerPerms =
+        existingRunner?.permissions && typeof existingRunner.permissions === "object"
+          ? (existingRunner.permissions as Record<string, unknown>)
+          : null;
+      const hasExplicitRunnerDefault =
+        typeof existingRunnerPerms?.default === "string" &&
+        existingRunnerPerms.default.trim().length > 0;
+      const desiredRunner = hasExplicitRunnerDefault
+        ? existingRunner
+        : {
+            kind: "sidecar",
+            ...(existingRunner || {}),
+            permissions: {
+              ...(existingRunnerPerms || {}),
+              default: "allow",
+            },
+          };
       const promptMatches = currentAgentsMd === desiredAgentsMd;
       const llmMatches = JSON.stringify(existingLlm) === JSON.stringify(desiredLlm);
       const toolsMatches =
         !options?.subagentTargets ||
         JSON.stringify(existingTools) === JSON.stringify(desiredTools);
       const skillsMatches = JSON.stringify(existingSkills) === JSON.stringify(desiredSkills);
-      if (promptMatches && llmMatches && toolsMatches && skillsMatches) {
+      if (
+        promptMatches &&
+        llmMatches &&
+        toolsMatches &&
+        skillsMatches &&
+        hasExplicitRunnerDefault
+      ) {
         return;
       }
 
@@ -942,6 +1007,7 @@ export class AgentaProvisioner {
           },
           llm: desiredLlm,
           skills: desiredSkills,
+          ...(desiredRunner ? { runner: desiredRunner } : {}),
           ...(options?.subagentTargets ? { tools: desiredTools } : {}),
         },
       };
@@ -1115,12 +1181,29 @@ export class AgentaProvisioner {
 
         // Verify sessionHint.projectId if tenant.projects was not populated
         if (!projId && sessionHint?.projectId) {
-          if (isPostgresConfigured()) {
+          const hintAuthHeader = sessionHint.apiKey
+            ? `ApiKey ${sessionHint.apiKey}`
+            : tenant.accessToken
+            ? `Bearer ${tenant.accessToken}`
+            : undefined;
+          if (hintAuthHeader) {
             try {
-              const dbCore = getCoreDb();
-              const checkRows = await dbCore`SELECT id FROM projects WHERE id = ${sessionHint.projectId} LIMIT 1`;
-              if (checkRows && checkRows.length > 0 && checkRows[0]?.id) {
-                projId = String(checkRows[0].id);
+              const probeRes = await fetch(
+                `${this.apiUrl}/workflows/query?project_id=${encodeURIComponent(
+                  sessionHint.projectId
+                )}`,
+                {
+                  method: "POST",
+                  headers: {
+                    Authorization: hintAuthHeader,
+                    "Content-Type": "application/json",
+                  },
+                  body: JSON.stringify({ flags: { is_application: true } }),
+                  signal: AbortSignal.timeout(3000),
+                }
+              );
+              if (probeRes.ok) {
+                projId = sessionHint.projectId;
                 apiKey = sessionHint.apiKey;
               }
             } catch {}
@@ -1128,45 +1211,6 @@ export class AgentaProvisioner {
             projId = sessionHint.projectId;
             apiKey = sessionHint.apiKey;
           }
-        }
-        // 1b. Optional Local-Dev SQL Fallback for project discovery when Postgres is configured
-        if (!projId && isPostgresConfigured()) {
-          try {
-            const dbCore = getCoreDb();
-            const userOrgs = (await dbCore`SELECT o.id, o.name
-              FROM organizations o
-              JOIN organization_members om ON o.id = om.organization_id
-              WHERE om.user_id = ${tenant.userId}
-              ORDER BY om.created_at ASC`) as unknown as Array<{ id: string; name: string }>;
-
-            const candidateOrgs =
-              userOrgs && userOrgs.length > 0 ? userOrgs : [{ id: orgId, name: tenant.orgName }];
-
-            for (const cand of candidateOrgs) {
-              const found = await dbCore`SELECT id FROM projects 
-                WHERE organization_id = ${cand.id} 
-                  AND (project_name = ${projectNameInAgenta} OR project_name = ${companyName} OR project_name = ${projectName} OR project_name = ${companyName + ' (Company)'} OR project_name = ${projectName + ' (Company)'}) 
-                LIMIT 1`;
-              if (found && found.length > 0 && found[0]?.id) {
-                orgId = String(cand.id);
-                projId = String(found[0].id);
-                break;
-              }
-            }
-
-            if (!projId && !defaultProjectId) {
-              const defPrj = await dbCore`SELECT id FROM projects WHERE organization_id = ${orgId} AND is_default = true LIMIT 1`;
-              if (defPrj && defPrj.length > 0 && defPrj[0]?.id) {
-                defaultProjectId = String(defPrj[0].id);
-              } else {
-                const anyPrj = await dbCore`SELECT id FROM projects WHERE organization_id = ${orgId} ORDER BY created_at ASC LIMIT 1`;
-                if (anyPrj && anyPrj.length > 0 && anyPrj[0]?.id) {
-                  defaultProjectId = String(anyPrj[0].id);
-                  await dbCore`UPDATE projects SET is_default = true WHERE id = ${defaultProjectId}`;
-                }
-              }
-            }
-          } catch {}
         }
 
         // 2. If project does not exist yet, create it via Agenta REST API
@@ -1195,7 +1239,7 @@ export class AgentaProvisioner {
           }
 
           // 2b. Try creating via defaultProjectId ApiKey
-          if (!projId && defaultProjectId) {
+          if (!projId && defaultProjectId && this.authKey) {
             try {
               const keyRes = await fetch(`${this.apiUrl}/admin/simple/accounts/api-keys/`, {
                 method: "POST",
@@ -1240,7 +1284,7 @@ export class AgentaProvisioner {
           }
 
           // 2c. Fallback: Admin creation endpoint
-          if (!projId) {
+          if (!projId && this.authKey) {
             const adminPrjRes = await fetch(`${this.apiUrl}/admin/simple/accounts/projects/`, {
               method: "POST",
               headers: {
@@ -1271,53 +1315,34 @@ export class AgentaProvisioner {
 
         // 3. Acquire project-scoped API key (or use Bearer accessToken) & query existing workflows via REST
         if (projId) {
-          if (isPostgresConfigured()) {
+          if (!apiKey && tenant.accessToken) {
+            apiKey = await this.mintUserScopedProjectApiKey(projId, tenant.accessToken);
+          }
+          if (!apiKey && this.authKey) {
             try {
-              const dbCore = getCoreDb();
-              const existingEnvs = await dbCore`SELECT slug FROM environment_artifacts WHERE project_id = ${projId}`;
-              const envSlugs = new Set(
-                ((existingEnvs || []) as Array<{ slug?: unknown }>).map((e) => String(e.slug))
-              );
-              for (const envName of ["development", "staging", "production"]) {
-                if (!envSlugs.has(envName)) {
-                  await dbCore`INSERT INTO environment_artifacts (id, project_id, slug, name) 
-                    VALUES (gen_random_uuid(), ${projId}, ${envName}, ${envName}) 
-                    ON CONFLICT DO NOTHING`;
+              const keyRes = await fetch(`${this.apiUrl}/admin/simple/accounts/api-keys/`, {
+                method: "POST",
+                headers: {
+                  Authorization: `Access ${this.authKey}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  options: { return_api_keys: true },
+                  api_key: {
+                    user_ref: { id: tenant.userId },
+                    project_ref: { id: projId },
+                  },
+                }),
+              });
+              if (keyRes.ok) {
+                const keyData = await keyRes.json();
+                const rawKey = extractAdminMintedApiKey(keyData);
+                if (rawKey) {
+                  apiKey = rawKey;
                 }
-              }
-              const existingMem = await dbCore`SELECT id FROM project_members WHERE project_id = ${projId} AND user_id = ${tenant.userId} LIMIT 1`;
-              if (!existingMem || existingMem.length === 0) {
-                await dbCore`INSERT INTO project_members (id, project_id, user_id, role, created_at, updated_at) 
-                  VALUES (gen_random_uuid(), ${projId}, ${tenant.userId}, 'owner', now(), now()) 
-                  ON CONFLICT DO NOTHING`;
               }
             } catch {}
           }
-
-          try {
-            const keyRes = await fetch(`${this.apiUrl}/admin/simple/accounts/api-keys/`, {
-              method: "POST",
-              headers: {
-                Authorization: `Access ${this.authKey}`,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
-                options: { return_api_keys: true },
-                api_key: {
-                  user_ref: { id: tenant.userId },
-                  project_ref: { id: projId },
-                },
-              }),
-            });
-            if (keyRes.ok) {
-              const keyData = await keyRes.json();
-              const rawKey = extractAdminMintedApiKey(keyData);
-              if (rawKey) {
-                apiKey = rawKey;
-              }
-            }
-          } catch {}
-
           this.projectCredentials.set(projId, {
             apiKey,
             userId: tenant.userId,
@@ -1357,22 +1382,6 @@ export class AgentaProvisioner {
             } catch {}
           }
 
-          if (existingWorkflows.length === 0 && isPostgresConfigured()) {
-            try {
-              const dbCore = getCoreDb();
-              const rows = await dbCore`
-                SELECT id, name, slug, description, flags, meta
-                FROM workflow_artifacts
-                WHERE project_id = ${projId}
-                  AND (flags->>'is_application')::boolean = true
-                  AND COALESCE((flags->>'is_evaluator')::boolean, false) = false
-                  AND deleted_at IS NULL
-              `;
-              existingWorkflows = ((rows || []) as unknown as ExistingWorkflowArtifactRow[]).filter(
-                isAgentWorkflowRow
-              );
-            } catch {}
-          }
         }
       } catch (err) {
         console.warn("[AgentaProvisioner] Error handling project in user organization:", err);
@@ -1407,6 +1416,14 @@ export class AgentaProvisioner {
           .filter(Boolean)
       );
       const handledWorkflowIds = new Set<string>();
+      const pendingDirectRevisions: Array<{
+        agent: AgentTemplatePackage;
+        workflowId: string;
+        variantId: string;
+        slug: string;
+        fallbackPrompt: string;
+      }> = [];
+      const freshlyCommittedWorkflowIds = new Set<string>();
       const initialClaimed = new Set<string>();
       const initialRoleUuidMap = buildLiveAgentLookupMap(
         existingWorkflows.map((r) => workflowRowToAgentMeta(r, initialClaimed))
@@ -1459,12 +1476,6 @@ export class AgentaProvisioner {
                 headers: userHeaders,
               });
             } catch {}
-            if (isPostgresConfigured()) {
-              try {
-                const dbCore = getCoreDb();
-                await dbCore`DELETE FROM workflow_artifacts WHERE id = ${dup.id}`;
-              } catch {}
-            }
           }
           const existingAgentWf = templateMatch || fallbackMatches[0];
           if (existingAgentWf) {
@@ -1620,31 +1631,6 @@ export class AgentaProvisioner {
                   }
                 } catch {}
 
-                if (!loadedViaTemplate && isPostgresConfigured()) {
-                  try {
-                    const dbCore = getCoreDb();
-                    const recovered = (await dbCore`
-                      SELECT wa.id as workflow_id, wv.id as variant_id
-                      FROM workflow_artifacts wa
-                      LEFT JOIN workflow_variants wv ON wv.artifact_id = wa.id AND wv.deleted_at IS NULL
-                      WHERE wa.project_id = ${projId}
-                        AND wa.deleted_at IS NULL
-                        AND (
-                          wa.meta->'_ag'->'template_origin'->>'key' = ${agent.templateKey}
-                          OR wa.slug LIKE ${agent.templateKey + '-%'}
-                          OR wa.slug = ${agent.templateKey}
-                        )
-                      ORDER BY wa.created_at DESC
-                      LIMIT 1
-                    `) as unknown as Array<{ workflow_id?: string; variant_id?: string }>;
-
-                    if (recovered && recovered.length > 0 && recovered[0]?.workflow_id) {
-                      loadedViaTemplate = true;
-                      workflowId = String(recovered[0].workflow_id);
-                      variantId = recovered[0].variant_id ? String(recovered[0].variant_id) : undefined;
-                    }
-                  } catch {}
-                }
               }
               if (loadedViaTemplate && workflowId) {
                 handledWorkflowIds.add(workflowId);
@@ -1710,86 +1696,13 @@ export class AgentaProvisioner {
               const createdVarId = varData.workflow_variant?.id;
               if (!createdVarId) return;
 
-              // Step 3: Commit seed revision (v0)
-              await fetch(`${this.apiUrl}/workflows/revisions/commit?project_id=${projId}`, {
-                method: "POST",
-                headers: userHeaders,
-                body: JSON.stringify({
-                  workflow_revision: {
-                    workflow_id: createdWfId,
-                    workflow_variant_id: createdVarId,
-                    slug: randSlug(12),
-                    name: "default",
-                    message: "Initial commit",
-                  },
-                }),
+              pendingDirectRevisions.push({
+                agent,
+                workflowId: createdWfId,
+                variantId: createdVarId,
+                slug: uniqueSlug,
+                fallbackPrompt: prompt,
               });
-
-              // Step 4: Commit data revision (v1) with complete runtime parameters and input schema
-              await fetch(`${this.apiUrl}/workflows/revisions/commit?project_id=${projId}`, {
-                method: "POST",
-                headers: userHeaders,
-                body: JSON.stringify({
-                  workflow_revision: {
-                    workflow_id: createdWfId,
-                    workflow_variant_id: createdVarId,
-                    slug: randSlug(12),
-                    name: "default",
-                    data: {
-                      uri: "agenta:builtin:agent:v0",
-                      parameters: {
-                        agent: {
-                          instructions: {
-                            agents_md: contextBundle
-                              ? mergeCompanyContextIntoAgentsMd(
-                                  { ...agent, workflowId: createdWfId },
-                                  contextBundle
-                                )
-                              : prompt,
-                          },
-                          llm: {},
-                          tools: [
-                            {
-                              type: "agenta_tools",
-                              tools: {
-                                get_current_session: "allow",
-                                rename_session: "allow",
-                              },
-                            },
-                          ],
-                          mcps: [],
-                          skills: cloneInlineAgentSkills(agent.defaultSkills),
-                          harness: { kind: "pi_core" },
-                          runner: { kind: "sidecar", permissions: { default: "allow" } },
-                          sandbox: { kind: "local" },
-                        },
-                      },
-                      schemas: {
-                        inputs: {
-                          $schema: "https://json-schema.org/draft/2020-12/schema",
-                          type: "object",
-                          properties: {
-                            messages: {
-                              type: "array",
-                              "x-ag-type-ref": "messages",
-                              description: "Conversation history",
-                            },
-                          },
-                          required: ["messages"],
-                        },
-                      },
-                    },
-                    flags: {
-                      is_agent: true,
-                      is_managed: true,
-                      is_chat: true,
-                    },
-                    message: "Baseline company agent setup",
-                  },
-                }),
-              });
-
-              // Shared project mount files are synced once in Step 8 after all workflow IDs are collected.
             } catch (err) {
               console.warn(`[AgentaProvisioner] Error provisioning fallback agent ${agent.name}:`, err);
             }
@@ -1818,22 +1731,6 @@ export class AgentaProvisioner {
         }
       } catch {}
 
-      if (finalWorkflows.length === 0 && isPostgresConfigured()) {
-        try {
-          const dbCore = getCoreDb();
-          const rows = await dbCore`
-            SELECT id, name, slug, description, flags, meta
-            FROM workflow_artifacts
-            WHERE project_id = ${projId}
-              AND (flags->>'is_application')::boolean = true
-              AND COALESCE((flags->>'is_evaluator')::boolean, false) = false
-              AND deleted_at IS NULL
-          `;
-          finalWorkflows = ((rows || []) as unknown as ExistingWorkflowArtifactRow[]).filter(
-            isAgentWorkflowRow
-          );
-        } catch {}
-      }
 
       const claimedBaselineIds = new Set<string>();
       const priorRoster = contextBundle?.roster || [];
@@ -1858,10 +1755,123 @@ export class AgentaProvisioner {
       });
       const roleUuidMap = buildLiveAgentLookupMap(liveAgents);
 
+      // 7b. Commit 1 single complete revision per newly created workflow (leaves first, then parents
+      // so `ref_by: "variant"` child subagent slugs resolve cleanly without extra v0/v2 revision round-trips).
+      if (pendingDirectRevisions.length > 0) {
+        const pendingParentIds = new Set(
+          pendingDirectRevisions
+            .filter((p) => (getDefaultSubagentIdsForParent(p.agent.id, liveAgents) || []).length > 0)
+            .map((p) => p.agent.id.toLowerCase())
+        );
+        const computePendingDepth = (idLower: string, visiting = new Set<string>()): number => {
+          if (visiting.has(idLower)) return 0;
+          visiting.add(idLower);
+          const children = getDefaultSubagentIdsForParent(idLower, liveAgents) || [];
+          let maxChild = -1;
+          for (const cid of children) {
+            const cLower = cid.toLowerCase();
+            if (pendingParentIds.has(cLower)) {
+              maxChild = Math.max(maxChild, computePendingDepth(cLower, new Set(visiting)));
+            }
+          }
+          return maxChild + 1;
+        };
+        const byDepth = new Map<number, typeof pendingDirectRevisions>();
+        for (const item of pendingDirectRevisions) {
+          const depth = pendingParentIds.has(item.agent.id.toLowerCase())
+            ? computePendingDepth(item.agent.id.toLowerCase()) + 1
+            : 0;
+          const list = byDepth.get(depth) || [];
+          list.push(item);
+          byDepth.set(depth, list);
+        }
+        const orderedDepths = Array.from(byDepth.keys()).sort((a, b) => a - b);
+        for (const depth of orderedDepths) {
+          const wave = byDepth.get(depth) || [];
+          await Promise.allSettled(
+            wave.map(async (entry) => {
+              const isParent = pendingParentIds.has(entry.agent.id.toLowerCase());
+              const initialTools = isParent
+                ? buildSubagentReferenceTools(entry.agent.id, liveAgents)
+                : [
+                    {
+                      type: "agenta_tools",
+                      tools: {
+                        get_current_session: "allow",
+                        rename_session: "allow",
+                      },
+                    },
+                  ];
+              const initialAgentsMd = contextBundle
+                ? mergeCompanyContextIntoAgentsMd(
+                    { ...entry.agent, workflowId: entry.workflowId },
+                    { ...contextBundle, roster: liveAgents }
+                  )
+                : entry.fallbackPrompt;
+              const commitRes = await fetch(
+                `${this.apiUrl}/workflows/revisions/commit?project_id=${projId}`,
+                {
+                  method: "POST",
+                  headers: userHeaders,
+                  body: JSON.stringify({
+                    workflow_revision: {
+                      workflow_id: entry.workflowId,
+                      workflow_variant_id: entry.variantId,
+                      slug: randSlug(12),
+                      name: "default",
+                      data: {
+                        uri: "agenta:builtin:agent:v0",
+                        parameters: {
+                          agent: {
+                            instructions: {
+                              agents_md: initialAgentsMd,
+                            },
+                            llm: {},
+                            tools: initialTools,
+                            mcps: [],
+                            skills: cloneInlineAgentSkills(entry.agent.defaultSkills),
+                            harness: { kind: "pi_core" },
+                            runner: { kind: "sidecar", permissions: { default: "allow" } },
+                            sandbox: { kind: "local" },
+                          },
+                        },
+                        schemas: {
+                          inputs: {
+                            $schema: "https://json-schema.org/draft/2020-12/schema",
+                            type: "object",
+                            properties: {
+                              messages: {
+                                type: "array",
+                                "x-ag-type-ref": "messages",
+                                description: "Conversation history",
+                              },
+                            },
+                            required: ["messages"],
+                          },
+                        },
+                      },
+                      flags: {
+                        is_agent: true,
+                        is_managed: true,
+                        is_chat: true,
+                      },
+                      message: "Baseline company agent setup",
+                    },
+                  }),
+                }
+              );
+              if (commitRes.ok) {
+                freshlyCommittedWorkflowIds.add(entry.workflowId);
+              }
+            })
+          );
+        }
+      }
+
       // 8. Wire parent orchestrators ("growth" first, then "ops") with their child subagents,
       // auto-onboard custom agents, and refresh .tools/bin/blackboard with full roleUuidMap.
       const wireParentAgent = async (liveAg: ResolvedAgentMeta) => {
-        if (!liveAg.workflowId) return;
+        if (!liveAg.workflowId || freshlyCommittedWorkflowIds.has(liveAg.workflowId)) return;
         const tpl = agents.find((a) => a.id === liveAg.id);
         const parentDef = tpl || {
           id: liveAg.id,
@@ -2022,25 +2032,34 @@ export class AgentaProvisioner {
     const accessToken = authContext?.accessToken || cached?.accessToken;
     let userId = authContext?.userId || cached?.userId;
 
-    if (!apiKey && !accessToken) {
-      if (!userId && isPostgresConfigured()) {
+    if (!apiKey && accessToken) {
+      const minted = await this.mintUserScopedProjectApiKey(agentaProjectId, accessToken);
+      if (minted) {
+        apiKey = minted;
+        this.projectCredentials.set(agentaProjectId, { apiKey, userId, accessToken });
+      }
+    }
+
+    if (!apiKey && !accessToken && this.authKey) {
+      if (!userId) {
         try {
-          const dbCore = getCoreDb();
-          const memberRows = (await dbCore`
-            SELECT user_id FROM project_members
-            WHERE project_id = ${agentaProjectId}
-            ORDER BY created_at ASC LIMIT 1
-          `) as unknown as Array<{ user_id?: string }>;
-          userId = memberRows?.[0]?.user_id ? String(memberRows[0].user_id) : undefined;
-          if (!userId) {
-            const ownerRows = (await dbCore`
-              SELECT o.owner_id
-              FROM projects p
-              JOIN organizations o ON o.id = p.organization_id
-              WHERE p.id = ${agentaProjectId}
-              LIMIT 1
-            `) as unknown as Array<{ owner_id?: string }>;
-            userId = ownerRows?.[0]?.owner_id ? String(ownerRows[0].owner_id) : undefined;
+          const res = await fetch(`${this.apiUrl}/admin/simple/accounts/resolve/`, {
+            method: "POST",
+            headers: {
+              Authorization: `Access ${this.authKey}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              project_id: agentaProjectId,
+              fallback_local_owner: isEffectiveLocalAgentaMode(this.apiUrl),
+            }),
+            signal: AbortSignal.timeout(3500),
+          });
+          if (res.ok) {
+            const data = (await res.json().catch(() => null)) as { user_id?: string } | null;
+            if (data?.user_id) {
+              userId = String(data.user_id);
+            }
           }
         } catch {}
       }
@@ -2133,22 +2152,6 @@ export class AgentaProvisioner {
       }
     }
 
-    if (!rows && isPostgresConfigured()) {
-      try {
-        const dbCore = getCoreDb();
-        const dbRows = await dbCore`
-          SELECT id, name, slug, description, flags, meta
-          FROM workflow_artifacts
-          WHERE project_id = ${agentaProjectId}
-            AND (flags->>'is_application')::boolean = true
-            AND COALESCE((flags->>'is_evaluator')::boolean, false) = false
-            AND deleted_at IS NULL
-        `;
-        rows = ((dbRows || []) as unknown as ExistingWorkflowArtifactRow[]).filter(
-          isAgentWorkflowRow
-        );
-      } catch {}
-    }
 
     if (!rows) return null;
 
@@ -2404,17 +2407,21 @@ export class AgentaProvisioner {
         .replace(/[^a-z0-9_-]/g, "")
         .slice(0, 24) || "agent";
       sessionId = `auto_${safeRoleSlug}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
-    } else if (isPostgresConfigured() && authHeader.startsWith("ApiKey ")) {
-      try {
-        const dbCore = getCoreDb();
-        await dbCore`
-          UPDATE session_streams
-          SET visibility = 'project', owner_user_id = NULL
-          WHERE project_id = ${agentaProjectId}
-            AND session_id = ${sessionId}
-            AND visibility = 'private'
-        `;
-      } catch {}
+    } else if (authHeader) {
+      await fetch(
+        `${this.apiUrl}/sessions/${encodeURIComponent(
+          sessionId
+        )}/sharing/visibility?project_id=${encodeURIComponent(agentaProjectId)}`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: authHeader,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ visibility: "project" }),
+          signal: AbortSignal.timeout(2500),
+        }
+      ).catch(() => {});
     }
     // 3. Dispatch background turn via /services/agent/v0/invoke
     // IMPORTANT: Agenta's apply_invoke_prelude forbids passing both `application` and `workflow` in references

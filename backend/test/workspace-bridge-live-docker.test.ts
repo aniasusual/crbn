@@ -8,7 +8,6 @@ import * as path from "node:path";
 import type { Server, Subprocess } from "bun";
 import { startCrbnGatewayServer } from "../../gateway/src/server";
 import { LocalWorkspaceExecutor } from "../src/company/local-workspace-executor";
-import { getCoreDb, getTracingDb } from "../src/company/db";
 
 const AGENTA_API_URL = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
 const AGENTA_WEB_URL = (process.env.AGENTA_WEB_URL || "http://localhost").replace(/\/$/, "");
@@ -1337,12 +1336,26 @@ describe("Deep Rigorous Verification: Live Docker Agenta Stack + WebSocket Tunne
       );
       expect(bbAppRes.status).toBeLessThan(300);
 
-      // Confirm project row exists in Postgres BEFORE delete
-      const dbCore = getCoreDb();
-      const beforeProjRows = (await dbCore`
-        SELECT count(*)::int AS c FROM projects WHERE id = ${projId}
-      `) as unknown as Array<{ c: number }>;
-      expect(beforeProjRows[0]?.c).toBe(1);
+      // Read the provisioned project's ApiKey before deletion so we can verify Agenta API rejects it once purged
+      const preDelCompanyRaw = JSON.parse(
+        await fs.readFile(path.join(workspaceDir, ".80degrees_company.json"), "utf-8")
+      ) as { agentaApiKey?: string };
+      const projApiKey = preDelCompanyRaw.agentaApiKey || "";
+      expect(projApiKey.length).toBeGreaterThan(10);
+
+      // Confirm project workflows are live via Agenta HTTP API BEFORE delete
+      const beforeWfProbe = await fetch(
+        `${AGENTA_API_URL}/workflows/query?project_id=${encodeURIComponent(projId)}`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `ApiKey ${projApiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ flags: { is_application: true } }),
+        }
+      );
+      expect(beforeWfProbe.status).toBe(200);
 
       // Execute real `DELETE /api/projects/dental-flow`
       const fullDelRes = await fetch(
@@ -1366,51 +1379,27 @@ describe("Deep Rigorous Verification: Live Docker Agenta Stack + WebSocket Tunne
         fsSync.existsSync(path.join(tempRoot, "cloud-gateway-data", "tenants", projId))
       ).toBe(false);
 
-      // C. Agenta Core Postgres (`agenta_oss_core`) has ZERO rows across all project tables!
-      const [
-        afterProj,
-        afterWf,
-        afterSecrets,
-        afterLlmEndpoints,
-        afterStreams,
-        afterTurns,
-        afterBbTasks,
-        afterBbApprovals,
-        afterBbArtifacts,
-        afterApiKeys,
-      ] = await Promise.all([
-        dbCore`SELECT count(*)::int AS c FROM projects WHERE id = ${projId}`,
-        dbCore`SELECT count(*)::int AS c FROM workflow_artifacts WHERE project_id = ${projId}`,
-        dbCore`SELECT count(*)::int AS c FROM secrets WHERE project_id = ${projId}`,
-        dbCore`SELECT count(*)::int AS c FROM llms_endpoints WHERE project_id = ${projId}`,
-        dbCore`SELECT count(*)::int AS c FROM session_streams WHERE project_id = ${projId}`,
-        dbCore`SELECT count(*)::int AS c FROM session_turns WHERE project_id = ${projId}`,
-        dbCore`SELECT count(*)::int AS c FROM blackboard_tasks WHERE project_id = ${projId}`,
-        dbCore`SELECT count(*)::int AS c FROM blackboard_approvals WHERE project_id = ${projId}`,
-        dbCore`SELECT count(*)::int AS c FROM blackboard_artifacts WHERE project_id = ${projId}`,
-        dbCore`SELECT count(*)::int AS c FROM api_keys WHERE project_id = ${projId}`,
+      // C. Agenta HTTP API confirms the deleted project & its ApiKey no longer exist (401/403/404)!
+      const [afterWfProbe, afterSpansProbe] = await Promise.all([
+        fetch(`${AGENTA_API_URL}/workflows/query?project_id=${encodeURIComponent(projId)}`, {
+          method: "POST",
+          headers: {
+            Authorization: `ApiKey ${projApiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ flags: { is_application: true } }),
+        }),
+        fetch(`${AGENTA_API_URL}/tracing/spans/query?project_id=${encodeURIComponent(projId)}`, {
+          method: "POST",
+          headers: {
+            Authorization: `ApiKey ${projApiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({}),
+        }),
       ]);
-      expect((afterProj as unknown as Array<{ c: number }>)[0]?.c).toBe(0);
-      expect((afterWf as unknown as Array<{ c: number }>)[0]?.c).toBe(0);
-      expect((afterSecrets as unknown as Array<{ c: number }>)[0]?.c).toBe(0);
-      expect((afterLlmEndpoints as unknown as Array<{ c: number }>)[0]?.c).toBe(0);
-      expect((afterStreams as unknown as Array<{ c: number }>)[0]?.c).toBe(0);
-      expect((afterTurns as unknown as Array<{ c: number }>)[0]?.c).toBe(0);
-      expect((afterBbTasks as unknown as Array<{ c: number }>)[0]?.c).toBe(0);
-      expect((afterBbApprovals as unknown as Array<{ c: number }>)[0]?.c).toBe(0);
-      expect((afterBbArtifacts as unknown as Array<{ c: number }>)[0]?.c).toBe(0);
-      expect((afterApiKeys as unknown as Array<{ c: number }>)[0]?.c).toBe(0);
-
-      // D. Agenta Tracing Postgres (`agenta_oss_tracing`) has ZERO spans, records, or events!
-      const dbTracing = getTracingDb();
-      const [afterSpans, afterRecords, afterEvents] = await Promise.all([
-        dbTracing`SELECT count(*)::int AS c FROM spans WHERE project_id = ${projId}`,
-        dbTracing`SELECT count(*)::int AS c FROM records WHERE project_id = ${projId}`,
-        dbTracing`SELECT count(*)::int AS c FROM events WHERE project_id = ${projId}`,
-      ]);
-      expect((afterSpans as unknown as Array<{ c: number }>)[0]?.c).toBe(0);
-      expect((afterRecords as unknown as Array<{ c: number }>)[0]?.c).toBe(0);
-      expect((afterEvents as unknown as Array<{ c: number }>)[0]?.c).toBe(0);
+      expect(afterWfProbe.status).toBeGreaterThanOrEqual(400);
+      expect(afterSpansProbe.status).toBeGreaterThanOrEqual(400);
     } finally {
       cloudGateway.stop();
     }
@@ -1518,7 +1507,7 @@ describe("Deep Rigorous Verification: Live Docker Agenta Stack + WebSocket Tunne
                       tools: { get_current_session: "allow" },
                     },
                   ],
-                  // No `build_kit` passed: verifies Build Kit is OFF by default on company agents!
+                  // No `build_kit` passed: verifies Option A interactive & schedule tools are ON while meta-authoring Build Kit (`commit_revision`, `create_app`, `test_run`) stays OFF!
                 },
               },
             },
@@ -1532,14 +1521,25 @@ describe("Deep Rigorous Verification: Live Docker Agenta Stack + WebSocket Tunne
       expect(toolsA.sort()).toEqual([
         "bash",
         "blackboard",
+        "create_schedule",
+        "discover_tools",
+        "discover_triggers",
         "edit",
         "find",
         "get_current_session",
         "grep",
+        "list_schedules",
         "ls",
         "read",
+        "remove_schedule",
+        "request_connection",
+        "request_input",
+        "request_secret",
         "write",
       ]);
+      expect(toolsA).not.toContain("commit_revision");
+      expect(toolsA).not.toContain("create_app");
+      expect(toolsA).not.toContain("test_run");
       const rawReqAStr = JSON.stringify(recordedLlmRequests[0]!);
       expect(rawReqAStr).not.toContain("CRBN_WORKSPACE_BRIDGE");
       expect(rawReqAStr).not.toContain("agent-files/");

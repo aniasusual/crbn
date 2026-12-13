@@ -470,6 +470,11 @@ export function resolveVendoredMarketingSkillFile(
 ): { canonicalPath: string; content: string } | null {
   if (typeof rawPath !== "string" || !rawPath.trim()) return null;
   let cleaned = rawPath.trim().replace(/\\/g, "/");
+  // Strip Pi runner skill snapshot roots (`/tmp/agenta-pi-skills/<hex>/` or `agents/skills/<hex>/`)
+  cleaned = cleaned.replace(
+    /^(?:\/?(?:private\/)?tmp\/agenta-pi-skills|\/?var\/folders\/[^/]+\/[^/]+\/T\/agenta-pi-skills|(?:.*\/)?agents\/skills)\/[a-f0-9]{16,128}\//i,
+    ""
+  );
   // Strip leading `./` or `../` prefixes when pointing to a sibling skill
   cleaned = cleaned.replace(/^(?:\.\.?\/)+/, "").replace(/^\/+/, "");
   // Strip optional `.agents/skills/`, `.claude/skills/`, or `skills/` prefix

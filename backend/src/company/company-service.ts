@@ -2,7 +2,6 @@ import * as fs from "node:fs/promises";
 import * as fsSync from "node:fs";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
-import { getCoreDb, isPostgresConfigured } from "./db";
 import {
   BASELINE_COMPANY_AGENTS,
   buildAgentPackageFiles,
@@ -28,6 +27,7 @@ import {
   buildProjectContextBundle,
   COMPANY_CONTEXT_END_MARKER,
   COMPANY_CONTEXT_START_MARKER,
+  inspectProjectHasRealContent,
   isGeneratedSystemMountPath,
   mergeCompanyContextIntoAgentsMd,
   type ProjectContextBundle,
@@ -42,6 +42,7 @@ import {
 import {
   BlackboardArtifactSpec,
   BlackboardTaskStatusSpec,
+  canonicalizeCompanyRole,
 } from "./company-tools-domain";
 import { validateCompanyDeliverable } from "./artifact-validator";
 import {
@@ -52,7 +53,10 @@ import {
   isCompanyTestIsolationEnabled,
   isSyntheticTestId,
 } from "./company-runtime-config";
-import { invalidateDeploymentProbeCache } from "./product-truth";
+import {
+  invalidateDeploymentProbeCache,
+  readInitialPromptFromMetaOrChat,
+} from "./product-truth";
 import {
   type DomInspectAdapter,
   type LiveAppInspectionResult,
@@ -97,6 +101,7 @@ import {
   type CompanyReleaseState,
 } from "./leads-service";
 import {
+  estimateLlmCostUsd,
   evaluatePolicyGate,
   getDailySpendSummary,
   loadProjectPolicyConfig,
@@ -105,6 +110,7 @@ import {
   type DailySpendSummary,
   type SpendCategory,
 } from "./governance-service";
+import { resolveProjectAgentRole } from "./workspace-identity-auth";
 import type { ModelsService } from "../models-service";
 import {
   canonicalizeCrbnGatewayModelId,
@@ -127,6 +133,7 @@ import {
   dbClaimDispatchCooldown,
   dbClearAllOpenTaskLocksAndCooldowns,
   dbGetExecutionReceipt,
+  dbReleaseDispatchCooldown,
   dbReleaseTaskCheckout,
 } from "./company-state-db";
 import { executeApprovedCompanyAction } from "./approval-executor";
@@ -176,11 +183,13 @@ import {
   type AgentaServiceAuth,
 } from "./company-agenta-proxies";
 import {
+  bindCompanyIntegrationAcrossTeam,
   createCustomCompanyAgentRecord,
   deleteCompanyAgentRecord,
   getCompanyAgentSpec,
   updateCompanyAgentMetadataRecord,
   updateCompanyAgentSpec,
+  type BindCompanyIntegrationAcrossTeamResult,
 } from "./company-agent-spec-service";
 import {
   getCompanyDepartmentArtifact,
@@ -268,11 +277,26 @@ export interface CompanyBlackboardMetrics {
   totalArtifacts: number;
 }
 
+export interface CompanyOnboardingProfile {
+  northStar?: string;
+  audience?: string;
+  audienceDetail?: string;
+  wedges?: string[];
+  voice?: string;
+  monetization?: string;
+  stage?: string;
+  guardrails?: string[];
+  priorities?: string[];
+  instructions?: string;
+}
+
 export interface CompanyInfo {
   id: string;
   name: string;
   tagline: string;
+  founderGoal?: string;
   projectName: string;
+  onboardingProfile?: CompanyOnboardingProfile;
   projectPath: string;
   createdAt: string;
   agents: CompanyAgentSummary[];
@@ -291,6 +315,14 @@ export interface CompanyInfo {
   autoTriggerOnCommit?: boolean;
   blackboardMetrics?: CompanyBlackboardMetrics;
   skillsCatalogVersion?: number;
+}
+
+export interface CompanyUnlockStatus {
+  exists: boolean;
+  hasProjectContent: boolean;
+  defaultCompanyName: string;
+  detectedLiveUrl: string | null;
+  nudgeDismissed: boolean;
 }
 export interface TaskExecutionCheckoutRecord {
   projectId: string;
@@ -322,10 +354,13 @@ export class CompanyService {
   private githubLiveUrlResolver?: GithubLiveUrlResolver;
   private blackboardWatchers = new Map<string, AbortController>();
   private sseDispatchedTasks = new Set<string>();
+  private activeEventTurnContexts = new Map<
+    string,
+    { nextHopCount: number; correlationId: string; expiresAt: number }
+  >();
   private screenshotTimers = new Map<string, Timer>();
   private localEngineeringBusyResolver?: (projectPath: string) => boolean;
   private githubReleaseBridge?: GithubReleaseBridge;
-
 
   constructor() {
     agentaProvisioner.onAgentaAvailable(() => {
@@ -333,6 +368,9 @@ export class CompanyService {
     });
     workspaceTunnelManager.setGlobalMutationListener(async (notice) => {
       const projName = path.basename(notice.projectPath);
+      if (notice.relPath.toLowerCase().endsWith("policies.md")) {
+        await this.syncGatewayBudgetPolicy(notice.projectPath).catch(() => {});
+      }
       if (notice.dashboardDept) {
         await this.refreshAndBroadcastDashboard(
           notice.projectPath,
@@ -347,6 +385,24 @@ export class CompanyService {
         actor: notice.actorAgentId,
         timestamp: Date.now(),
       });
+    });
+    workspaceTunnelManager.setGlobalConnectedListener(async ({ projectPath }) => {
+      await this.syncGatewayBudgetPolicy(projectPath).catch(() => {});
+    });
+    workspaceTunnelManager.setGlobalLlmUsageListener(async (usage) => {
+      const effectiveCost =
+        usage.costUsd > 0
+          ? usage.costUsd
+          : estimateLlmCostUsd(usage.model, usage.promptTokens, usage.completionTokens);
+      if (effectiveCost <= 0) return;
+      const canonicalAgent = resolveProjectAgentRole(usage.agentId, usage.projectPath);
+      await this.recordCompanySpend(usage.projectPath, usage.projectName, {
+        agentId: canonicalAgent,
+        category: "llm",
+        amountUsd: effectiveCost,
+        tokens: usage.totalTokens,
+        detail: `crbn-gateway:${usage.model}`,
+      }).catch(() => {});
     });
   }
 
@@ -508,15 +564,19 @@ export class CompanyService {
           process.env.NODE_ENV !== "test" &&
           process.env.BUN_ENV !== "test"
         ) {
-          this.scheduleContextSync(projectPath, projectName, undefined, 300);
+          this.scheduleContextSync(projectPath, projectName, undefined, 300, {
+            syncCloudWorkflows: true,
+          });
         }
       } catch {}
     }
+    const githubLiveUrl = await this.resolveGithubLiveUrlFast(projectName, 1200);
     await materializeLocalWorkspaceContext({
       projectPath,
       projectName,
       agentaProjectId,
       agentaAuthHeader,
+      contextOptions: { githubLiveUrl },
     });
   }
 
@@ -528,8 +588,9 @@ export class CompanyService {
   async beginCloudAgentTurn(
     projectPath: string,
     projectName: string,
-    _agentId: string
+    agentId: string
   ): Promise<() => void> {
+    this.clearActiveEventTurnContext(projectPath, agentId);
     await this.ensureLocalWorkspaceReady(projectPath, projectName).catch(() => {});
     return () => {};
   }
@@ -636,8 +697,12 @@ export class CompanyService {
 
       await fs.mkdir(path.dirname(companyFilePath), { recursive: true });
       const tmpPath = `${companyFilePath}.${crypto.randomUUID()}.tmp`;
-      await fs.writeFile(tmpPath, JSON.stringify(merged, null, 2), "utf-8");
+      await fs.writeFile(tmpPath, JSON.stringify(merged, null, 2), {
+        encoding: "utf-8",
+        mode: 0o600,
+      });
       await fs.rename(tmpPath, companyFilePath);
+      await fs.chmod(companyFilePath, 0o600).catch(() => {});
     } finally {
       if (this.companyFileLocks.get(key) === chained) {
         this.companyFileLocks.delete(key);
@@ -648,12 +713,45 @@ export class CompanyService {
 
   clearDispatchCooldowns(): void {
     this.recentTaskDispatches.clear();
+    this.sseDispatchedTasks.clear();
+    this.activeEventTurnContexts.clear();
     dbClearAllOpenTaskLocksAndCooldowns();
     this.metricsCache.clear();
     for (const timer of this.milestoneTriggerTimers.values()) {
       clearTimeout(timer);
     }
     this.milestoneTriggerTimers.clear();
+  }
+
+  private static readonly EVENT_TURN_CONTEXT_TTL_MS = 20 * 60 * 1000;
+
+  private eventTurnContextKey(projectPath: string, roleOrAgent?: string | null): string | null {
+    const raw = typeof roleOrAgent === "string" ? roleOrAgent.trim() : "";
+    if (!raw || raw === "system") return null;
+    const canonical = canonicalizeCompanyRole(raw) || raw.toLowerCase();
+    return `${path.resolve(projectPath)}:${canonical}`;
+  }
+
+  getActiveEventTurnContext(
+    projectPath: string,
+    roleOrAgent?: string | null
+  ): { nextHopCount: number; correlationId: string } | undefined {
+    const key = this.eventTurnContextKey(projectPath, roleOrAgent);
+    if (!key) return undefined;
+    const entry = this.activeEventTurnContexts.get(key);
+    if (!entry) return undefined;
+    if (Date.now() > entry.expiresAt) {
+      this.activeEventTurnContexts.delete(key);
+      return undefined;
+    }
+    return { nextHopCount: entry.nextHopCount, correlationId: entry.correlationId };
+  }
+
+  clearActiveEventTurnContext(projectPath: string, roleOrAgent?: string | null): void {
+    const key = this.eventTurnContextKey(projectPath, roleOrAgent);
+    if (key) {
+      this.activeEventTurnContexts.delete(key);
+    }
   }
 
   private shouldAutoTrigger(company?: Partial<CompanyInfo> | null): boolean {
@@ -687,6 +785,21 @@ export class CompanyService {
     return true;
   }
 
+  private releaseTaskDispatchCooldown(
+    agentaProjectId: string,
+    taskId: string,
+    projectPath?: string
+  ): void {
+    const key = `${agentaProjectId}:${taskId}`;
+    this.recentTaskDispatches.delete(key);
+    this.sseDispatchedTasks.delete(key);
+    if (projectPath) {
+      try {
+        dbReleaseDispatchCooldown(projectPath, agentaProjectId, taskId);
+      } catch {}
+    }
+  }
+
   acquireTaskExecutionCheckout(
     projectPath: string,
     agentaProjectId: string,
@@ -716,11 +829,83 @@ export class CompanyService {
    * Schedules a debounced background sync of the project's codebase & git context
    * to Agenta whenever the project has an initialized company workspace.
    */
+  private async resolveGithubLiveUrlFast(projectName: string, timeoutMs = 1500): Promise<string | null> {
+    if (!this.githubLiveUrlResolver) return null;
+    const { promise: timeoutPromise, resolve: resolveTimeout } = Promise.withResolvers<null>();
+    const timer = setTimeout(() => resolveTimeout(null), timeoutMs);
+    try {
+      return await Promise.race([
+        this.githubLiveUrlResolver(projectName).catch(() => null),
+        timeoutPromise,
+      ]);
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async inspectCompanyUnlockStatus(
+    projectPath: string,
+    projectName: string,
+    projectMeta?: {
+      live_url?: string | null;
+      deployment?: { live_url?: string | null } | null;
+      company_nudge_dismissed?: boolean;
+    } | null
+  ): Promise<CompanyUnlockStatus> {
+    const companyFilePath = path.join(projectPath, ".80degrees_company.json");
+    const exists = fsSync.existsSync(companyFilePath);
+    const defaultCompanyName =
+      projectName
+        .split(/[-_]+/)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(" ")
+        .trim() || projectName;
+
+    let nudgeDismissed = Boolean(projectMeta?.company_nudge_dismissed);
+    let metaLiveUrl: string | null =
+      projectMeta?.deployment?.live_url || projectMeta?.live_url || null;
+    if (!projectMeta) {
+      try {
+        const metaPath = path.join(projectPath, ".80degrees_meta.json");
+        if (fsSync.existsSync(metaPath)) {
+          const rawMeta = JSON.parse(await fs.readFile(metaPath, "utf-8")) as {
+            company_nudge_dismissed?: unknown;
+            live_url?: unknown;
+            deployment?: { live_url?: unknown } | null;
+          };
+          nudgeDismissed = Boolean(rawMeta.company_nudge_dismissed);
+          if (typeof rawMeta.deployment?.live_url === "string" && rawMeta.deployment.live_url.trim()) {
+            metaLiveUrl = rawMeta.deployment.live_url.trim();
+          } else if (typeof rawMeta.live_url === "string" && rawMeta.live_url.trim()) {
+            metaLiveUrl = rawMeta.live_url.trim();
+          }
+        }
+      } catch {}
+    }
+
+    const [hasContent, chatMeta, ghLiveUrl] = await Promise.all([
+      exists ? Promise.resolve(true) : inspectProjectHasRealContent(projectPath),
+      metaLiveUrl ? Promise.resolve({ manualLiveUrl: metaLiveUrl }) : readInitialPromptFromMetaOrChat(projectPath),
+      metaLiveUrl ? Promise.resolve(null) : this.resolveGithubLiveUrlFast(projectName, 1200),
+    ]);
+
+    return {
+      exists,
+      hasProjectContent: hasContent,
+      defaultCompanyName,
+      detectedLiveUrl: metaLiveUrl || chatMeta.manualLiveUrl || ghLiveUrl || null,
+      nudgeDismissed,
+    };
+  }
+
   scheduleContextSync(
     projectPath: string,
     projectName: string,
     sessionHint?: AgentaSessionHint,
-    delayMs = 2000
+    delayMs = 2000,
+    options?: { syncCloudWorkflows?: boolean }
   ): void {
     const resolvedKey = path.resolve(projectPath);
     if (this.deletingProjects.has(resolvedKey)) return;
@@ -729,9 +914,10 @@ export class CompanyService {
 
     const key = path.resolve(projectPath);
     clearTimeout(this.syncTimers.get(key));
+    const localOnly = options?.syncCloudWorkflows !== true;
     const timer = setTimeout(() => {
       this.syncTimers.delete(key);
-      this.syncCompanyContext(projectPath, projectName, sessionHint).catch((err) => {
+      this.syncCompanyContext(projectPath, projectName, sessionHint, { localOnly }).catch((err) => {
         console.warn(`[CompanyService] Background context sync error for "${projectName}":`, err);
       });
     }, delayMs);
@@ -745,7 +931,8 @@ export class CompanyService {
   async syncCompanyContext(
     projectPath: string,
     projectName: string,
-    sessionHint?: AgentaSessionHint
+    sessionHint?: AgentaSessionHint,
+    options?: { localOnly?: boolean }
   ): Promise<ProjectContextBundle | null> {
     if (this.deletingProjects.has(path.resolve(projectPath))) return null;
     const companyFilePath = path.join(projectPath, ".80degrees_company.json");
@@ -798,12 +985,7 @@ export class CompanyService {
       } catch {}
     }
 
-    const githubLiveUrl =
-      this.githubLiveUrlResolver &&
-      process.env.NODE_ENV !== "test" &&
-      process.env.BUN_ENV !== "test"
-        ? await this.githubLiveUrlResolver(projectName).catch(() => null)
-        : null;
+    const githubLiveUrl = await this.resolveGithubLiveUrlFast(projectName, 1500);
 
     const bundle = await buildProjectContextBundle(
       projectPath,
@@ -811,7 +993,7 @@ export class CompanyService {
       formattedName,
       company.tagline,
       company.agents,
-      { blackboardLiveUrl, githubLiveUrl }
+      { blackboardLiveUrl, githubLiveUrl, founderGoal: company.founderGoal }
     );
 
     await materializeLocalWorkspaceContext({
@@ -830,7 +1012,10 @@ export class CompanyService {
         bundle.description
       )
       .catch(() => 0);
-
+    const localOnly = options?.localOnly !== false;
+    if (localOnly) {
+      return bundle;
+    }
     const effectiveHint: AgentaSessionHint = {
       ...sessionHint,
       userId: company.agentaUserId,
@@ -1197,16 +1382,48 @@ export class CompanyService {
         if (!taskId || !previouslyBlockedIds.has(taskId)) continue;
 
         const enriched = this.enrichBlackboardTask(taskObj, activeAgents);
+        const isEngineeringAssignee =
+          Boolean(enriched.assignee_is_engineering) ||
+          enriched.assignee_role === "engineering";
+
+        if (isEngineeringAssignee) {
+          if (!projectPath) continue;
+          const dedupeKey = `${agentaProjectId}:${taskId}`;
+          if (this.sseDispatchedTasks.has(dedupeKey)) continue;
+          if (!this.canDispatchTaskTurn(agentaProjectId, taskId, 15000, projectPath)) continue;
+          const taskTitle = String(enriched.title || "Implement task");
+          const taskDesc =
+            typeof enriched.description === "string" ? enriched.description : "";
+          const engPrompt = taskDesc ? `${taskTitle}\n\n${taskDesc}` : taskTitle;
+          dispatchPromises.push(
+            this.dispatchTaskToEngineering({
+              projectPath,
+              projectName: path.basename(projectPath),
+              promptText: engPrompt,
+              taskId,
+              agentaProjectId,
+            }).then((engRes) => {
+              if (!engRes.dispatched && !engRes.queued) {
+                this.releaseTaskDispatchCooldown(agentaProjectId, taskId, projectPath);
+              }
+              return {
+                dispatched: Boolean(engRes.dispatched || engRes.queued),
+                ...(engRes.queued ? { queued: true } : {}),
+                agentId: "engineering",
+                agentName: "Engineering",
+                agentInitials: "EN",
+                ...(engRes.reason ? { error: engRes.reason } : {}),
+              };
+            })
+          );
+          continue;
+        }
+
         const targetAgent =
           (typeof enriched.assignee_workflow_id === "string" && enriched.assignee_workflow_id) ||
           (typeof enriched.assignee_role === "string" && enriched.assignee_role);
 
-        if (
-          !targetAgent ||
-          enriched.assignee_is_engineering ||
-          enriched.assignee_role === "engineering" ||
-          enriched.assignee_removed
-        ) {
+        if (!targetAgent || enriched.assignee_removed) {
           continue;
         }
 
@@ -1214,10 +1431,17 @@ export class CompanyService {
 
         const prompt = this.buildTaskExecutionPrompt(enriched, upstreamContext);
         dispatchPromises.push(
-          agentaProvisioner.dispatchAgentTurn(agentaProjectId, targetAgent, prompt, {
-            companyAgents: activeAgents,
-            authContext: authCtx,
-          })
+          agentaProvisioner
+            .dispatchAgentTurn(agentaProjectId, targetAgent, prompt, {
+              companyAgents: activeAgents,
+              authContext: authCtx,
+            })
+            .then((dispatchRes) => {
+              if (!dispatchRes.dispatched && !dispatchRes.queued) {
+                this.releaseTaskDispatchCooldown(agentaProjectId, taskId, projectPath);
+              }
+              return dispatchRes;
+            })
         );
       }
       if (dispatchPromises.length > 0) {
@@ -1309,13 +1533,15 @@ export class CompanyService {
     subPath: string,
     method = "GET",
     body?: unknown,
-    sessionHint?: AgentaSessionHint
+    sessionHint?: AgentaSessionHint,
+    options?: { actorRole?: string | null }
   ): Promise<{ status: number; data: unknown }> {
     return executeBlackboardProxyRequest(
       {
         inFlightProvisioning: this.inFlightProvisioning,
         metricsCache: this.metricsCache,
         githubReleaseBridge: this.githubReleaseBridge,
+        sseDispatchedTasks: this.sseDispatchedTasks,
         ensureCompanyProvisioned: this.ensureCompanyProvisioned.bind(this),
         initializeCompany: this.initializeCompany.bind(this),
         toCompanyAgentSummaries: this.toCompanyAgentSummaries.bind(this),
@@ -1328,16 +1554,19 @@ export class CompanyService {
         syncGatewayForProject: this.syncGatewayForProject.bind(this),
         dispatchNewlyUnblockedTasks: this.dispatchNewlyUnblockedTasks.bind(this),
         canDispatchTaskTurn: this.canDispatchTaskTurn.bind(this),
+        releaseTaskDispatchCooldown: this.releaseTaskDispatchCooldown.bind(this),
         dispatchTaskToEngineering: this.dispatchTaskToEngineering.bind(this),
         emitProjectCompanyEvent: this.emitProjectCompanyEvent.bind(this),
         handleReleaseNotesArtifactPublished: this.handleReleaseNotesArtifactPublished.bind(this),
         handleCreativeAssetArtifactPublished: this.handleCreativeAssetArtifactPublished.bind(this),
+        bindIntegrationAcrossTeam: this.bindIntegrationAcrossTeam.bind(this),
       },
       projectPath,
       subPath,
       method,
       body,
-      sessionHint
+      sessionHint,
+      options
     );
   }
 
@@ -1397,9 +1626,12 @@ export class CompanyService {
     data: {
       name?: string;
       tagline?: string;
+      founderGoal?: string;
+      liveUrl?: string;
       autoTrigger?: boolean;
       autoTriggerAgents?: boolean;
       autoTriggerOnCommit?: boolean;
+      onboardingProfile?: CompanyOnboardingProfile;
     } = {},
     sessionHint?: AgentaSessionHint
   ): Promise<CompanyInfo> {
@@ -1430,22 +1662,21 @@ export class CompanyService {
     data: {
       name?: string;
       tagline?: string;
+      founderGoal?: string;
+      liveUrl?: string;
       autoTrigger?: boolean;
       autoTriggerAgents?: boolean;
       autoTriggerOnCommit?: boolean;
+      onboardingProfile?: CompanyOnboardingProfile;
     } = {},
     sessionHint?: AgentaSessionHint
   ): Promise<CompanyInfo> {
     logCompany("Service", `initializeCompany started for "${projectName}"`, { projectPath, data });
     const companyFilePath = path.join(projectPath, ".80degrees_company.json");
     const companyDir = path.join(projectPath, "company");
-    const agentsDir = path.join(companyDir, "agents");
     const customDir = path.join(companyDir, "custom");
 
-    // Ensure directory skeleton exists
-    await fs.mkdir(agentsDir, { recursive: true });
     await fs.mkdir(customDir, { recursive: true });
-
     let existing: Partial<CompanyInfo> = {};
     if (fsSync.existsSync(companyFilePath)) {
       try {
@@ -1460,11 +1691,89 @@ export class CompanyService {
         .join(" ")
         .trim();
 
+    const incomingProfile =
+      data.onboardingProfile && typeof data.onboardingProfile === "object"
+        ? {
+            ...(typeof data.onboardingProfile.northStar === "string" &&
+            data.onboardingProfile.northStar.trim()
+              ? { northStar: data.onboardingProfile.northStar.trim() }
+              : {}),
+            ...(typeof data.onboardingProfile.audience === "string" &&
+            data.onboardingProfile.audience.trim()
+              ? { audience: data.onboardingProfile.audience.trim() }
+              : {}),
+            ...(typeof data.onboardingProfile.audienceDetail === "string" &&
+            data.onboardingProfile.audienceDetail.trim()
+              ? { audienceDetail: data.onboardingProfile.audienceDetail.trim() }
+              : {}),
+            ...(Array.isArray(data.onboardingProfile.wedges) &&
+            data.onboardingProfile.wedges.length > 0
+              ? {
+                  wedges: data.onboardingProfile.wedges
+                    .filter((w): w is string => typeof w === "string" && w.trim().length > 0)
+                    .map((w) => w.trim()),
+                }
+              : {}),
+            ...(typeof data.onboardingProfile.voice === "string" &&
+            data.onboardingProfile.voice.trim()
+              ? { voice: data.onboardingProfile.voice.trim() }
+              : {}),
+            ...(typeof data.onboardingProfile.monetization === "string" &&
+            data.onboardingProfile.monetization.trim()
+              ? { monetization: data.onboardingProfile.monetization.trim() }
+              : {}),
+            ...(typeof data.onboardingProfile.stage === "string" &&
+            data.onboardingProfile.stage.trim()
+              ? { stage: data.onboardingProfile.stage.trim() }
+              : {}),
+            ...(Array.isArray(data.onboardingProfile.guardrails) &&
+            data.onboardingProfile.guardrails.length > 0
+              ? {
+                  guardrails: data.onboardingProfile.guardrails
+                    .filter((g): g is string => typeof g === "string" && g.trim().length > 0)
+                    .map((g) => g.trim()),
+                }
+              : {}),
+            ...(Array.isArray(data.onboardingProfile.priorities) &&
+            data.onboardingProfile.priorities.length > 0
+              ? {
+                  priorities: data.onboardingProfile.priorities
+                    .filter((p): p is string => typeof p === "string" && p.trim().length > 0)
+                    .map((p) => p.trim()),
+                }
+              : {}),
+            ...(typeof data.onboardingProfile.instructions === "string" &&
+            data.onboardingProfile.instructions.trim()
+              ? { instructions: data.onboardingProfile.instructions.trim() }
+              : {}),
+          }
+        : undefined;
+    const effectiveProfile: CompanyOnboardingProfile | undefined =
+      incomingProfile && Object.keys(incomingProfile).length > 0
+        ? incomingProfile
+        : existing.onboardingProfile;
+
+    const cleanFounderGoal =
+      (typeof data.founderGoal === "string" && data.founderGoal.trim()) ||
+      effectiveProfile?.instructions ||
+      (effectiveProfile?.priorities && effectiveProfile.priorities.length > 0
+        ? effectiveProfile.priorities.join("; ")
+        : "") ||
+      (typeof existing.founderGoal === "string" && existing.founderGoal.trim()) ||
+      undefined;
+    const githubLiveUrl = await this.resolveGithubLiveUrlFast(projectName, 1500);
+
     const contextBundle = await buildProjectContextBundle(
       projectPath,
       projectName,
       data.name || existing.name || formattedName,
-      data.tagline || existing.tagline
+      data.tagline || existing.tagline,
+      existing.agents,
+      {
+        githubLiveUrl,
+        founderGoal: cleanFounderGoal,
+        onboardingProfile: effectiveProfile,
+      }
     );
     const resolvedCompanyName = contextBundle.companyName || formattedName;
     const projectDesc = contextBundle.description;
@@ -1476,56 +1785,20 @@ export class CompanyService {
     const companyMdPath = path.join(companyDir, "COMPANY.md");
     await fs.writeFile(companyMdPath, contextBundle.companyMd, "utf-8");
 
-    // 2. Scaffold all 7 baseline Agenta packages in company/agents/<id>
-    const agentSummaries: CompanyAgentSummary[] = [];
-
-    for (const agent of BASELINE_COMPANY_AGENTS) {
-      const agentFolder = path.join(agentsDir, agent.id);
-      const agentPackageFiles = buildAgentPackageFiles(agent, resolvedCompanyName, projectDesc);
-      await fs.mkdir(path.join(agentFolder, "ai.agenta", "agents", agent.id), { recursive: true });
-
-      // Write plugin.json
-      await fs.writeFile(
-        path.join(agentFolder, "plugin.json"),
-        agentPackageFiles["plugin.json"],
-        "utf-8"
-      );
-
-      // Write ai.agenta/agents.json
-      await fs.writeFile(
-        path.join(agentFolder, "ai.agenta", "agents.json"),
-        agentPackageFiles["ai.agenta/agents.json"],
-        "utf-8"
-      );
-
-      // Write ai.agenta/agents/<id>/AGENTS.md
-      await fs.writeFile(
-        path.join(agentFolder, "ai.agenta", "agents", agent.id, "AGENTS.md"),
-        agentPackageFiles["ai.agenta/agents/AGENTS.md"],
-        "utf-8"
-      );
-
-      // Write ai.agenta/agents/<id>/SETUP.md
-      await fs.writeFile(
-        path.join(agentFolder, "ai.agenta", "agents", agent.id, "SETUP.md"),
-        agentPackageFiles["ai.agenta/agents/SETUP.md"],
-        "utf-8"
-      );
-
-      agentSummaries.push({
-        id: agent.id,
-        name: agent.name,
-        role: agent.role,
-        category: agent.category,
-        department: agent.department,
-        parentId: agent.parentId,
-        initials: agent.initials,
-        color: agent.color,
-        model: agent.model,
-        starterPrompts: agent.starterPrompts,
-        isCustom: false,
-      });
-    }
+    // 2. Build baseline agent roster metadata (Agenta workflows hold runtime instructions; no unused local plugin files)
+    const agentSummaries: CompanyAgentSummary[] = BASELINE_COMPANY_AGENTS.map((agent) => ({
+      id: agent.id,
+      name: agent.name,
+      role: agent.role,
+      category: agent.category,
+      department: agent.department,
+      parentId: agent.parentId,
+      initials: agent.initials,
+      color: agent.color,
+      model: agent.model,
+      starterPrompts: agent.starterPrompts,
+      isCustom: false,
+    }));
 
     // Retain any already-registered custom agents
     if (Array.isArray(existing.agents)) {
@@ -1549,6 +1822,8 @@ export class CompanyService {
       id: companyId,
       name: resolvedCompanyName,
       tagline,
+      ...(cleanFounderGoal ? { founderGoal: cleanFounderGoal } : {}),
+      ...(effectiveProfile ? { onboardingProfile: effectiveProfile } : {}),
       projectName,
       projectPath,
       createdAt: existing.createdAt || new Date().toISOString(),
@@ -1619,6 +1894,8 @@ export class CompanyService {
       id: companyId,
       name: resolvedCompanyName,
       tagline,
+      ...(cleanFounderGoal ? { founderGoal: cleanFounderGoal } : {}),
+      ...(effectiveProfile ? { onboardingProfile: effectiveProfile } : {}),
       projectName,
       projectPath,
       createdAt: existing.createdAt || new Date().toISOString(),
@@ -1653,7 +1930,7 @@ export class CompanyService {
     if (status === "active" && agentaProjectId) {
       await this.syncGatewayForProject(projectPath, projectName, true);
       this.maybeStartBlackboardWatch(projectPath, projectName, agentaProjectId);
-      void this.ensureLocalWorkspaceReady(projectPath, projectName).catch(() => null);
+      await this.ensureLocalWorkspaceReady(projectPath, projectName).catch(() => null);
     }
     return companyInfo;
   }
@@ -1705,11 +1982,24 @@ export class CompanyService {
     if (company.agentaProjectId) {
       if (tenant.projects && tenant.projects.length > 0) {
         projectStillExists = tenant.projects.some((p) => p.project_id === company.agentaProjectId);
-      } else if (isPostgresConfigured()) {
+      } else if (company.agentaApiKey) {
         try {
-          const dbCore = getCoreDb();
-          const rows = await dbCore`SELECT id FROM projects WHERE id = ${company.agentaProjectId} LIMIT 1`;
-          projectStillExists = Boolean(rows && rows.length > 0 && rows[0]?.id);
+          const apiUrl = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
+          const probeRes = await fetch(
+            `${apiUrl}/workflows/query?project_id=${encodeURIComponent(company.agentaProjectId)}`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `ApiKey ${company.agentaApiKey}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({ flags: { is_application: true } }),
+              signal: AbortSignal.timeout(3000),
+            }
+          );
+          if (probeRes.status === 401 || probeRes.status === 403 || probeRes.status === 404) {
+            projectStillExists = false;
+          }
         } catch {}
       }
     }
@@ -1781,41 +2071,10 @@ export class CompanyService {
         company.tagline,
         company.agents
       );
-      // Keep local company/COMPANY.md and company/agents/<id>/ folders in sync on existing project upgrades
       try {
         const companyDir = path.join(projectPath, "company");
-        const agentsDir = path.join(companyDir, "agents");
-        await fs.mkdir(agentsDir, { recursive: true });
+        await fs.mkdir(companyDir, { recursive: true });
         await fs.writeFile(path.join(companyDir, "COMPANY.md"), contextBundle.companyMd, "utf-8");
-        for (const tpl of BASELINE_COMPANY_AGENTS) {
-          const agentFolder = path.join(agentsDir, tpl.id);
-          const pkgFiles = buildAgentPackageFiles(
-            tpl,
-            contextBundle.companyName || company.name,
-            contextBundle.description
-          );
-          await fs.mkdir(path.join(agentFolder, "ai.agenta", "agents", tpl.id), {
-            recursive: true,
-          });
-          if (!fsSync.existsSync(path.join(agentFolder, "plugin.json"))) {
-            await fs.writeFile(path.join(agentFolder, "plugin.json"), pkgFiles["plugin.json"], "utf-8");
-            await fs.writeFile(
-              path.join(agentFolder, "ai.agenta", "agents.json"),
-              pkgFiles["ai.agenta/agents.json"],
-              "utf-8"
-            );
-            await fs.writeFile(
-              path.join(agentFolder, "ai.agenta", "agents", tpl.id, "SETUP.md"),
-              pkgFiles["ai.agenta/agents/SETUP.md"],
-              "utf-8"
-            );
-          }
-          await fs.writeFile(
-            path.join(agentFolder, "ai.agenta", "agents", tpl.id, "AGENTS.md"),
-            pkgFiles["ai.agenta/agents/AGENTS.md"],
-            "utf-8"
-          );
-        }
       } catch {}
       const provisionResult = await agentaProvisioner.provisionCompanyAgents(
         company.name,
@@ -1996,14 +2255,43 @@ export class CompanyService {
     });
   }
 
+  async bindIntegrationAcrossTeam(
+    projectPath: string,
+    projectName: string,
+    input: {
+      provider?: string;
+      integration: string;
+      connectionSlug: string;
+      targetAgentIds?: string[];
+    }
+  ): Promise<BindCompanyIntegrationAcrossTeamResult> {
+    return await bindCompanyIntegrationAcrossTeam({
+      projectPath,
+      projectName,
+      provider: input.provider,
+      integration: input.integration,
+      connectionSlug: input.connectionSlug,
+      targetAgentIds: input.targetAgentIds,
+      modelsService: this.modelsService,
+      writeCompanyFileSafe: (filePath, payload, keys) =>
+        this.writeCompanyFileSafe(filePath, payload, keys),
+    });
+  }
+
   private async resolveAgentaServiceAuth(
     projectPath: string,
-    projectName?: string
+    projectName?: string,
+    sessionHint?: AgentaSessionHint
   ): Promise<AgentaServiceAuth | null> {
     return await resolveCompanyAgentaServiceAuth({
       projectPath,
       projectName,
-      initializeIfMissing: (pPath, pName) => this.initializeCompany(pPath, pName, {}),
+      initializeIfMissing: async (pPath, pName) => {
+        if (!fsSync.existsSync(path.join(pPath, ".80degrees_company.json"))) {
+          return null;
+        }
+        return await this.ensureCompanyProvisioned(pPath, pName, sessionHint);
+      },
     });
   }
 
@@ -2012,9 +2300,10 @@ export class CompanyService {
     projectName: string,
     subPath: string,
     method: string,
-    body?: unknown
+    body?: unknown,
+    sessionHint?: AgentaSessionHint
   ): Promise<{ status: number; data: unknown }> {
-    const auth = await this.resolveAgentaServiceAuth(projectPath, projectName);
+    const auth = await this.resolveAgentaServiceAuth(projectPath, projectName, sessionHint);
     return await proxyCompanyToolsRequest({ auth, subPath, method, body });
   }
 
@@ -2403,6 +2692,24 @@ export class CompanyService {
     });
   }
 
+  async syncGatewayBudgetPolicy(projectPath: string): Promise<void> {
+    const [policy, dailySpend] = await Promise.all([
+      loadProjectPolicyConfig(projectPath),
+      getDailySpendSummary(projectPath),
+    ]);
+    const gate = evaluatePolicyGate({
+      action: "llm_inference",
+      policy,
+      dailySpend,
+    });
+    workspaceTunnelManager.sendBudgetPolicySync(projectPath, {
+      blocked: !gate.allowed_autonomous,
+      reason: gate.reason,
+      dailySpendUsd: dailySpend.total_usd,
+      capUsd: policy.daily_spend_cap_usd,
+    });
+  }
+
   async recordCompanySpend(
     projectPath: string,
     projectName: string,
@@ -2415,9 +2722,10 @@ export class CompanyService {
       date?: string;
     }
   ) {
-    return await recordSpendEntry(projectPath, params);
+    const recorded = await recordSpendEntry(projectPath, params);
+    await this.syncGatewayBudgetPolicy(projectPath).catch(() => {});
+    return recorded;
   }
-
   async getCompanyGovernanceStatus(projectPath: string) {
     const [policy, spend, eventLog] = await Promise.all([
       loadProjectPolicyConfig(projectPath),
@@ -2438,13 +2746,32 @@ export class CompanyService {
     params: {
       topic: CompanyEventTopic;
       producer: string;
+      actorRole?: string | null;
+      isRootTrigger?: boolean;
       payload?: Record<string, unknown>;
       hop_count?: number;
       correlation_id?: string;
     }
   ) {
+    const inherited = !params.isRootTrigger
+      ? this.getActiveEventTurnContext(projectPath, params.actorRole) ||
+        this.getActiveEventTurnContext(projectPath, params.producer)
+      : undefined;
+    const requestedHop =
+      typeof params.hop_count === "number" && Number.isFinite(params.hop_count)
+        ? Math.max(0, Math.floor(params.hop_count))
+        : 0;
+    const effectiveHopCount = inherited
+      ? Math.max(requestedHop, inherited.nextHopCount)
+      : requestedHop;
+    const effectiveCorrelationId =
+      (typeof params.correlation_id === "string" && params.correlation_id.trim()) ||
+      inherited?.correlationId;
+
     return await emitCompanyEvent(projectPath, {
       ...params,
+      hop_count: effectiveHopCount,
+      correlation_id: effectiveCorrelationId,
       onDeliver: async (evt, subscribers) => {
         const companyFilePath = path.join(projectPath, ".80degrees_company.json");
         if (!fsSync.existsSync(companyFilePath)) return;
@@ -2468,15 +2795,34 @@ export class CompanyService {
 
         await Promise.allSettled(
           subscribers.map(async (sub) => {
+            const subKey = this.eventTurnContextKey(projectPath, sub);
+            const prevCtx = subKey ? this.activeEventTurnContexts.get(subKey) : undefined;
+            if (subKey) {
+              this.activeEventTurnContexts.set(subKey, {
+                nextHopCount: nextHop,
+                correlationId: evt.correlation_id,
+                expiresAt: Date.now() + CompanyService.EVENT_TURN_CONTEXT_TTL_MS,
+              });
+            }
+            const restoreIfUndispatched = (ok: boolean) => {
+              if (ok || !subKey) return;
+              if (prevCtx) {
+                this.activeEventTurnContexts.set(subKey, prevCtx);
+              } else {
+                this.activeEventTurnContexts.delete(subKey);
+              }
+            };
+
             if (sub === "engineering") {
-              await this.dispatchTaskToEngineering({
+              const engRes = await this.dispatchTaskToEngineering({
                 projectPath,
                 projectName,
                 promptText: prompt,
-              }).catch(() => {});
+              }).catch(() => ({ dispatched: false, queued: false }));
+              restoreIfUndispatched(Boolean(engRes.dispatched || engRes.queued));
               return;
             }
-            await agentaProvisioner
+            const cloudRes = await agentaProvisioner
               .dispatchAgentTurn(company.agentaProjectId!, sub, prompt, {
                 companyAgents: company.agents,
                 authContext: {
@@ -2484,7 +2830,8 @@ export class CompanyService {
                   apiKey: company.agentaApiKey,
                 },
               })
-              .catch(() => {});
+              .catch(() => ({ dispatched: false, queued: false }));
+            restoreIfUndispatched(Boolean(cloudRes.dispatched || cloudRes.queued));
           })
         );
       },
@@ -2502,12 +2849,14 @@ export class CompanyService {
   async handleReleaseNotesArtifactPublished(
     projectPath: string,
     projectName: string,
-    enrichedArtifact: Record<string, unknown>
+    enrichedArtifact: Record<string, unknown>,
+    options?: { actorRole?: string | null }
   ): Promise<CompanyReleaseState> {
     return await publishReleaseNotesArtifactEffects({
       projectPath,
       projectName,
       enrichedArtifact,
+      actorRole: options?.actorRole,
       inMemoryDashboards: this.inMemoryDashboards,
       emitUiEvent: (payload) => this.emitUiEvent(payload),
       emitProjectEvent: (evt) => this.emitProjectCompanyEvent(projectPath, projectName, evt),
@@ -2517,7 +2866,8 @@ export class CompanyService {
   async handleCreativeAssetArtifactPublished(
     projectPath: string,
     projectName: string,
-    enrichedArtifact: Record<string, unknown>
+    enrichedArtifact: Record<string, unknown>,
+    options?: { actorRole?: string | null }
   ): Promise<{
     artifact_kind: string;
     media_files: string[];
@@ -2528,6 +2878,7 @@ export class CompanyService {
       projectPath,
       projectName,
       enrichedArtifact,
+      actorRole: options?.actorRole,
       inMemoryDashboards: this.inMemoryDashboards,
       emitUiEvent: (payload) => this.emitUiEvent(payload),
       emitProjectEvent: (evt) => this.emitProjectCompanyEvent(projectPath, projectName, evt),
@@ -2576,6 +2927,7 @@ export class CompanyService {
     projectPath: string,
     projectName: string
   ): Promise<AgentTurnDispatchResult> {
+    this.clearActiveEventTurnContext(projectPath, "changelog");
     const companyFilePath = path.join(projectPath, ".80degrees_company.json");
     if (!fsSync.existsSync(companyFilePath)) {
       return { dispatched: false, error: "Company is not initialized for this project." };
@@ -2636,6 +2988,7 @@ export class CompanyService {
         await this.emitProjectCompanyEvent(projectPath, projectName, {
           topic: "ad.kill_switch_triggered",
           producer: "growth",
+          isRootTrigger: true,
           payload: {
             campaign_id: camp.id,
             platform: camp.platform,
@@ -2703,6 +3056,11 @@ export class CompanyService {
       captureAndSyncPreviewScreenshots: this.captureAndSyncPreviewScreenshots.bind(this),
       produceDemoVideoAsset: this.produceDemoVideoAsset.bind(this),
       dispatchTaskToEngineering: this.dispatchTaskToEngineering.bind(this),
+      shouldAutoTrigger: this.shouldAutoTrigger.bind(this),
+      fetchBlockedTaskIds: this.fetchBlockedTaskIds.bind(this),
+      dispatchNewlyUnblockedTasks: this.dispatchNewlyUnblockedTasks.bind(this),
+      canDispatchTaskTurn: this.canDispatchTaskTurn.bind(this),
+      releaseTaskDispatchCooldown: this.releaseTaskDispatchCooldown.bind(this),
     };
   }
 
@@ -2711,6 +3069,7 @@ export class CompanyService {
     projectName: string;
     promptText: string;
     taskId?: string;
+    agentaProjectId?: string;
   }): Promise<{ dispatched: boolean; queued?: boolean; reason?: string }> {
     return dispatchTaskToEngineeringImpl(this.getWatchHost(), params);
   }
@@ -2750,6 +3109,7 @@ export class CompanyService {
     if (isCompanyTestIsolationEnabled()) return;
     const lockKey = path.resolve(projectPath);
     if (this.deletingProjects.has(lockKey)) return;
+    if (!fsSync.existsSync(path.join(projectPath, ".80degrees_company.json"))) return;
     clearTimeout(this.screenshotTimers.get(lockKey));
     const timer = setTimeout(() => {
       this.screenshotTimers.delete(lockKey);

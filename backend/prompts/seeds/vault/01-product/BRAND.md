@@ -6,6 +6,7 @@
 - **Sans Font**: `{{fontSans}}`
 - **Mono Font**: `{{fontMono}}`
 - **Logo Path**: `{{logoPath}}`
+- **Founder Voice & Tone**: {{brandVoice}}
 
 ## Voice Rules (Zero Slop)
 - Cite real workflows and verified capabilities from `company/PRODUCT_TRUTH.json`.

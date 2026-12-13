@@ -94,6 +94,13 @@ describe("Workspace Tools Overhaul — Steps 1..5 End-to-End Verification", () =
     expect(
       resolveAgentAllowedDomainTools("reddit-scout", ["crbn_research", "crbn_leads"])
     ).toEqual(["blackboard", "crbn_research", "crbn_leads"]);
+    // Custom agent with attached skills auto-activates matching capabilities without manual setup
+    expect(
+      resolveAgentAllowedDomainTools("custom-growth-scout", undefined, [
+        { name: "cold-email" },
+        { name: "ad-creative" },
+      ])
+    ).toEqual(["blackboard", "crbn_research", "crbn_leads", "crbn_demo", "crbn_media"]);
 
     // Context merge stamps exact enabled tools into CRBN_AGENT_IDENTITY and Authorized Tools lines
     const bundle = await buildProjectContextBundle(tempDir, "chairpulse", "ChairPulse");
@@ -272,13 +279,25 @@ describe("Workspace Tools Overhaul — Steps 1..5 End-to-End Verification", () =
     ).toBeInstanceOf(Array);
   });
 
-  test("discoverLeads gates Hacker News to tech queries, surfaces honest SERP warnings, and syncLeadsToCrm reads Vault SECRETS.env", async () => {
+  test("discoverLeads supplements from Hacker News only when SERP under-fills limit, surfaces SERP warnings, and syncLeadsToCrm reads Vault SECRETS.env", async () => {
     const requestedUrls: string[] = [];
-    const mockFetch = (async (input: RequestInfo | URL) => {
+    let serpMode: "rate_limited" | "full" = "full";
+    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const u = String(input);
       requestedUrls.push(u);
-      if (u.includes("duckduckgo.com")) {
-        return new Response("Rate limited by upstream", { status: 429 });
+      if (u.includes("duckduckgo.com") || u.includes("bing.com")) {
+        if (serpMode === "rate_limited") {
+          return new Response("Rate limited by upstream", { status: 429 });
+        }
+        return new Response(
+          `<html><body>
+            <a class="result__a" href="https://austindentalcare.com">Austin Dental Care</a>
+            <div class="result__snippet">Family dentistry in Austin TX</div>
+            <a class="result__a" href="https://southcongressdental.com">South Congress Dental</a>
+            <div class="result__snippet">Cosmetic & general dentists</div>
+          </body></html>`,
+          { status: 200, headers: { "Content-Type": "text/html" } }
+        );
       }
       if (u.includes("algolia.com")) {
         return Response.json({
@@ -292,9 +311,7 @@ describe("Workspace Tools Overhaul — Steps 1..5 End-to-End Verification", () =
         });
       }
       if (u.includes("api.hubapi.com/crm/v3/objects/contacts")) {
-        const auth = (arguments[1] as RequestInit | undefined)?.headers as
-          | Record<string, string>
-          | undefined;
+        const auth = init?.headers as Record<string, string> | undefined;
         if (auth?.Authorization === "Bearer pat-vault-hubspot-123") {
           return Response.json({ id: "hs_contact_99" }, { status: 201 });
         }
@@ -303,22 +320,24 @@ describe("Workspace Tools Overhaul — Steps 1..5 End-to-End Verification", () =
       return new Response("Not found", { status: 404 });
     }) as typeof fetch;
 
-    // 1. Local non-tech query ("dental clinic Austin TX") NEVER calls Hacker News and reports SERP HTTP 429 honestly!
-    const localRes = await discoverLeads(tempDir, "dental clinic Austin TX", {
+    // 1. When primary SERP already fills `limit: 2`, Hacker News is not called
+    const fullSerpRes = await discoverLeads(tempDir, "dental clinic Austin TX", {
+      limit: 2,
       fetchImpl: mockFetch,
     });
+    expect(fullSerpRes.discovered).toBe(2);
     expect(requestedUrls.some((u) => u.includes("algolia.com"))).toBe(false);
-    expect(localRes.discovered).toBe(0);
-    expect(localRes.warnings?.[0]).toContain("HTTP 429");
 
-    // 2. Tech SaaS query DOES include Hacker News signal search
+    // 2. When primary SERP fails (HTTP 429), discoverLeads supplements from Hacker News and surfaces the SERP 429 warning honestly
     requestedUrls.length = 0;
-    const techRes = await discoverLeads(tempDir, "B2B SaaS developer observability startup", {
+    serpMode = "rate_limited";
+    const fallbackRes = await discoverLeads(tempDir, "B2B SaaS developer observability startup", {
+      limit: 2,
       fetchImpl: mockFetch,
     });
     expect(requestedUrls.some((u) => u.includes("algolia.com"))).toBe(true);
-    expect(techRes.discovered).toBe(1);
-
+    expect(fallbackRes.discovered).toBe(1);
+    expect(fallbackRes.warnings?.[0]).toContain("429");
     // 3. Vault `00-charter/SECRETS.env` HUBSPOT_ACCESS_TOKEN is resolved by `syncLeadsToCrm`
     await fs.writeFile(
       path.join(tempDir, ".80degrees", "vault", "00-charter", "SECRETS.env"),

@@ -31,6 +31,7 @@ export interface TenantSyncInput {
   customProviders?: Record<string, Record<string, unknown>>;
   replaceProviders?: string[];
   defaultReasoningEffort?: string | null;
+  agentReasoningEfforts?: Record<string, string | null>;
 }
 
 export interface TenantSyncResult {
@@ -40,6 +41,7 @@ export interface TenantSyncResult {
   authenticatedProviders: string[];
   refreshedOAuth: SyncedCredentialItem[];
   defaultReasoningEffort: string | null;
+  agentReasoningEfforts: Record<string, string>;
 }
 
 interface TenantMetaFile {
@@ -47,6 +49,7 @@ interface TenantMetaFile {
   bearerToken: string;
   tokenSha256: string;
   defaultReasoningEffort?: string | null;
+  agentReasoningEfforts?: Record<string, string>;
   createdAt: string;
   updatedAt: string;
 }
@@ -57,6 +60,7 @@ export interface TenantRuntime {
   readonly bearerToken: string;
   readonly tokenSha256: string;
   defaultReasoningEffort: string | null;
+  agentReasoningEfforts: Record<string, string>;
   readonly storage: AuthStorage;
   readonly registry: ModelRegistry;
   readonly refresher: AuthBrokerRefresher;
@@ -226,66 +230,222 @@ export function resolveWireReasoningEffortForModel(
   return meta.defaultEffort ?? undefined;
 }
 
+const CRBN_IDENTITY_MARKER_RE = /<!--\s*CRBN_AGENT_IDENTITY:\s*(\{[\s\S]*?\})\s*-->/;
+
+export interface PreparedGatewayRequestMeta {
+  request: Request;
+  project?: string;
+  agentId?: string;
+  modelId?: string;
+}
+
+export interface TenantObservedUsageEvent {
+  tenantId: string;
+  provider: string;
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  costUsd: number;
+  project?: string;
+  agentId?: string;
+  timestamp: number;
+}
+
+function collectIdentityTextCandidates(node: unknown, out: string[], depth = 0): void {
+  if (depth > 4 || out.length >= 24 || node == null) return;
+  if (typeof node === "string") {
+    if (node.includes("CRBN_AGENT_IDENTITY")) {
+      out.push(node);
+    }
+    return;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      collectIdentityTextCandidates(item, out, depth + 1);
+      if (out.length >= 24) break;
+    }
+    return;
+  }
+  if (typeof node === "object") {
+    const rec = node as Record<string, unknown>;
+    for (const key of ["system", "instructions", "messages", "input", "content", "text"]) {
+      if (key in rec) {
+        collectIdentityTextCandidates(rec[key], out, depth + 1);
+      }
+    }
+  }
+}
+
+export function extractCrbnIdentityFromLlmPayload(parsed: unknown): {
+  project?: string;
+  agentId?: string;
+  modelId?: string;
+} {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+  const rec = parsed as Record<string, unknown>;
+  const modelId = typeof rec.model === "string" && rec.model.trim() ? rec.model.trim() : undefined;
+  const candidates: string[] = [];
+  collectIdentityTextCandidates(rec, candidates);
+  for (const text of candidates) {
+    const match = text.match(CRBN_IDENTITY_MARKER_RE);
+    if (!match?.[1]) continue;
+    try {
+      const meta = JSON.parse(match[1]) as Record<string, unknown>;
+      const project =
+        typeof meta.project === "string" && meta.project.trim() ? meta.project.trim() : undefined;
+      const agentId =
+        (typeof meta.role === "string" && meta.role.trim()) ||
+        (typeof meta.agentId === "string" && meta.agentId.trim()) ||
+        undefined;
+      if (project || agentId) {
+        return { project, agentId, modelId };
+      }
+    } catch {}
+  }
+  return { modelId };
+}
+
 /**
  * Applies the user's configured CRBN reasoning effort (or the model's own catalog default when
- * unset) onto inbound `/v1/chat/completions` requests that omit `reasoning_effort`.
+ * unset), ensures streaming chat-completions request usage chunks, and extracts embedded CRBN
+ * agent/project identity metadata for accurate per-agent spend metering.
  */
-export async function prepareStudioParityGatewayRequest(
+export async function prepareStudioParityGatewayRequestWithMeta(
   req: Request,
   registry: ModelRegistry,
-  configuredEffort?: string | null
-): Promise<Request> {
-  if (req.method !== "POST") return req;
+  configuredEffort?: string | null,
+  agentReasoningEfforts?: Readonly<Record<string, string>> | null
+): Promise<PreparedGatewayRequestMeta> {
+  const headerProject = req.headers.get("x-crbn-project")?.trim() || undefined;
+  const headerAgent =
+    req.headers.get("x-crbn-agent")?.trim() ||
+    req.headers.get("x-crbn-agent-role")?.trim() ||
+    undefined;
+
+  if (req.method !== "POST") {
+    return { request: req, project: headerProject, agentId: headerAgent };
+  }
   const url = new URL(req.url);
-  if (url.pathname !== "/v1/chat/completions") return req;
+  const isChatCompletions = url.pathname === "/v1/chat/completions";
+  const isMeterablePost =
+    isChatCompletions || url.pathname === "/v1/responses" || url.pathname === "/v1/messages";
+  if (!isMeterablePost) {
+    return { request: req, project: headerProject, agentId: headerAgent };
+  }
 
   let rawText: string;
   try {
     rawText = await req.text();
   } catch {
-    return req;
+    return { request: req, project: headerProject, agentId: headerAgent };
   }
-  if (!rawText) return req;
+  if (!rawText) {
+    return { request: req, project: headerProject, agentId: headerAgent };
+  }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawText);
   } catch {
-    return new Request(req.url, {
+    return {
+      request: new Request(req.url, {
+        method: req.method,
+        headers: req.headers,
+        body: rawText,
+        signal: req.signal,
+      }),
+      project: headerProject,
+      agentId: headerAgent,
+    };
+  }
+
+  const extracted = extractCrbnIdentityFromLlmPayload(parsed);
+  const project = headerProject || extracted.project;
+  const agentId = headerAgent || extracted.agentId;
+  const modelId = extracted.modelId;
+
+  if (isChatCompletions && parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    const bodyObj = parsed as Record<string, unknown>;
+    let mutated = false;
+    const nextBody: Record<string, unknown> = { ...bodyObj };
+
+    const hasExplicitReasoning =
+      "reasoning_effort" in bodyObj && bodyObj.reasoning_effort !== undefined;
+    if (!hasExplicitReasoning && typeof modelId === "string") {
+      const resolved = resolveDynamicRegistryModel(registry, modelId);
+      if (resolved) {
+        const normalizedAgentKey = agentId ? agentId.trim().toLowerCase() : "";
+        const perAgentEffort =
+          (normalizedAgentKey && agentReasoningEfforts?.[normalizedAgentKey]) ||
+          (agentId && agentReasoningEfforts?.[agentId]) ||
+          undefined;
+        const effectiveEffort = perAgentEffort !== undefined ? perAgentEffort : configuredEffort;
+        const targetEffort = resolveWireReasoningEffortForModel(resolved, effectiveEffort);
+        if (targetEffort) {
+          nextBody.reasoning_effort = targetEffort;
+          mutated = true;
+        }
+      }
+    }
+
+    if (bodyObj.stream === true) {
+      const existingStreamOpts =
+        bodyObj.stream_options &&
+        typeof bodyObj.stream_options === "object" &&
+        !Array.isArray(bodyObj.stream_options)
+          ? (bodyObj.stream_options as Record<string, unknown>)
+          : null;
+      if (!existingStreamOpts || existingStreamOpts.include_usage === undefined) {
+        nextBody.stream_options = {
+          ...(existingStreamOpts || {}),
+          include_usage: true,
+        };
+        mutated = true;
+      }
+    }
+
+    if (mutated) {
+      return {
+        request: new Request(req.url, {
+          method: req.method,
+          headers: req.headers,
+          body: JSON.stringify(nextBody),
+          signal: req.signal,
+        }),
+        project,
+        agentId,
+        modelId,
+      };
+    }
+  }
+
+  return {
+    request: new Request(req.url, {
       method: req.method,
       headers: req.headers,
       body: rawText,
       signal: req.signal,
-    });
-  }
+    }),
+    project,
+    agentId,
+    modelId,
+  };
+}
 
-  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-    const hasExplicitReasoning =
-      "reasoning_effort" in parsed && parsed.reasoning_effort !== undefined;
-    const rawModelField = "model" in parsed ? parsed.model : undefined;
-    if (!hasExplicitReasoning && typeof rawModelField === "string") {
-      const resolved = resolveDynamicRegistryModel(registry, rawModelField);
-      if (resolved) {
-        const targetEffort = resolveWireReasoningEffortForModel(resolved, configuredEffort);
-        if (targetEffort) {
-          const updatedBody = { ...parsed, reasoning_effort: targetEffort };
-          return new Request(req.url, {
-            method: req.method,
-            headers: req.headers,
-            body: JSON.stringify(updatedBody),
-            signal: req.signal,
-          });
-        }
-      }
-    }
-  }
-
-  return new Request(req.url, {
-    method: req.method,
-    headers: req.headers,
-    body: rawText,
-    signal: req.signal,
-  });
+export async function prepareStudioParityGatewayRequest(
+  req: Request,
+  registry: ModelRegistry,
+  configuredEffort?: string | null,
+  agentReasoningEfforts?: Readonly<Record<string, string>> | null
+): Promise<Request> {
+  const prepared = await prepareStudioParityGatewayRequestWithMeta(
+    req,
+    registry,
+    configuredEffort,
+    agentReasoningEfforts
+  );
+  return prepared.request;
 }
 
 export function resolveDynamicRegistryModel(
@@ -344,11 +504,49 @@ export function resolveDynamicRegistryModel(
   return nestedExact ? sanitizeResolvedGatewayModel(nestedExact) : undefined;
 }
 
+const GATEWAY_FREE_OR_OAUTH_ONLY_PROVIDERS = new Set([
+  "ollama",
+  "local",
+  "lmstudio",
+  "lm-studio",
+  "llama.cpp",
+  "apple",
+  "web",
+  "openai-codex",
+  "github-copilot",
+  "google-antigravity",
+  "google-gemini-cli",
+  "claude-code",
+  "cursor",
+]);
+
+/**
+ * True strictly when `provider` in `storage` resolves to a concrete user API key
+ * rather than a flat-rate OAuth subscription or keyless local engine.
+ */
+export function isTenantProviderApiKeyBacked(
+  storage: AuthStorage,
+  provider?: string | null
+): boolean {
+  const p = String(provider || "").trim().toLowerCase();
+  if (!p || GATEWAY_FREE_OR_OAUTH_ONLY_PROVIDERS.has(p)) return false;
+  if (storage.keys.keyless(p)) return false;
+  const src = storage.keys.source(p, { env: "aliases" });
+  if (!src || !src.concrete || src.kind === "oauth") return false;
+  return (
+    src.kind === "api_key" ||
+    src.kind === "runtime" ||
+    src.kind === "config" ||
+    src.kind === "env"
+  );
+}
+
 export interface TenantGatewayManagerOptions {
   dataDir?: string;
   refreshIntervalMs?: number;
   enableRefresher?: boolean;
   fetch?: FetchImpl;
+  onUsageObserved?: (event: TenantObservedUsageEvent) => void;
 }
 
 export class TenantGatewayManager {
@@ -358,6 +556,7 @@ export class TenantGatewayManager {
   private readonly refreshIntervalMs: number;
   private readonly enableRefresher: boolean;
   private readonly fetchImpl: FetchImpl;
+  private readonly onUsageObserved?: (event: TenantObservedUsageEvent) => void;
 
   constructor(options: TenantGatewayManagerOptions = {}) {
     this.dataDir =
@@ -367,6 +566,7 @@ export class TenantGatewayManager {
     this.refreshIntervalMs = options.refreshIntervalMs ?? 60_000;
     this.enableRefresher = options.enableRefresher ?? true;
     this.fetchImpl = options.fetch ?? globalThis.fetch;
+    this.onUsageObserved = options.onUsageObserved;
   }
 
   async initExistingTenants(): Promise<void> {
@@ -395,6 +595,14 @@ export class TenantGatewayManager {
       this.tenants.delete(tenantId);
       throw err;
     }
+  }
+
+  peekTenant(rawTenantId: string): { tenantId: string; runtime?: TenantRuntime } {
+    const tenantId = sanitizeTenantId(rawTenantId);
+    return {
+      tenantId,
+      runtime: this.resolvedTenants.get(tenantId),
+    };
   }
 
   async #createTenantRuntime(tenantId: string): Promise<TenantRuntime> {
@@ -437,8 +645,44 @@ export class TenantGatewayManager {
     const storage = await AuthStorage.create(dbPath, {
       usageFetch: bunCompatibleFetch,
     });
+    const origObserve = storage.usage.observe.bind(storage.usage);
+    storage.usage.observe = (entry) => {
+      origObserve(entry);
+      if (!this.onUsageObserved) return;
+      if (!isTenantProviderApiKeyBacked(storage, entry.provider)) return;
+      const inputTok = Math.max(0, Number(entry.usage?.input ?? 0) || 0);
+      const outputTok = Math.max(0, Number(entry.usage?.output ?? 0) || 0);
+      const cacheReadTok = Math.max(0, Number(entry.usage?.cacheRead ?? 0) || 0);
+      const cacheWriteTok = Math.max(0, Number(entry.usage?.cacheWrite ?? 0) || 0);
+      const promptTokens = inputTok + cacheReadTok + cacheWriteTok;
+      const totalTokens = promptTokens + outputTok;
+      const costUsd =
+        typeof entry.costUsd === "number" && Number.isFinite(entry.costUsd)
+          ? Math.max(0, entry.costUsd)
+          : 0;
+      if (totalTokens <= 0 && costUsd <= 0) return;
+      const installId = entry.client?.installId || "";
+      const appLabel = entry.client?.app || "";
+      const project = installId.startsWith("crbn-project:")
+        ? installId.slice("crbn-project:".length).trim() || undefined
+        : undefined;
+      const agentId = appLabel.startsWith("crbn-agent:")
+        ? appLabel.slice("crbn-agent:".length).trim() || undefined
+        : undefined;
+      this.onUsageObserved({
+        tenantId,
+        provider: entry.provider,
+        model: entry.model,
+        promptTokens,
+        completionTokens: outputTok,
+        totalTokens,
+        costUsd,
+        project,
+        agentId,
+        timestamp: entry.at ?? Date.now(),
+      });
+    };
     await storage.credentials.reload();
-
     const registry = new ModelRegistry(storage, modelsPath, {
       cacheDbPath,
       fetch: bunCompatibleFetch,
@@ -460,12 +704,26 @@ export class TenantGatewayManager {
       listModels: () => registry.getAvailable("all"),
     });
 
+    const initialAgentEfforts: Record<string, string> = {};
+    if (
+      meta.agentReasoningEfforts &&
+      typeof meta.agentReasoningEfforts === "object" &&
+      !Array.isArray(meta.agentReasoningEfforts)
+    ) {
+      for (const [k, v] of Object.entries(meta.agentReasoningEfforts)) {
+        if (typeof v === "string" && v.trim()) {
+          initialAgentEfforts[k.trim().toLowerCase()] = v.trim().toLowerCase();
+        }
+      }
+    }
+
     const runtime: TenantRuntime = {
       tenantId,
       tenantDir,
       bearerToken: meta.bearerToken,
       tokenSha256: meta.tokenSha256,
       defaultReasoningEffort: meta.defaultReasoningEffort ?? null,
+      agentReasoningEfforts: initialAgentEfforts,
       storage,
       registry,
       refresher,
@@ -625,12 +883,33 @@ export class TenantGatewayManager {
       await registry.refreshDiscoverableProviders(discoverable, "online").catch(() => {});
     }
 
+    let metaDirty = false;
     if (input.defaultReasoningEffort !== undefined) {
       const nextEffort =
         typeof input.defaultReasoningEffort === "string" && input.defaultReasoningEffort.trim()
           ? input.defaultReasoningEffort.trim().toLowerCase()
           : null;
       runtime.defaultReasoningEffort = nextEffort;
+      metaDirty = true;
+    }
+    if (
+      input.agentReasoningEfforts !== undefined &&
+      input.agentReasoningEfforts !== null &&
+      typeof input.agentReasoningEfforts === "object" &&
+      !Array.isArray(input.agentReasoningEfforts)
+    ) {
+      const cleanedEfforts: Record<string, string> = {};
+      for (const [rawKey, rawVal] of Object.entries(input.agentReasoningEfforts)) {
+        const key = rawKey.trim().toLowerCase();
+        const val = typeof rawVal === "string" ? rawVal.trim().toLowerCase() : "";
+        if (key && val) {
+          cleanedEfforts[key] = val;
+        }
+      }
+      runtime.agentReasoningEfforts = cleanedEfforts;
+      metaDirty = true;
+    }
+    if (metaDirty) {
       const metaPath = path.join(tenantDir, "meta.json");
       try {
         const existingMeta = JSON.parse(await fs.readFile(metaPath, "utf-8")) as TenantMetaFile;
@@ -639,7 +918,8 @@ export class TenantGatewayManager {
           JSON.stringify(
             {
               ...existingMeta,
-              defaultReasoningEffort: nextEffort,
+              defaultReasoningEffort: runtime.defaultReasoningEffort,
+              agentReasoningEfforts: runtime.agentReasoningEfforts,
               updatedAt: new Date().toISOString(),
             },
             null,
@@ -661,6 +941,7 @@ export class TenantGatewayManager {
       authenticatedProviders,
       refreshedOAuth,
       defaultReasoningEffort: runtime.defaultReasoningEffort,
+      agentReasoningEfforts: { ...runtime.agentReasoningEfforts },
     };
   }
 

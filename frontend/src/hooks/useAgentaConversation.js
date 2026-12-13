@@ -142,6 +142,7 @@ export function useAgentaConversation({
   onSessionListChanged,
   onFilesChanged,
   onAlwaysAllowTool,
+  onSessionIdChange,
 }) {
   const [messages, setMessages] = useState(() => {
     const activeFlight = sessionId ? inFlightStreams.get(sessionId) : null;
@@ -181,9 +182,16 @@ export function useAgentaConversation({
   agentRef.current = agent;
   const statusRef = useRef(status);
   statusRef.current = status;
+  const activeTurnIdRef = useRef(activeTurnId);
+  const updateActiveTurnId = useCallback((nextId) => {
+    const normalized = typeof nextId === 'string' && nextId.trim() ? nextId.trim() : null;
+    activeTurnIdRef.current = normalized;
+    setActiveTurnId(normalized);
+  }, []);
+  const onSessionIdChangeRef = useRef(onSessionIdChange);
+  onSessionIdChangeRef.current = onSessionIdChange;
   const watermarkRef = useRef(readCachedWatermark(projectName, sessionId));
   const settleRetryTimerRef = useRef(null);
-
   const syncFromServer = useCallback(
     async (targetSessionId = sessionIdRef.current, { force = false } = {}) => {
       if (!projectName || !targetSessionId) return;
@@ -209,8 +217,10 @@ export function useAgentaConversation({
             snapshot?.execution?.id ||
             snapshot?.session?.turn_id ||
             null;
-          if (turnIdCandidate) {
-            setActiveTurnId(turnIdCandidate);
+          if (turnIdCandidate && isRunningNow) {
+            updateActiveTurnId(turnIdCandidate);
+          } else if (!isRunningNow) {
+            updateActiveTurnId(null);
           }
           if (Array.isArray(snapshot?.pending?.inputs)) {
             setQueuedInputs(normalizePendingInputs(snapshot.pending.inputs));
@@ -299,6 +309,7 @@ export function useAgentaConversation({
     setApprovalError(null);
     setRefusalBanner(null);
     setStopping(false);
+    updateActiveTurnId(null);
     setSettledGateIds(new Set());
     setEditingQueueId(null);
     if (settleRetryTimerRef.current) {
@@ -579,7 +590,8 @@ export function useAgentaConversation({
         return;
       }
 
-      if (freshSessions.delete(targetSessionId)) {
+      const targetIsFreshSession = freshSessions.delete(targetSessionId);
+      if (targetIsFreshSession) {
         setFreshTick((n) => n + 1);
       }
       const cleanPrev = messagesRef.current.filter((m) => !m?.metadata?.livePreview);
@@ -602,6 +614,7 @@ export function useAgentaConversation({
       inFlightStreams.set(targetSessionId, flightRecord);
 
       if (sessionIdRef.current === targetSessionId) {
+        updateActiveTurnId(null);
         setMessages(flightRecord.messages);
         setStatus('submitted');
       }
@@ -615,6 +628,7 @@ export function useAgentaConversation({
         onBusy: 'queue',
         steer,
         idempotencyKey: userMessage.id,
+        isFreshSession: targetIsFreshSession,
       });
 
       let sawFileWrite = false;
@@ -632,7 +646,7 @@ export function useAgentaConversation({
           },
           onChunk: (chunk) => {
             if (chunk?.messageMetadata?.turnId) {
-              setActiveTurnId(chunk.messageMetadata.turnId);
+              updateActiveTurnId(chunk.messageMetadata.turnId);
             }
             if (
               chunk?.type === 'tool-input-available' &&
@@ -724,6 +738,7 @@ export function useAgentaConversation({
       } finally {
         inFlightStreams.delete(targetSessionId);
         if (sessionIdRef.current === targetSessionId) {
+          updateActiveTurnId(null);
           setStatus('ready');
           setStopping(false);
         }
@@ -751,17 +766,19 @@ export function useAgentaConversation({
     const targetSessionId = sessionIdRef.current;
     if (!projectName || !targetSessionId) return;
     setStopping(true);
+    const expectedTurnId = activeTurnIdRef.current || undefined;
+    updateActiveTurnId(null);
 
     const activeFlight = inFlightStreams.get(targetSessionId);
     if (activeFlight?.abortController) {
       activeFlight.abortController.abort();
     }
     await agentaSessionsApi
-      .cancelExecution(projectName, targetSessionId, activeTurnId)
+      .cancelExecution(projectName, targetSessionId, expectedTurnId)
       .catch(() => {});
     setStopping(false);
     setRemoteRunning(false);
-  }, [projectName, activeTurnId]);
+  }, [projectName, updateActiveTurnId]);
 
   const rawApprovals = useMemo(
     () => getPendingApprovals(messages, { stopped: stopping }),
@@ -834,12 +851,18 @@ export function useAgentaConversation({
       });
       setApprovalResponding(false);
       if (!res.ok) {
-        setApprovalError(res.data?.detail || 'Could not submit approval response.');
+        setApprovalError(
+          res.errorMessage ||
+            res.data?.message ||
+            res.data?.detail?.message ||
+            (typeof res.data?.detail === 'string' ? res.data.detail : null) ||
+            'Could not submit approval response.'
+        );
         return false;
       }
       setRemoteRunning(true);
       if (res.data?.execution?.id) {
-        setActiveTurnId(res.data.execution.id);
+        updateActiveTurnId(res.data.execution.id);
       }
       setSettledGateIds((prev) => new Set([...prev, approvalId, resolvedId]));
       setMessages((prev) =>
@@ -1039,34 +1062,59 @@ export function useAgentaConversation({
       const confirm = () => {
         const liveList = messagesRef.current;
         const liveIdx = liveList.findIndex((m) => m.id === turn.message.id);
-        if (liveIdx < 0) return;
+        if (liveIdx < 0) return null;
+
+        // Fork onto a clean server session ID seeded with strictly the kept history so
+        // deleted server turns never remain in Agenta's transcript and syncFromServer
+        // never resurrects rewound messages.
+        const forkedSessionId = generateId('sess_');
+        markAgentaSessionFresh(forkedSessionId);
+        sessionIdRef.current = forkedSessionId;
+        watermarkRef.current = 0;
+        updateActiveTurnId(null);
+        setSettledGateIds(new Set());
+        setQueuedInputs([]);
+        setTurnsUsageMap(new Map());
+        setFreshTick((n) => n + 1);
 
         if (isUser) {
           const truncated = liveList.slice(0, liveIdx);
+          messagesRef.current = truncated;
+          writeCachedMessages(projectName, forkedSessionId, truncated, 0);
           setMessages(truncated);
-          writeCachedMessages(projectName, sessionIdRef.current, truncated);
-        } else {
-          const priorUserIdx = liveList
-            .slice(0, liveIdx)
-            .findLastIndex((m) => m.role === 'user');
-          if (priorUserIdx >= 0) {
-            const userMsg = liveList[priorUserIdx];
-            const priorText = (userMsg.parts || [])
-              .filter((p) => p?.type === 'text')
-              .map((p) => p.text)
-              .join('\n');
-            const priorFiles = (userMsg.parts || []).filter((p) => p?.type === 'file');
-            const truncated = liveList.slice(0, priorUserIdx);
-            setMessages(truncated);
-            messagesRef.current = truncated;
-            executeSend({ text: priorText, prebuiltParts: priorFiles });
-          }
+          onSessionIdChangeRef.current?.(forkedSessionId);
+          return forkedSessionId;
         }
+
+        const priorUserIdx = liveList
+          .slice(0, liveIdx)
+          .findLastIndex((m) => m.role === 'user');
+        if (priorUserIdx >= 0) {
+          const userMsg = liveList[priorUserIdx];
+          const priorText = (userMsg.parts || [])
+            .filter((p) => p?.type === 'text')
+            .map((p) => p.text)
+            .join('\n');
+          const priorFiles = (userMsg.parts || []).filter((p) => p?.type === 'file');
+          const truncated = liveList.slice(0, priorUserIdx);
+          messagesRef.current = truncated;
+          writeCachedMessages(projectName, forkedSessionId, truncated, 0);
+          setMessages(truncated);
+          onSessionIdChangeRef.current?.(forkedSessionId);
+          void executeSend({
+            text: priorText,
+            prebuiltParts: priorFiles,
+            sessionIdOverride: forkedSessionId,
+          });
+        } else {
+          onSessionIdChangeRef.current?.(forkedSessionId);
+        }
+        return forkedSessionId;
       };
 
       return { sideEffects, restoreText, confirm };
     },
-    [projectName, executeSend]
+    [projectName, executeSend, updateActiveTurnId]
   );
 
   const busy = status === 'submitted' || status === 'streaming' || remoteRunning;

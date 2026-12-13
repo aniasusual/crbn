@@ -65,34 +65,34 @@
 .ag-bb-theme-dark {
   --ag-bb-bg: transparent;
   --ag-bb-sidebar: transparent;
-  --ag-bb-raised: rgba(255, 255, 255, 0.04);
-  --ag-bb-card: rgba(255, 255, 255, 0.045);
-  --ag-bb-inset: rgba(255, 255, 255, 0.04);
+  --ag-bb-raised: var(--app-surface, rgba(255, 255, 255, 0.04));
+  --ag-bb-card: var(--app-surface, rgba(255, 255, 255, 0.045));
+  --ag-bb-inset: var(--app-surface-card, rgba(255, 255, 255, 0.04));
   --ag-bb-border: transparent;
   --ag-bb-border-subtle: transparent;
   --ag-bb-divider: transparent;
-  --ag-bb-fg: #f7f8f8;
-  --ag-bb-fg-secondary: #9ca0aa;
-  --ag-bb-fg-tertiary: #62666f;
-  --ag-bb-placeholder: #62666f;
-  --ag-bb-accent-hover: rgba(255, 255, 255, 0.05);
-  --ag-bb-primary: #5e6ad2;
-  --ag-bb-primary-hover: #6e7ae2;
-  --ag-bb-primary-fg: #ffffff;
-  --ag-bb-chip-bg: rgba(255, 255, 255, 0.06);
-  --ag-bb-warning-bg: rgba(245, 158, 11, 0.14);
-  --ag-bb-warning-text: #fbbf24;
-  --ag-bb-success-bg: rgba(34, 197, 94, 0.14);
-  --ag-bb-success-text: #4ade80;
-  --ag-bb-error-bg: rgba(239, 68, 68, 0.14);
-  --ag-bb-error-text: #f87171;
+  --ag-bb-fg: var(--ink, #f7f8f8);
+  --ag-bb-fg-secondary: var(--ink-2, #9ca0aa);
+  --ag-bb-fg-tertiary: var(--ink-3, #62666f);
+  --ag-bb-placeholder: var(--ink-soft, #62666f);
+  --ag-bb-accent-hover: var(--app-surface-hover, rgba(255, 255, 255, 0.05));
+  --ag-bb-primary: var(--red, #b8431f);
+  --ag-bb-primary-hover: var(--red-hover, #9f3616);
+  --ag-bb-primary-fg: var(--user-bubble-fg, #faf8f2);
+  --ag-bb-chip-bg: var(--app-surface-card, rgba(255, 255, 255, 0.06));
+  --ag-bb-warning-bg: var(--status-amber-bg, rgba(245, 158, 11, 0.14));
+  --ag-bb-warning-text: var(--status-amber-fg, #fbbf24);
+  --ag-bb-success-bg: var(--status-green-bg, rgba(34, 197, 94, 0.14));
+  --ag-bb-success-text: var(--status-green-fg, #4ade80);
+  --ag-bb-error-bg: var(--status-red-bg, rgba(239, 68, 68, 0.14));
+  --ag-bb-error-text: var(--status-red-fg, #f87171);
   --ag-bb-error-border: transparent;
   --ag-bb-shadow: none;
-  --ag-run-status-success: #22c55e;
-  --ag-run-status-warning: #f59e0b;
-  --ag-run-status-default: #62666f;
-  --ag-run-status-processing: #5e6ad2;
-  --ag-run-status-error: #ef4444;
+  --ag-run-status-success: var(--status-green-fg, #22c55e);
+  --ag-run-status-warning: var(--status-amber-fg, #f59e0b);
+  --ag-run-status-default: var(--ink-soft, #62666f);
+  --ag-run-status-processing: var(--status-blue-fg, #3b82f6);
+  --ag-run-status-error: var(--status-red-fg, #ef4444);
 }
 
 .ag-bb-panel {

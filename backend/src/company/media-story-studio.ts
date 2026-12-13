@@ -6,13 +6,16 @@ import type { ProductTruth } from "./product-truth";
 import { resolvePreviewCaptureTarget, type PreviewCaptureAdapter } from "./preview-capture";
 import type { ModelsService } from "../models-service";
 import {
+  callPlatformMediaGatewayGenerate,
   generateGeminiStudioAiClip,
   generateGeminiStudioImage,
   generateGeminiStudioMusic,
   generateGeminiStudioTts,
   inspectGeminiStudioCapabilities,
+  normalizeGeminiAspect,
   resolveGeminiMediaApiKey,
-  type GeminiStudioAspect,
+  type GeminiMediaAction,
+  type GeminiReferenceImageInput,
 } from "./gemini-media-studio";
 import {
   ASPECT_DIMENSIONS,
@@ -195,6 +198,9 @@ export async function composeHybridStoryVideo(options: {
           if (okH && fsSync.existsSync(hPng)) headlinePng = hPng;
         }
 
+        const audioArgs = sc.keepAudio
+          ? ["-map", "0:a?", "-c:a", "aac", "-b:a", "192k"]
+          : ["-an"];
         const args = headlinePng
           ? [
               ...trimArgs,
@@ -206,9 +212,9 @@ export async function composeHybridStoryVideo(options: {
               `[0:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},fps=30,format=yuv420p[base];[base][1:v]overlay=0:0,format=yuv420p[vout]`,
               "-map",
               "[vout]",
+              ...audioArgs,
               "-t",
               String(targetDur),
-              "-an",
               "-c:v",
               "libx264",
               "-preset",
@@ -225,9 +231,9 @@ export async function composeHybridStoryVideo(options: {
               srcAbs,
               "-vf",
               `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},fps=30,format=yuv420p`,
+              ...(sc.keepAudio ? ["-map", "0:v:0", ...audioArgs] : ["-an"]),
               "-t",
               String(targetDur),
-              "-an",
               "-c:v",
               "libx264",
               "-preset",
@@ -633,18 +639,26 @@ export async function composeHybridStoryVideo(options: {
 }
 
 export async function handleMediaProxyRequest(params: {
-  action: "tts" | "bg-image" | "music" | "ai-clip" | "models";
+  action: GeminiMediaAction;
   text?: string;
   voice?: string;
+  preferWav?: boolean;
   prompt?: string;
   progression?: string;
   aspect?: string;
   durationSec?: number;
+  quality?: string;
   model?: string;
   size?: string;
   referenceImageBytes?: Uint8Array;
   referenceImageMimeType?: string;
+  referenceImages?: GeminiReferenceImageInput[];
+  lastFrameImage?: GeminiReferenceImageInput | null;
   projectPath?: string;
+  projectName?: string;
+  agentId?: string;
+  agentaAccessToken?: string | null;
+  mediaGatewayUrl?: string | null;
   modelsService?: ModelsService | null;
   geminiApiKey?: string;
   fetchImpl?: typeof fetch;
@@ -660,16 +674,28 @@ export async function handleMediaProxyRequest(params: {
   const fetchFn = params.fetchImpl ?? globalThis.fetch;
   const resolvedGemini = await resolveGeminiMediaApiKey({
     explicitApiKey: params.geminiApiKey,
-    projectPath: params.projectPath,
-    modelsService: params.modelsService,
   });
-  const geminiKey = resolvedGemini.apiKey;
+  const explicitKey = resolvedGemini.apiKey;
+
+  const combinedRefs: GeminiReferenceImageInput[] = [
+    ...(params.referenceImages || []),
+    ...(params.referenceImageBytes?.byteLength
+      ? [
+          {
+            bytes: params.referenceImageBytes,
+            mimeType: params.referenceImageMimeType || "image/png",
+          },
+        ]
+      : []),
+  ];
 
   if (params.action === "models") {
     const caps = await inspectGeminiStudioCapabilities({
-      explicitApiKey: geminiKey || undefined,
+      explicitApiKey: explicitKey || undefined,
       projectPath: params.projectPath,
-      modelsService: params.modelsService,
+      projectName: params.projectName,
+      agentaAccessToken: params.agentaAccessToken,
+      mediaGatewayUrl: params.mediaGatewayUrl,
       fetchImpl: fetchFn,
     });
     return {
@@ -686,191 +712,167 @@ export async function handleMediaProxyRequest(params: {
         status: 400,
         contentType: "application/json",
         body: JSON.stringify({
-          error: "zero_slop_policy_violation",
-          detail: check.reason,
+          error: "invalid_media_prompt",
+          detail: check.reason || "Video generation prompt cannot be empty.",
         }),
       };
     }
-    if (!geminiKey) {
+    if (explicitKey) {
+      const clipRes = await generateGeminiStudioAiClip({
+        apiKey: explicitKey,
+        prompt: check.sanitizedPrompt,
+        progression: params.progression,
+        aspect: params.aspect === "9:16" ? "9:16" : "16:9",
+        durationSec: params.durationSec,
+        quality: params.quality,
+        model: params.model,
+        referenceImage: combinedRefs[0] || null,
+        lastFrameImage: params.lastFrameImage || null,
+        fetchImpl: params.fetchImpl,
+        ffmpegRunner: params.ffmpegRunner,
+      });
+      if (!clipRes.ok) {
+        return {
+          status: clipRes.status,
+          contentType: "application/json",
+          body: JSON.stringify({ error: clipRes.error, detail: clipRes.detail }),
+        };
+      }
       return {
-        status: 503,
-        contentType: "application/json",
-        body: JSON.stringify({
-          error: "media_provider_not_configured",
-          detail:
-            "No Gemini API key configured for AI video clip generation. Connect Google/Gemini in Model Settings or fall back to crbn-demo live UI capture + branded HTML cards.",
-        }),
+        status: 200,
+        contentType: "video/mp4",
+        body: clipRes.videoBytes,
+        keyframePngBytes: clipRes.keyframePngBytes,
+        modelUsed: clipRes.modelUsed,
+        modeUsed: clipRes.mode,
       };
     }
-    const clipRes = await generateGeminiStudioAiClip({
-      apiKey: geminiKey,
-      prompt: params.prompt || "",
+    return await callPlatformMediaGatewayGenerate({
+      action: "ai-clip",
+      prompt: check.sanitizedPrompt,
       progression: params.progression,
       aspect: params.aspect === "9:16" ? "9:16" : "16:9",
       durationSec: params.durationSec,
+      quality: params.quality,
       model: params.model,
-      referenceImage: params.referenceImageBytes
-        ? {
-            bytes: params.referenceImageBytes,
-            mimeType: params.referenceImageMimeType || "image/png",
-          }
-        : null,
+      referenceImages: combinedRefs.slice(0, 1),
+      lastFrameImage: params.lastFrameImage || null,
+      projectPath: params.projectPath,
+      projectName: params.projectName,
+      agentId: params.agentId,
+      agentaAccessToken: params.agentaAccessToken,
+      mediaGatewayUrl: params.mediaGatewayUrl,
       fetchImpl: params.fetchImpl,
       ffmpegRunner: params.ffmpegRunner,
     });
-    if (!clipRes.ok) {
-      return {
-        status: clipRes.status,
-        contentType: "application/json",
-        body: JSON.stringify({ error: clipRes.error, detail: clipRes.detail }),
-      };
-    }
-    return {
-      status: 200,
-      contentType: "video/mp4",
-      body: clipRes.videoBytes,
-      keyframePngBytes: clipRes.keyframePngBytes,
-      modelUsed: clipRes.modelUsed,
-      modeUsed: clipRes.mode,
-    };
   }
 
   if (params.action === "music") {
-    if (!geminiKey) {
+    const musicPrompt = String(params.prompt || params.text || "").trim();
+    if (!musicPrompt) {
       return {
-        status: 503,
+        status: 400,
         contentType: "application/json",
         body: JSON.stringify({
-          error: "media_provider_not_configured",
-          detail: "No Gemini API key configured for Lyria music generation.",
+          error: "missing_prompt",
+          detail: "Music prompt is required.",
         }),
       };
     }
-    const musRes = await generateGeminiStudioMusic({
-      apiKey: geminiKey,
-      prompt: params.prompt || params.text || "",
-      model: params.model,
-      fetchImpl: params.fetchImpl,
-    });
-    if (!musRes.ok) {
+    if (explicitKey) {
+      const musRes = await generateGeminiStudioMusic({
+        apiKey: explicitKey,
+        prompt: musicPrompt,
+        model: params.model,
+        fetchImpl: params.fetchImpl,
+      });
+      if (!musRes.ok) {
+        return {
+          status: musRes.status,
+          contentType: "application/json",
+          body: JSON.stringify({ error: musRes.error, detail: musRes.detail }),
+        };
+      }
       return {
-        status: musRes.status,
-        contentType: "application/json",
-        body: JSON.stringify({ error: musRes.error, detail: musRes.detail }),
+        status: 200,
+        contentType: "audio/mpeg",
+        body: musRes.bytes,
+        modelUsed: musRes.modelUsed,
       };
     }
-    return {
-      status: 200,
-      contentType: "audio/mpeg",
-      body: musRes.bytes,
-      modelUsed: musRes.modelUsed,
-    };
+    return await callPlatformMediaGatewayGenerate({
+      action: "music",
+      prompt: musicPrompt,
+      model: params.model,
+      projectPath: params.projectPath,
+      projectName: params.projectName,
+      agentId: params.agentId,
+      agentaAccessToken: params.agentaAccessToken,
+      mediaGatewayUrl: params.mediaGatewayUrl,
+      fetchImpl: params.fetchImpl,
+      ffmpegRunner: params.ffmpegRunner,
+    });
   }
 
-  if (params.action === "bg-image") {
+  if (params.action === "image" || params.action === "bg-image") {
     const check = validateBackgroundImagePrompt(params.prompt || "");
     if (!check.valid) {
       return {
         status: 400,
         contentType: "application/json",
         body: JSON.stringify({
-          error: "zero_slop_policy_violation",
-          detail: check.reason,
+          error: "invalid_media_prompt",
+          detail: check.reason || "Image generation prompt cannot be empty.",
         }),
       };
     }
-
-    if (geminiKey) {
-      const inferredAspect: GeminiStudioAspect =
-        params.aspect === "9:16" ||
-        params.aspect === "16:9" ||
-        params.aspect === "4:5" ||
-        params.aspect === "1:1"
-          ? params.aspect
-          : params.size === "1024x1536"
-          ? "9:16"
-          : params.size === "1536x1024"
-          ? "16:9"
-          : "16:9";
+    const inferredAspect = normalizeGeminiAspect(
+      params.aspect,
+      params.size,
+      params.action === "image" ? "1:1" : "16:9"
+    );
+    if (explicitKey) {
       const gemImg = await generateGeminiStudioImage({
-        apiKey: geminiKey,
+        apiKey: explicitKey,
         prompt: check.sanitizedPrompt,
+        mode: params.action,
         aspect: inferredAspect,
+        quality: params.quality,
         model: params.model,
-        referenceImage: params.referenceImageBytes
-          ? {
-              bytes: params.referenceImageBytes,
-              mimeType: params.referenceImageMimeType || "image/png",
-            }
-          : null,
+        referenceImages: combinedRefs,
         skipSlopCheck: true,
         fetchImpl: params.fetchImpl,
       });
-      if (gemImg.ok) {
+      if (!gemImg.ok) {
         return {
-          status: 200,
-          contentType: gemImg.mimeType,
-          body: gemImg.bytes,
-          modelUsed: gemImg.modelUsed,
+          status: gemImg.status,
+          contentType: "application/json",
+          body: JSON.stringify({ error: gemImg.error, detail: gemImg.detail }),
         };
       }
       return {
-        status: gemImg.status,
-        contentType: "application/json",
-        body: JSON.stringify({ error: gemImg.error, detail: gemImg.detail }),
-      };
-    }
-
-    const openaiKey = process.env.OPENAI_API_KEY?.trim();
-    if (!openaiKey) {
-      return {
-        status: 503,
-        contentType: "application/json",
-        body: JSON.stringify({
-          error: "media_provider_not_configured",
-          detail:
-            "No Gemini API key configured for scene image generation. Connect Google/Gemini in Model Settings or proceed using HTML/CSS templates and live PreviewPanel captures.",
-        }),
-      };
-    }
-
-    const res = await fetchFn("https://api.openai.com/v1/images/generations", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${openaiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: "gpt-image-1",
-        prompt: check.sanitizedPrompt,
-        size: params.size || "1024x1024",
-      }),
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!res.ok) {
-      return {
-        status: res.status,
-        contentType: "application/json",
-        body: JSON.stringify({
-          error: "upstream_image_error",
-          detail: await res.text().catch(() => `HTTP ${res.status}`),
-        }),
-      };
-    }
-    const json = (await res.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
-    const b64 = json.data?.[0]?.b64_json;
-    if (b64) {
-      return {
         status: 200,
-        contentType: "image/png",
-        body: new Uint8Array(Buffer.from(b64, "base64")),
+        contentType: gemImg.mimeType,
+        body: gemImg.bytes,
+        modelUsed: gemImg.modelUsed,
       };
     }
-    return {
-      status: 502,
-      contentType: "application/json",
-      body: JSON.stringify({ error: "empty_image_response" }),
-    };
+    return await callPlatformMediaGatewayGenerate({
+      action: params.action,
+      prompt: check.sanitizedPrompt,
+      aspect: inferredAspect,
+      size: params.size,
+      quality: params.quality,
+      model: params.model,
+      referenceImages: combinedRefs,
+      projectPath: params.projectPath,
+      projectName: params.projectName,
+      agentId: params.agentId,
+      agentaAccessToken: params.agentaAccessToken,
+      mediaGatewayUrl: params.mediaGatewayUrl,
+      fetchImpl: params.fetchImpl,
+      ffmpegRunner: params.ffmpegRunner,
+    });
   }
 
   if (params.action === "tts") {
@@ -882,109 +884,43 @@ export async function handleMediaProxyRequest(params: {
         body: JSON.stringify({ error: "missing_text", detail: "TTS text is required." }),
       };
     }
-
-    if (geminiKey) {
+    if (explicitKey) {
       const gemTts = await generateGeminiStudioTts({
-        apiKey: geminiKey,
+        apiKey: explicitKey,
         text: cleanText,
         voice: params.voice,
         model: params.model,
+        preferWav: params.preferWav,
         fetchImpl: params.fetchImpl,
       });
-      if (gemTts.ok) {
+      if (!gemTts.ok) {
         return {
-          status: 200,
-          contentType: gemTts.mimeType === "audio/wav" ? "audio/wav" : "audio/mpeg",
-          body: gemTts.bytes,
-          modelUsed: gemTts.modelUsed,
-        };
-      }
-      return {
-        status: gemTts.status,
-        contentType: "application/json",
-        body: JSON.stringify({ error: gemTts.error, detail: gemTts.detail }),
-      };
-    }
-
-    const openaiKey = process.env.OPENAI_API_KEY?.trim();
-    const elevenLabsKey = process.env.ELEVENLABS_API_KEY?.trim();
-    if (!openaiKey && !elevenLabsKey) {
-      return {
-        status: 503,
-        contentType: "application/json",
-        body: JSON.stringify({
-          error: "media_provider_not_configured",
-          detail:
-            "No Gemini API key configured for TTS voiceover. Connect Google/Gemini in Model Settings or proceed with burned captions.",
-        }),
-      };
-    }
-
-    if (!openaiKey && elevenLabsKey) {
-      const voiceId =
-        params.voice && /^[a-zA-Z0-9]{15,32}$/.test(params.voice.trim())
-          ? params.voice.trim()
-          : "21m00Tcm4TlvDq8ikWAM";
-      const elRes = await fetchFn(
-        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`,
-        {
-          method: "POST",
-          headers: {
-            "xi-api-key": elevenLabsKey,
-            "Content-Type": "application/json",
-            Accept: "audio/mpeg",
-          },
-          body: JSON.stringify({
-            text: cleanText.slice(0, 4000),
-            model_id: "eleven_multilingual_v2",
-          }),
-          signal: AbortSignal.timeout(30_000),
-        }
-      );
-      if (!elRes.ok) {
-        return {
-          status: elRes.status,
+          status: gemTts.status,
           contentType: "application/json",
-          body: JSON.stringify({
-            error: "upstream_tts_error",
-            detail: await elRes.text().catch(() => `HTTP ${elRes.status}`),
-          }),
+          body: JSON.stringify({ error: gemTts.error, detail: gemTts.detail }),
         };
       }
       return {
         status: 200,
-        contentType: "audio/mpeg",
-        body: new Uint8Array(await elRes.arrayBuffer()),
+        contentType: gemTts.mimeType === "audio/wav" ? "audio/wav" : "audio/mpeg",
+        body: gemTts.bytes,
+        modelUsed: gemTts.modelUsed,
       };
     }
-    const res = await fetchFn("https://api.openai.com/v1/audio/speech", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${openaiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: "gpt-4o-mini-tts",
-        voice: params.voice || "alloy",
-        input: cleanText.slice(0, 4000),
-      }),
-      signal: AbortSignal.timeout(30_000),
+    return await callPlatformMediaGatewayGenerate({
+      action: "tts",
+      text: cleanText,
+      voice: params.voice,
+      model: params.model,
+      preferWav: params.preferWav,
+      projectPath: params.projectPath,
+      projectName: params.projectName,
+      agentId: params.agentId,
+      agentaAccessToken: params.agentaAccessToken,
+      mediaGatewayUrl: params.mediaGatewayUrl,
+      fetchImpl: params.fetchImpl,
+      ffmpegRunner: params.ffmpegRunner,
     });
-    if (!res.ok) {
-      return {
-        status: res.status,
-        contentType: "application/json",
-        body: JSON.stringify({
-          error: "upstream_tts_error",
-          detail: await res.text().catch(() => `HTTP ${res.status}`),
-        }),
-      };
-    }
-    return {
-      status: 200,
-      contentType: "audio/mpeg",
-      body: new Uint8Array(await res.arrayBuffer()),
-    };
   }
 
   return {

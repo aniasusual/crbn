@@ -37,6 +37,55 @@ const RevertIcon = ({ size = 13 }) => (
   </svg>
 );
 
+const EyePreviewIcon = ({ size = 14 }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.9"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
+    <circle cx="12" cy="12" r="3" />
+  </svg>
+);
+
+const CopyMiniIcon = ({ copied = false, size = 13.5 }) =>
+  copied ? (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polyline points="20 6 9 17 4 12" />
+    </svg>
+  ) : (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </svg>
+  );
+
 // Exact SUGGESTIONS from Agenta's InstructionsDrawer.tsx
 export const INSTRUCTION_SUGGESTIONS = [
   {
@@ -224,25 +273,29 @@ export function InstructionsDrawer({
   open,
   filename = 'AGENTS.md',
   value = '',
+  fullBuiltPrompt = null,
   onChange,
   onCancel,
   onSave,
   disabled = false,
   dirty = false,
 }) {
-  // In Agenta's InstructionsDrawer, defaultView="rendered", with top-right toggle switching "Source" <-> "Rich text"
+  // In Agenta's InstructionsDrawer, defaultView="source", with top-right toggle switching "Source" <-> "Rich text"
   const [viewMode, setViewMode] = useState('source'); // 'source' | 'rendered'
+  const [previewBuilt, setPreviewBuilt] = useState(false);
+  const [copiedBuilt, setCopiedBuilt] = useState(false);
   const [blockMenuOpen, setBlockMenuOpen] = useState(false);
   const [currentBlockLabel, setCurrentBlockLabel] = useState('Normal text');
   const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
   const [linkUrlDraft, setLinkUrlDraft] = useState('');
   const [tablePopoverOpen, setTablePopoverOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
-
   const textareaRef = useRef(null);
 
   useEffect(() => {
     if (open) {
+      setPreviewBuilt(false);
+      setCopiedBuilt(false);
       setBlockMenuOpen(false);
       setLinkPopoverOpen(false);
       setTablePopoverOpen(false);
@@ -367,6 +420,29 @@ export function InstructionsDrawer({
     [disabled, onChange]
   );
 
+  const hasBuiltPreview =
+    filename === 'AGENTS.md' &&
+    typeof fullBuiltPrompt === 'string' &&
+    fullBuiltPrompt.trim().length > 0;
+  const isReadOnlyBuiltView = previewBuilt && hasBuiltPreview;
+  const effectiveDisabled = disabled || isReadOnlyBuiltView;
+  const displayedContent = isReadOnlyBuiltView ? fullBuiltPrompt : value;
+  const builtWordCount = useMemo(
+    () =>
+      hasBuiltPreview
+        ? fullBuiltPrompt.trim().split(/\s+/).filter(Boolean).length
+        : 0,
+    [hasBuiltPreview, fullBuiltPrompt]
+  );
+
+  const handleCopyBuilt = useCallback(() => {
+    if (!hasBuiltPreview) return;
+    navigator.clipboard?.writeText(fullBuiltPrompt).then(() => {
+      setCopiedBuilt(true);
+      setTimeout(() => setCopiedBuilt(false), 1800);
+    }).catch(() => {});
+  }, [hasBuiltPreview, fullBuiltPrompt]);
+
   if (!open) return null;
 
   return (
@@ -383,7 +459,13 @@ export function InstructionsDrawer({
               <FileTextIcon size={14} />
             </span>
             <span className="ag-inst-drawer__filename">{filename}</span>
-            {dirty && <span className="ag-inst-drawer__dirty-pill">Unsaved changes</span>}
+            {isReadOnlyBuiltView ? (
+              <span className="ag-inst-drawer__readonly-pill">
+                Read-only · Full Built Prompt ({builtWordCount} words · {fullBuiltPrompt.length.toLocaleString()} chars)
+              </span>
+            ) : (
+              dirty && <span className="ag-inst-drawer__dirty-pill">Unsaved changes</span>
+            )}
           </div>
           <button
             type="button"
@@ -399,19 +481,25 @@ export function InstructionsDrawer({
         <div className="ag-inst-drawer__body">
           <div
             className="ag-inst-editor-col"
-            onDragOverCapture={handleDragOver}
-            onDragLeaveCapture={handleDragLeave}
-            onDropCapture={handleDrop}
+            onDragOverCapture={isReadOnlyBuiltView ? undefined : handleDragOver}
+            onDragLeaveCapture={isReadOnlyBuiltView ? undefined : handleDragLeave}
+            onDropCapture={isReadOnlyBuiltView ? undefined : handleDrop}
           >
             <div className="ag-inst-editor-box">
               {/* Pinned MarkdownToolbar + Source/Rich text toggle */}
               <div className="ag-inst-toolbar">
                 <div className="ag-inst-toolbar__left">
+                  {isReadOnlyBuiltView ? (
+                    <span className="ag-inst-toolbar__readonly-hint">
+                      Final merged prompt sent to this agent (template + live runtime context)
+                    </span>
+                  ) : (
+                    <>
                   {/* Block Type Dropdown */}
                   <div className="ag-inst-toolbar__dropdown-wrap">
                     <button
                       type="button"
-                      disabled={disabled}
+                      disabled={effectiveDisabled}
                       className="ag-inst-toolbar__block-btn"
                       onClick={() => setBlockMenuOpen((v) => !v)}
                     >
@@ -444,7 +532,7 @@ export function InstructionsDrawer({
 
                   <button
                     type="button"
-                    disabled={disabled}
+                    disabled={effectiveDisabled}
                     className="ag-inst-toolbar__btn"
                     title="Bold"
                     onClick={() => applyWrapFormat('**', '**', 'bold text')}
@@ -453,7 +541,7 @@ export function InstructionsDrawer({
                   </button>
                   <button
                     type="button"
-                    disabled={disabled}
+                    disabled={effectiveDisabled}
                     className="ag-inst-toolbar__btn"
                     title="Italic"
                     onClick={() => applyWrapFormat('*', '*', 'italic text')}
@@ -462,7 +550,7 @@ export function InstructionsDrawer({
                   </button>
                   <button
                     type="button"
-                    disabled={disabled}
+                    disabled={effectiveDisabled}
                     className="ag-inst-toolbar__btn"
                     title="Strikethrough"
                     onClick={() => applyWrapFormat('~~', '~~', 'strikethrough')}
@@ -471,7 +559,7 @@ export function InstructionsDrawer({
                   </button>
                   <button
                     type="button"
-                    disabled={disabled}
+                    disabled={effectiveDisabled}
                     className="ag-inst-toolbar__btn"
                     title="Inline code"
                     onClick={() => applyWrapFormat('`', '`', 'code')}
@@ -483,7 +571,7 @@ export function InstructionsDrawer({
 
                   <button
                     type="button"
-                    disabled={disabled}
+                    disabled={effectiveDisabled}
                     className="ag-inst-toolbar__btn"
                     title="Bulleted list"
                     onClick={() => applyLinePrefix('- ')}
@@ -492,7 +580,7 @@ export function InstructionsDrawer({
                   </button>
                   <button
                     type="button"
-                    disabled={disabled}
+                    disabled={effectiveDisabled}
                     className="ag-inst-toolbar__btn"
                     title="Numbered list"
                     onClick={() => applyLinePrefix('1. ')}
@@ -506,7 +594,7 @@ export function InstructionsDrawer({
                   <div className="ag-inst-toolbar__dropdown-wrap">
                     <button
                       type="button"
-                      disabled={disabled}
+                      disabled={effectiveDisabled}
                       className="ag-inst-toolbar__btn"
                       title="Insert link"
                       onClick={() => {
@@ -537,7 +625,7 @@ export function InstructionsDrawer({
                   <div className="ag-inst-toolbar__dropdown-wrap">
                     <button
                       type="button"
-                      disabled={disabled}
+                      disabled={effectiveDisabled}
                       className="ag-inst-toolbar__btn"
                       title="Insert table"
                       onClick={() => {
@@ -553,37 +641,87 @@ export function InstructionsDrawer({
                       </div>
                     )}
                   </div>
+                    </>
+                  )}
                 </div>
 
-                {/* Source <-> Rich text toggle (from Agenta's MarkdownEditor.tsx:319-328) */}
-                <button
-                  type="button"
-                  disabled={disabled}
-                  className="ag-inst-toolbar__view-toggle"
-                  onClick={() =>
-                    setViewMode((prev) => (prev === 'source' ? 'rendered' : 'source'))
-                  }
-                >
-                  {viewMode === 'source' ? 'Rich text' : 'Source'}
-                </button>
+                <div className="ag-inst-toolbar__right">
+                  {hasBuiltPreview && (
+                    <>
+                      {isReadOnlyBuiltView && (
+                        <button
+                          type="button"
+                          className="ag-inst-toolbar__icon-toggle"
+                          onClick={handleCopyBuilt}
+                          aria-label={copiedBuilt ? 'Copied full built prompt' : 'Copy full built prompt'}
+                          title={copiedBuilt ? 'Copied' : 'Copy full built prompt'}
+                        >
+                          <CopyMiniIcon copied={copiedBuilt} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className={`ag-inst-toolbar__built-toggle ${
+                          isReadOnlyBuiltView ? 'is-active' : ''
+                        }`}
+                        aria-pressed={isReadOnlyBuiltView}
+                        aria-label={
+                          isReadOnlyBuiltView
+                            ? 'Return to editable template'
+                            : 'Preview full built prompt'
+                        }
+                        onClick={() => {
+                          setBlockMenuOpen(false);
+                          setLinkPopoverOpen(false);
+                          setTablePopoverOpen(false);
+                          setPreviewBuilt((prev) => !prev);
+                        }}
+                        title={
+                          isReadOnlyBuiltView
+                            ? 'Return to editable template'
+                            : 'Preview full built prompt (read-only)'
+                        }
+                      >
+                        <EyePreviewIcon />
+                      </button>
+                    </>
+                  )}
+
+                  {/* Source <-> Rich text toggle */}
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    className="ag-inst-toolbar__view-toggle"
+                    onClick={() =>
+                      setViewMode((prev) => (prev === 'source' ? 'rendered' : 'source'))
+                    }
+                  >
+                    {viewMode === 'source' ? 'Rich text' : 'Source'}
+                  </button>
+                </div>
               </div>
 
-              {/* Editor Content Area */}
+              {/* Editor / Read-Only Built Preview Content Area */}
               {viewMode === 'rendered' ? (
                 <div
-                  className="ag-inst-editor-rendered"
-                  onClick={() => setViewMode('source')}
-                  title="Click to edit source"
+                  className={`ag-inst-editor-rendered ${
+                    isReadOnlyBuiltView ? 'ag-inst-editor-rendered--readonly' : ''
+                  }`}
+                  onClick={isReadOnlyBuiltView ? undefined : () => setViewMode('source')}
+                  title={isReadOnlyBuiltView ? 'Read-only full built prompt' : 'Click to edit source'}
                 >
-                  <MarkdownRenderer content={value || '*Empty instructions*'} />
+                  <MarkdownRenderer content={displayedContent || '*Empty instructions*'} />
                 </div>
               ) : (
                 <textarea
                   ref={textareaRef}
-                  className="ag-inst-editor-textarea"
-                  value={value}
+                  className={`ag-inst-editor-textarea ${
+                    isReadOnlyBuiltView ? 'ag-inst-editor-textarea--readonly' : ''
+                  }`}
+                  value={displayedContent}
+                  readOnly={isReadOnlyBuiltView}
                   disabled={disabled}
-                  onChange={(e) => onChange(e.target.value)}
+                  onChange={isReadOnlyBuiltView ? undefined : (e) => onChange(e.target.value)}
                   placeholder="# Role&#10;&#10;Describe what the agent does and how it should behave…"
                   spellCheck={false}
                 />
@@ -623,7 +761,7 @@ export function InstructionsDrawer({
                   <button
                     key={s.label}
                     type="button"
-                    disabled={disabled}
+                    disabled={effectiveDisabled}
                     className="ag-inst-rail__chip"
                     onClick={() => appendSnippet(s.snippet)}
                   >

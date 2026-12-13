@@ -112,14 +112,14 @@ describe("WP5: Readiness Machine, Pre-Ad Preflight, Staged Campaign Lifecycle & 
 
     const bundle = await buildProjectContextBundle(tempDir, "chairpulse", "ChairPulse");
 
-    // Missing /lp/dental-sms route, missing meta_pixel, slop copy, and zero budget -> blocked
+    // Missing /lp/dental-sms route, missing meta_pixel, empty copy/media, and zero budget -> blocked
     const blocked = await runPreAdPreflightCheck({
       productTruth: bundle.productTruth,
       campaign: {
         platform: "meta_ads",
         destination_url: "https://chairpulse.app/lp/dental-sms",
-        headlines: ["Unlock seamless dental reminders"],
-        primary_texts: ["Stop losing chairs."],
+        headlines: [],
+        primary_texts: [],
         daily_budget_usd: 0,
         kill_switch: { max_cpa_usd: 35, min_ctr_pct_after_1000_impressions: 1.0 },
       },
@@ -128,7 +128,7 @@ describe("WP5: Readiness Machine, Pre-Ad Preflight, Staged Campaign Lifecycle & 
     expect(blocked.checks.find((c) => c.id === "landing_route")?.passed).toBe(false);
     expect(blocked.checks.find((c) => c.id === "conversion_pixel")?.passed).toBe(false);
     expect(blocked.checks.find((c) => c.id === "daily_budget")?.passed).toBe(false);
-    expect(blocked.checks.find((c) => c.id === "ad_copy_truth")?.passed).toBe(false);
+    expect(blocked.checks.find((c) => c.id === "ad_creative_present")?.passed).toBe(false);
     expect(blocked.engineeringWiringTask).not.toBeNull();
     expect(blocked.engineeringWiringTask!.assignee_agent_id).toBe(LOCAL_ENGINEERING_UUID);
     expect(blocked.engineeringWiringTask!.description).toContain("meta_pixel");

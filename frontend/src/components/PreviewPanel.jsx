@@ -1,7 +1,7 @@
 import { API_BASE_URL } from '../config';
-import { getAgentaSessionHeaders } from '../lib/agenta-session';
 import { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense } from 'react';
 import DepartmentDock from './company/DepartmentDock';
+import BuildCompanyControl from './company/BuildCompanyControl';
 import DeployStatusControl from './DeployStatusControl';
 import './PreviewPanel.css';
 const CodeExplorerView = lazy(() => import('./CodeExplorerView'));
@@ -117,16 +117,32 @@ export default function PreviewPanel({
   latestCheckpointCommit = null,
   isDeploying = false,
   onDeployProject = null,
+  companyData = null,
+  isCompanyLocked = false,
+  checkpointCount = 0,
+  nudgeDismissed = false,
+  onDismissCompanyNudge = null,
+  onOpenCompanyOnboarding = null,
 }) {
   const isMobileApp = template === 'mobile_expo' || template?.includes('mobile');
   const [frameKey, setFrameKey] = useState(0);
   const [isServerReady, setIsServerReady] = useState(false);
   const [isBackendReady, setIsBackendReady] = useState(false);
   const [isReloading, setIsReloading] = useState(false);
-  const [companyData, setCompanyData] = useState(null);
   const [blackboardMetrics, setBlackboardMetrics] = useState(null);
   const [unreadDepts, setUnreadDepts] = useState({});
   const [internalDepartment, setInternalDepartment] = useState('engineering');
+
+  // Reset cached Blackboard metrics when switching projects or locking company
+  useEffect(() => {
+    if (!projectName || !companyData) {
+      setBlackboardMetrics(null);
+      return;
+    }
+    if (companyData.blackboardMetrics) {
+      setBlackboardMetrics(companyData.blackboardMetrics);
+    }
+  }, [projectName, companyData]);
 
   const activeDepartment = controlledDepartment || internalDepartment;
   const handleSelectDepartment = useCallback(
@@ -165,67 +181,6 @@ export default function PreviewPanel({
       setViewportMode('desktop');
     }
   }, [isMobileApp, projectName]);
-  // Fetch or background-initialize company workspace for current project
-  useEffect(() => {
-    if (!projectName) {
-      setCompanyData(null);
-      setBlackboardMetrics(null);
-      return;
-    }
-    let isMounted = true;
-    (async () => {
-      try {
-        const sessionHeaders = await getAgentaSessionHeaders();
-        const res = await fetch(
-          `${API_BASE_URL}/api/projects/${encodeURIComponent(projectName)}/company`,
-          { headers: sessionHeaders }
-        );
-        if (!res.ok && res.status !== 404) {
-          if (isMounted) setCompanyData(null);
-          return;
-        }
-        const data = res.ok ? await res.json() : { exists: false };
-        if (data.exists && data.company) {
-          if (isMounted) {
-            setCompanyData(data.company);
-            if (data.company.blackboardMetrics) {
-              setBlackboardMetrics(data.company.blackboardMetrics);
-            }
-          }
-          return;
-        }
-        const formattedName = projectName
-          .split(/[-_]+/)
-          .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-          .join(' ');
-        const initRes = await fetch(
-          `${API_BASE_URL}/api/projects/${encodeURIComponent(projectName)}/company`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...sessionHeaders,
-            },
-            body: JSON.stringify({
-              name: formattedName,
-              tagline: `Autonomous business for ${formattedName}`,
-            }),
-          }
-        );
-        if (initRes.ok && isMounted) {
-          const initData = await initRes.json();
-          if (initData?.company) {
-            setCompanyData(initData.company);
-          }
-        }
-      } catch {
-        if (isMounted) setCompanyData(null);
-      }
-    })();
-    return () => {
-      isMounted = false;
-    };
-  }, [projectName]);
 
   // Mark unread dot on department squircle when live update arrives while viewing another stage
   useEffect(() => {
@@ -483,6 +438,9 @@ export default function PreviewPanel({
           activeDepartment={activeDepartment}
           onSelectDepartment={handleSelectDepartment}
           departmentStates={departmentStates}
+          isCompanyLocked={isCompanyLocked}
+          isAgentRunning={isAgentRunning}
+          onOpenCompanyOnboarding={onOpenCompanyOnboarding}
         />
       )}
 
@@ -611,14 +569,25 @@ export default function PreviewPanel({
             </>
           )}
           {projectName && (
-            <DeployStatusControl
-              deployment={deployment}
-              liveUrl={liveUrl}
-              latestCheckpointCommit={latestCheckpointCommit}
-              isAgentRunning={isAgentRunning}
-              isDeploying={isDeploying}
-              onDeploy={onDeployProject}
-            />
+            <>
+              <DeployStatusControl
+                deployment={deployment}
+                liveUrl={liveUrl}
+                latestCheckpointCommit={latestCheckpointCommit}
+                isAgentRunning={isAgentRunning}
+                isDeploying={isDeploying}
+                onDeploy={onDeployProject}
+              />
+              <BuildCompanyControl
+                companyExists={!isCompanyLocked}
+                isAgentRunning={isAgentRunning}
+                effectiveLiveUrl={deployment?.live_url || liveUrl || null}
+                checkpointCount={checkpointCount}
+                nudgeDismissed={nudgeDismissed}
+                onOpenOnboarding={onOpenCompanyOnboarding}
+                onDismissNudge={onDismissCompanyNudge}
+              />
+            </>
           )}
         </div>
       </div>

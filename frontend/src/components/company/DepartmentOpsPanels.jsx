@@ -208,6 +208,13 @@ export default function DepartmentOpsPanels({
   const depStatus = truth?.deployment?.status || 'none';
   const liveHref = truth?.live_url || truth?.deployment?.url || '';
   const spend = governance?.spend;
+  const llmUsd = Number(spend?.by_category?.llm || 0);
+  const mediaUsd = Number(spend?.by_category?.media || 0);
+  const apiKeyTotalUsd = Number((llmUsd + mediaUsd).toFixed(4));
+  const engineeringUsd = Number(spend?.engineering_usd ?? spend?.by_agent?.engineering ?? 0);
+  const companyAgentsUsd = Number(
+    spend?.company_llm_usd ?? Math.max(0, Number((llmUsd - engineeringUsd).toFixed(4)))
+  );
   /* ========================================================================
      1. HQ Compact Vitals Strip (Deployment + Release + Daily Spend in 1 row)
      ======================================================================== */
@@ -311,20 +318,20 @@ export default function DepartmentOpsPanels({
             {releaseNotice && <span className="dept-vital-tile__note">{releaseNotice}</span>}
           </div>
 
-          {/* Tile 3: Daily Spend Ledger */}
+          {/* Tile 3: API Key Spend Ledger */}
           {spend && (
             <div className="dept-vital-tile">
               <div className="dept-vital-tile__top">
-                <span className="dept-vital-tile__label">Daily Spend</span>
+                <span className="dept-vital-tile__label">API Key Spend</span>
                 <span className="dept-badge dept-badge--neutral">
-                  ${Number(spend.total_usd || 0).toFixed(2)} today
+                  ${apiKeyTotalUsd.toFixed(2)} today
                 </span>
               </div>
 
               <div className="dept-vital-tile__sub">
-                <span>AI ${Number(spend.by_category?.llm || 0).toFixed(2)}</span>
-                <span>Media ${Number(spend.by_category?.media || 0).toFixed(2)}</span>
-                <span>Ads ${Number(spend.by_category?.ads || 0).toFixed(2)}</span>
+                <span>Engineering ${engineeringUsd.toFixed(2)}</span>
+                <span>Agents ${companyAgentsUsd.toFixed(2)}</span>
+                <span>Media ${mediaUsd.toFixed(2)}</span>
               </div>
             </div>
           )}
@@ -373,48 +380,75 @@ export default function DepartmentOpsPanels({
       ? governance.deadLetters.length
       : 0;
 
+    const AGENT_SPEND_LABELS = {
+      engineering: 'Engineering',
+      ops: 'Chief of Staff',
+      product: 'Product',
+      growth: 'Growth',
+      sales: 'Sales',
+      support: 'Support',
+      finance: 'Finance',
+      qa: 'QA',
+      changelog: 'Releases',
+      copywriter: 'Copywriter',
+      creative: 'Creative',
+    };
+    const activeAgentRows = Object.entries(spend.by_agent || {})
+      .map(([id, val]) => ({
+        id,
+        label: AGENT_SPEND_LABELS[id] || id,
+        usd: Number(val || 0),
+      }))
+      .filter((item) => item.usd > 0)
+      .sort((a, b) => b.usd - a.usd);
+
     return (
       <section className="dept-card dept-spend-card">
         <div className="dept-spend-card__top">
           <div className="dept-spend-card__heading">
-            <h3 className="dept-card__title">Daily Spend Ledger</h3>
+            <h3 className="dept-card__title">Today&apos;s API key cost</h3>
             <p className="dept-spend-card__caption">
-              Live AI inference, creative media, and paid ad spend across your company agents.
+              Estimated spend billed to your own API keys today.
             </p>
           </div>
           <div className="dept-spend-card__figure-wrap">
             <span className="dept-spend-card__figure">
-              ${Number(spend.total_usd || 0).toFixed(2)}
+              ${apiKeyTotalUsd.toFixed(2)}
             </span>
-            <span className="dept-spend-card__period">today (UTC)</span>
+            <span className="dept-spend-card__period">today</span>
           </div>
         </div>
 
         <div className="dept-spend-breakdown">
           <div className="dept-spend-stat">
-            <span className="dept-spend-stat__label">AI Inference</span>
+            <span className="dept-spend-stat__label">Engineering</span>
             <span className="dept-spend-stat__val">
-              ${Number(spend.by_category?.llm || 0).toFixed(2)}
+              ${engineeringUsd.toFixed(2)}
             </span>
           </div>
           <div className="dept-spend-stat">
-            <span className="dept-spend-stat__label">Creative Media</span>
+            <span className="dept-spend-stat__label">Company Agents</span>
             <span className="dept-spend-stat__val">
-              ${Number(spend.by_category?.media || 0).toFixed(2)}
+              ${companyAgentsUsd.toFixed(2)}
             </span>
           </div>
           <div className="dept-spend-stat">
-            <span className="dept-spend-stat__label">Paid Ads</span>
+            <span className="dept-spend-stat__label">Media</span>
             <span className="dept-spend-stat__val">
-              ${Number(spend.by_category?.ads || 0).toFixed(2)}
+              ${mediaUsd.toFixed(2)}
             </span>
-          </div>
-          <div className="dept-spend-stat">
-            <span className="dept-spend-stat__label">Governance</span>
-            <span className="dept-badge dept-badge--success">Red-Gate Active</span>
           </div>
         </div>
 
+        {activeAgentRows.length > 0 && (
+          <div className="dept-spend-agents">
+            {activeAgentRows.map((row) => (
+              <span key={row.id} className="dept-spend-agent-chip">
+                {row.label} ${row.usd.toFixed(2)}
+              </span>
+            ))}
+          </div>
+        )}
         {deadLetterCount > 0 && (
           <div className="dept-alert-row">
             <span className="dept-badge dept-badge--error">
@@ -521,7 +555,7 @@ export default function DepartmentOpsPanels({
       return (
         <div className="dept-quiet-bar">
           <span className="dept-quiet-bar__text">
-            {leads.length} deduplicated prospects synced in CRM directory
+            {leads.length} saved prospects
           </span>
           <button
             type="button"
@@ -540,8 +574,8 @@ export default function DepartmentOpsPanels({
       <section className="dept-card">
         <div className="dept-card__header">
           <div className="dept-card__title-group">
-            <h3 className="dept-card__title">CRM Leads Directory</h3>
-            <span className="dept-card__count">{filteredLeads.length} accounts</span>
+            <h3 className="dept-card__title">Saved Prospects</h3>
+            <span className="dept-card__count">{filteredLeads.length}</span>
           </div>
           <div className="dept-card__header-actions">
             {leads.length > 6 && (
@@ -571,8 +605,8 @@ export default function DepartmentOpsPanels({
               <tr>
                 <th>Account</th>
                 <th>Contact</th>
-                <th>ICP</th>
-                <th>Stage</th>
+                <th>Fit</th>
+                <th>Status</th>
               </tr>
             </thead>
             <tbody>

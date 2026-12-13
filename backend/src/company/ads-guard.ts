@@ -1,14 +1,12 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import type { ProductTruth } from "./product-truth";
 import {
-  validateAgainstProductTruth,
-  type ProductTruth,
-} from "./product-truth";
-import {
+  dbGetAdCampaignByKey,
   dbInsertAdCampaign,
   dbListAllAdCampaigns,
-  dbMutateAdCampaign,
+  dbMutateAdCampaignByKey,
 } from "./company-state-db";
 import { LOCAL_ENGINEERING_UUID } from "./templates";
 import { emitCompanyEvent } from "./company-events";
@@ -139,30 +137,25 @@ export async function runPreAdPreflightCheck(params: {
   const checks: PreAdPreflightCheckItem[] = [];
   const missingEngineeringItems: string[] = [];
 
-  // 1. Stage guard (cannot launch paid ads in idea_only stage)
-  const stageOk = truth.stage !== "idea_only";
+  // 1. Structural ad creative / copy presence check
+  const headlines = Array.isArray(campaign.headlines)
+    ? campaign.headlines.filter((h) => typeof h === "string" && h.trim().length > 0)
+    : [];
+  const primaryTexts = Array.isArray(campaign.primary_texts)
+    ? campaign.primary_texts.filter((t) => typeof t === "string" && t.trim().length > 0)
+    : [];
+  const mediaPaths = Array.isArray(campaign.media_paths)
+    ? campaign.media_paths.filter((m) => typeof m === "string" && m.trim().length > 0)
+    : [];
+  const hasCreativeOrCopy =
+    headlines.length > 0 || primaryTexts.length > 0 || mediaPaths.length > 0;
   checks.push({
-    id: "product_stage",
-    passed: stageOk,
-    message: stageOk
-      ? `Product stage is "${truth.stage}".`
-      : `Cannot launch paid ads while product stage is "idea_only". Build and verify the app first.`,
+    id: "ad_creative_present",
+    passed: hasCreativeOrCopy,
+    message: hasCreativeOrCopy
+      ? "Campaign includes non-empty ad copy or media creative."
+      : "Campaign must include at least one non-empty headline, primary_text, or media_path.",
   });
-
-  // 2. Anti-slop & feature/pricing check on ad copy
-  const combinedCopy = [
-    ...(Array.isArray(campaign.headlines) ? campaign.headlines : []),
-    ...(Array.isArray(campaign.primary_texts) ? campaign.primary_texts : []),
-  ].join("\n");
-  const copyCheck = validateAgainstProductTruth(combinedCopy, truth);
-  checks.push({
-    id: "ad_copy_truth",
-    passed: copyCheck.valid,
-    message: copyCheck.valid
-      ? "Ad headlines and primary text passed PRODUCT_TRUTH & Zero-Slop checks."
-      : copyCheck.violations.map((v) => v.message).join(" | "),
-  });
-
   // 3. Destination URL & landing route check
   const rawDest = typeof campaign.destination_url === "string" ? campaign.destination_url.trim() : "";
   let routeOk = false;
@@ -458,9 +451,9 @@ export async function activateAdCampaignByApproval(
   const isLiveConnected = Boolean(options?.externalCampaignId || options?.providerConnected);
   const relDir = (campaignId: string) => `company/artifacts/growth/launch-packs/${campaignId}`;
 
-  const mutated = dbMutateAdCampaign<StagedAdCampaignRecord, StagedAdCampaignRecord>(
+  const mutated = dbMutateAdCampaignByKey<StagedAdCampaignRecord, StagedAdCampaignRecord>(
     projectPath,
-    (c) => c.approval_id === approvalId || c.id === approvalId,
+    approvalId,
     (campaign) => {
       const now = new Date().toISOString();
       const nextCampaignStatus: StagedAdCampaignStatus = isLiveConnected
@@ -498,6 +491,145 @@ export async function activateAdCampaignByApproval(
   return mutated;
 }
 
+export interface AdSpendChangeValidationResult {
+  passed: boolean;
+  targetCampaign: StagedAdCampaignRecord | null;
+  nextDailyBudgetUsd: number;
+  nextKillSwitch?: AdKillSwitchConfig;
+  blockers: string[];
+}
+
+export async function validateAdSpendChangePreflight(
+  projectPath: string,
+  payload: Record<string, unknown>
+): Promise<AdSpendChangeValidationResult> {
+  const blockers: string[] = [];
+  const allCampaigns = await listAdCampaigns(projectPath);
+  const rawCampaignId =
+    (typeof payload.campaign_id === "string" && payload.campaign_id.trim()) ||
+    (typeof payload.campaignId === "string" && payload.campaignId.trim()) ||
+    (typeof payload.id === "string" && payload.id.trim()) ||
+    "";
+  const rawName = typeof payload.name === "string" ? payload.name.trim().toLowerCase() : "";
+  const rawPlatform =
+    typeof payload.platform === "string" ? payload.platform.trim().toLowerCase() : "";
+
+  let targetCampaign: StagedAdCampaignRecord | null = null;
+  if (rawCampaignId) {
+    targetCampaign =
+      allCampaigns.find((c) => c.id === rawCampaignId || c.external_campaign_id === rawCampaignId) ??
+      null;
+  } else if (rawName) {
+    targetCampaign = allCampaigns.find((c) => c.name.trim().toLowerCase() === rawName) ?? null;
+  } else if (rawPlatform) {
+    const platformMatches = allCampaigns.filter((c) => c.platform === rawPlatform);
+    if (platformMatches.length === 1) {
+      targetCampaign = platformMatches[0]!;
+    }
+  } else if (allCampaigns.length === 1) {
+    targetCampaign = allCampaigns[0]!;
+  }
+
+  if (!targetCampaign) {
+    blockers.push(
+      rawCampaignId
+        ? `Target ad campaign "${rawCampaignId}" was not found. Stage or launch a campaign before requesting ad_spend_change.`
+        : "Specify an existing `campaign_id` (or `name`) in `ad_spend_change` payload; no matching campaign was found."
+    );
+  }
+
+  const rawBudget =
+    payload.daily_budget_usd ?? payload.new_daily_budget_usd ?? payload.budget_usd;
+  const nextDailyBudgetUsd = Number(rawBudget);
+  if (!Number.isFinite(nextDailyBudgetUsd) || nextDailyBudgetUsd <= 0) {
+    blockers.push(
+      `ad_spend_change requires a valid daily_budget_usd > $0 (received: ${
+        rawBudget === undefined ? "missing" : String(rawBudget)
+      }).`
+    );
+  }
+
+  let nextKillSwitch: AdKillSwitchConfig | undefined;
+  if (payload.kill_switch !== undefined) {
+    const ks = payload.kill_switch as Partial<AdKillSwitchConfig> | null;
+    if (
+      !ks ||
+      typeof ks !== "object" ||
+      typeof ks.max_cpa_usd !== "number" ||
+      ks.max_cpa_usd <= 0 ||
+      typeof ks.min_ctr_pct_after_1000_impressions !== "number" ||
+      ks.min_ctr_pct_after_1000_impressions <= 0
+    ) {
+      blockers.push(
+        "Updated kill_switch must specify positive numbers for max_cpa_usd and min_ctr_pct_after_1000_impressions."
+      );
+    } else {
+      nextKillSwitch = {
+        max_cpa_usd: ks.max_cpa_usd,
+        min_ctr_pct_after_1000_impressions: ks.min_ctr_pct_after_1000_impressions,
+      };
+    }
+  }
+
+  return {
+    passed: blockers.length === 0,
+    targetCampaign,
+    nextDailyBudgetUsd: Number.isFinite(nextDailyBudgetUsd) ? nextDailyBudgetUsd : 0,
+    ...(nextKillSwitch ? { nextKillSwitch } : {}),
+    blockers,
+  };
+}
+
+export async function applyAdSpendChangeByApproval(
+  projectPath: string,
+  payload: Record<string, unknown>,
+  options?: ActivateAdCampaignOptions
+): Promise<StagedAdCampaignRecord | null> {
+  const preflight = await validateAdSpendChangePreflight(projectPath, payload);
+  if (!preflight.passed || !preflight.targetCampaign) {
+    return null;
+  }
+  const targetId = preflight.targetCampaign.id;
+  const isLiveConnected = Boolean(options?.externalCampaignId || options?.providerConnected);
+  const relDir = `company/artifacts/growth/launch-packs/${targetId}`;
+
+  const mutated = dbMutateAdCampaignByKey<StagedAdCampaignRecord, StagedAdCampaignRecord>(
+    projectPath,
+    targetId,
+    (campaign) => {
+      const now = new Date().toISOString();
+      const nextStatus: StagedAdCampaignStatus = isLiveConnected
+        ? "LIVE_ON_PLATFORM"
+        : campaign.status === "STAGED_DRAFT"
+        ? "APPROVED_READY_TO_EXPORT"
+        : campaign.status;
+      const updated: StagedAdCampaignRecord = {
+        ...campaign,
+        status: nextStatus,
+        daily_budget_usd: preflight.nextDailyBudgetUsd,
+        ...(preflight.nextKillSwitch ? { kill_switch: preflight.nextKillSwitch } : {}),
+        ...(options?.externalCampaignId
+          ? { external_campaign_id: options.externalCampaignId }
+          : {}),
+        ...(options?.externalUrl ? { external_url: options.externalUrl } : {}),
+        ...(!isLiveConnected
+          ? {
+              launch_pack_path: `${relDir}/variants-upload.csv`,
+              launch_pack_readme_path: `${relDir}/README.md`,
+            }
+          : {}),
+        updated_at: now,
+      };
+      return { updatedCampaign: updated, result: updated };
+    }
+  );
+
+  if (mutated && !isLiveConnected) {
+    await writeAdCampaignLaunchPack(projectPath, mutated).catch(() => {});
+  }
+  return mutated;
+}
+
 /**
  * Yellow-Gate protective action: auto-pauses active ad variants breaching CPA/CTR thresholds.
  */
@@ -507,9 +639,9 @@ export async function evaluateAdKillSwitch(
   metrics: AdVariantMetricsInput[],
   options?: { emitEvent?: boolean }
 ): Promise<AdKillSwitchEvaluation | null> {
-  const evalOutcome = dbMutateAdCampaign<StagedAdCampaignRecord, AdKillSwitchEvaluation>(
+  const evalOutcome = dbMutateAdCampaignByKey<StagedAdCampaignRecord, AdKillSwitchEvaluation>(
     projectPath,
-    (c) => c.id === campaignId,
+    campaignId,
     (campaign) => {
       const { max_cpa_usd, min_ctr_pct_after_1000_impressions } = campaign.kill_switch;
       const metricsByVariant = new Map(metrics.map((m) => [m.variant_id, m]));
@@ -591,10 +723,8 @@ export async function evaluateAdKillSwitch(
   );
   if (!evalOutcome) return null;
   const { auto_paused: autoPaused } = evalOutcome;
-  const campaign = dbListAllAdCampaigns<StagedAdCampaignRecord>(projectPath).find(
-    (c) => c.id === campaignId
-  )!;
-  if (autoPaused.length > 0 && options?.emitEvent !== false) {
+  const campaign = dbGetAdCampaignByKey<StagedAdCampaignRecord>(projectPath, campaignId);
+  if (campaign && autoPaused.length > 0 && options?.emitEvent !== false) {
     await emitCompanyEvent(projectPath, {
       topic: "ad.kill_switch_triggered",
       producer: "growth",

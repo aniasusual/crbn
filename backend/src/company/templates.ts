@@ -78,9 +78,9 @@ export const BASELINE_COMPANY_AGENTS: AgentTemplatePackage[] = [
     initials: "COS",
     color: "#1E3A8A",
     starterPrompts: [
-      "Summarize current company status and upcoming milestones",
-      "Compile this week's executive brief from recent progress",
-      "Coordinate next steps between marketing, sales, and engineering"
+      "Give me a simple update on where things stand and what to do next",
+      "What should we focus on this week to get our first users?",
+      "Coordinate our next steps across product, growth, and engineering"
     ],
     defaultSkills: OPS_AGENT_SKILLS,
     connections: [
@@ -118,9 +118,9 @@ export const BASELINE_COMPANY_AGENTS: AgentTemplatePackage[] = [
     initials: "PRD",
     color: "#9333EA",
     starterPrompts: [
-      "Research competitor gaps and write an implementation-ready PRD for our next core feature",
-      "Define our ICP, buyer personas, and core positioning from our live codebase",
-      "Audit our current onboarding flow and propose high-leverage activation improvements"
+      "Check competitors and suggest the single best improvement to build next",
+      "Who is our ideal customer and what makes our app better for them?",
+      "Check our signup and first-time user flow for anything confusing"
     ],
     defaultSkills: PRODUCT_AGENT_SKILLS,
     connections: [
@@ -151,9 +151,9 @@ export const BASELINE_COMPANY_AGENTS: AgentTemplatePackage[] = [
     initials: "RM",
     color: "#0F766E",
     starterPrompts: [
-      "Draft user-facing release notes from recent git commits and update company/CHANGELOG.md",
-      "Prepare structured release notes for our latest milestone and check README.md for doc drift",
-      "Audit shipped routes and features against README.md and flag any documentation gaps"
+      "Write simple release notes for what we shipped recently",
+      "Summarize our latest updates in plain language for users",
+      "Check if our README matches what the app actually does today"
     ],
     defaultSkills: CHANGELOG_AGENT_SKILLS,
     connections: [
@@ -184,9 +184,9 @@ export const BASELINE_COMPANY_AGENTS: AgentTemplatePackage[] = [
     initials: "QA",
     color: "#2563EB",
     starterPrompts: [
-      "Review our latest code changes for potential regressions",
-      "Check our changed files for edge cases or missing tests",
-      "Analyze the diff of our recent commits for performance bottlenecks"
+      "Test our app and check recent changes for any bugs",
+      "Check for anything broken or unsafe before we share the app",
+      "Look over our main pages and flag anything that feels slow or broken"
     ],
     defaultSkills: QA_AGENT_SKILLS,
     connections: [
@@ -218,9 +218,9 @@ export const BASELINE_COMPANY_AGENTS: AgentTemplatePackage[] = [
     initials: "GM",
     color: "#059669",
     starterPrompts: [
-      "Draft an SEO article targeting search queries in our product's problem space",
-      "Research competitor positioning and identify content opportunities",
-      "Design a growth strategy to acquire our first 100 users"
+      "Find where our target users hang out online and how to reach them",
+      "How can we get our first 20–100 real users without paid ads?",
+      "Help people find our app on Google and AI search"
     ],
     defaultSkills: GROWTH_AGENT_SKILLS,
     connections: [
@@ -265,9 +265,9 @@ export const BASELINE_COMPANY_AGENTS: AgentTemplatePackage[] = [
     initials: "CW",
     color: "#D97706",
     starterPrompts: [
-      "Draft a launch tweet thread highlighting key capabilities",
-      "Write a LinkedIn announcement showcasing our product launch",
-      "Create a newsletter update highlighting our newest features"
+      "Write a genuine launch post for X / Twitter in our voice",
+      "Write a clear LinkedIn post announcing what we built",
+      "Draft a short welcome email for new signups"
     ],
     defaultSkills: COPYWRITER_AGENT_SKILLS,
     connections: [
@@ -305,9 +305,9 @@ export const BASELINE_COMPANY_AGENTS: AgentTemplatePackage[] = [
     initials: "CR",
     color: "#DB2777",
     starterPrompts: [
-      "Create a launch video tailored to our product and audience (choose the best format, pacing, and aspect ratio)",
-      "Design a swipeable 4:5 carousel (PNGs + LinkedIn PDF deck) showcasing our core product value",
-      "Produce a multi-angle creative pack (video + social/ad cards) grounded in our live UI and brand tokens"
+      "Record a short walkthrough video of our live app",
+      "Create clean social preview cards from our real app screens",
+      "Make a launch visual pack (demo video + social cards) for our app"
     ],
     defaultSkills: CREATIVE_AGENT_SKILLS,
     connections: [
@@ -321,9 +321,9 @@ export const BASELINE_COMPANY_AGENTS: AgentTemplatePackage[] = [
       {
         key: "voiceover-and-background-media",
         required: false,
-        purpose: "Generate Gemini AI story B-roll clips, scene stills, human TTS voiceover, and Lyria music via /api/media-proxy",
+        purpose: "Generate Veo 3.1 AI story B-roll clips, Gemini scene images & edits, natural TTS voiceover, and Lyria music via the Platform Media Engine",
         options: [{ kind: "internal", provider: "80degrees", integration: "media-proxy" }],
-        setup_notes: "Auto-uses your connected Google/Gemini API key under Yellow-Gate governance"
+        setup_notes: "Powered by the 80degrees Platform Gemini Media Engine under Yellow-Gate governance"
       }
     ],
     instructionsPrompt: (projectName: string) =>
@@ -342,9 +342,9 @@ export const BASELINE_COMPANY_AGENTS: AgentTemplatePackage[] = [
     initials: "SO",
     color: "#B45309",
     starterPrompts: [
-      "Define our Ideal Customer Profile (ICP) and buyer personas",
-      "Draft a 3-step cold email outreach sequence for founders",
-      "Identify the top value triggers for our target customers"
+      "Find 10 real companies or people who would benefit from our app",
+      "Draft a short, friendly outreach message we can send to prospects",
+      "What pain points will make buyers want to try us right now?"
     ],
     defaultSkills: SALES_AGENT_SKILLS,
     connections: [
@@ -377,9 +377,9 @@ export const BASELINE_COMPANY_AGENTS: AgentTemplatePackage[] = [
     initials: "CS",
     color: "#7C3AED",
     starterPrompts: [
-      "Triage open user feedback and group by urgency",
-      "Draft a helpful technical response to a user reporting an issue",
-      "Generate an FAQ section from recurring user questions"
+      "Write a clear, helpful FAQ page for new users",
+      "Help me reply warmly to a user who ran into an issue",
+      "Group recent user feedback into the top things we should fix"
     ],
     defaultSkills: SUPPORT_AGENT_SKILLS,
     connections: [
@@ -412,9 +412,9 @@ export const BASELINE_COMPANY_AGENTS: AgentTemplatePackage[] = [
     initials: "FIN",
     color: "#475569",
     starterPrompts: [
-      "Audit our unit economics, pricing tiers, and per-customer LLM/cloud cost margins",
-      "Scan package.json and routes to draft accurate Terms of Service, Privacy Policy, and subprocessor disclosures",
-      "Review Stripe billing readiness, failed-payment dunning, and refund guardrails"
+      "Recommend simple pricing plans and check our running costs",
+      "Draft a plain, accurate Privacy Policy and Terms page for our app",
+      "Check if payments and billing are ready before we charge users"
     ],
     defaultSkills: FINANCE_AGENT_SKILLS,
     connections: [

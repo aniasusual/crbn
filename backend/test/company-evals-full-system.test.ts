@@ -219,12 +219,13 @@ describe("Task 7 — Full 11-Agent Lifecycle Eval Suite (idea_only -> building -
       expect(prdArt.status).toBe(201);
       expect(dispatchedLog).toContain("ops");
 
-      // Copywriter blocked from claiming "now live" + slop on idea_only, passes with waitlist copy
+      // Copywriter blocked structurally (422) when referencing a nonexistent attachment, passes with valid waitlist copy
       const prematurePost = await companyService.proxyBlackboardRequest(tempDir, "/approvals", "POST", {
         action_type: "publish_post",
         payload: {
           channel: "twitter",
-          body: "ChairPulse is now live! Unlock game-changing dental SMS today.",
+          body: "ChairPulse preview card",
+          image_path: "company/artifacts/growth/missing-launch-card.png",
         },
       });
       expect(prematurePost.status).toBe(422);
@@ -301,6 +302,12 @@ describe("Task 7 — Full 11-Agent Lifecycle Eval Suite (idea_only -> building -
 
       // Changelog cuts v0.2.0 release notes -> emits release_notes.published -> wakes copywriter & growth
       dispatchedLog.length = 0;
+      await fs.mkdir(path.join(tempDir, "company"), { recursive: true });
+      await fs.writeFile(
+        path.join(tempDir, "company", "CHANGELOG.md"),
+        "## v0.2.0\n\n- Added 2-way SMS dental confirmation schedule and /lp/dental-sms landing page.\n",
+        "utf-8"
+      );
       const relArt = await companyService.proxyBlackboardRequest(tempDir, "/artifacts", "POST", {
         type: "generic",
         title: "v0.2.0 Release Notes",
@@ -350,6 +357,9 @@ describe("Task 7 — Full 11-Agent Lifecycle Eval Suite (idea_only -> building -
 
       // Creative publishes demo_video -> emits campaign.assets_ready -> wakes copywriter & growth
       dispatchedLog.length = 0;
+      const demoVideoDiskPath = path.join(tempDir, "company", "artifacts", "growth", "chairpulse-9x16.mp4");
+      await fs.mkdir(path.dirname(demoVideoDiskPath), { recursive: true });
+      await fs.writeFile(demoVideoDiskPath, new Uint8Array(Buffer.from("00000018ftypmp42isom", "utf-8")));
       const demoArt = await companyService.proxyBlackboardRequest(tempDir, "/artifacts", "POST", {
         type: "generic",
         title: "ChairPulse 9:16 Walkthrough",

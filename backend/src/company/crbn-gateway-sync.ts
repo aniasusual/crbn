@@ -12,6 +12,10 @@ import {
 } from "./company-runtime-config";
 import { logCompany } from "./logger";
 import { LOCAL_ENGINEERING_UUID } from "./templates";
+import {
+  COMPANY_DOMAIN_TOOL_SPECS,
+  COMPANY_DOMAIN_TOOL_SPECS_DIGEST,
+} from "./company-tools-domain";
 import { workspaceTunnelManager } from "./workspace-tunnel-client";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -220,6 +224,7 @@ function extractCompanyModelPreferences(
   savedDefaultModel: string | null;
   explicitModelByAgentId: Record<string, string>;
   explicitModelByWorkflowId: Map<string, string>;
+  explicitReasoningEffortByAgentId: Record<string, string>;
 } {
   const savedDefaultModel =
     typeof rawCompany?.defaultModel === "string" && rawCompany.defaultModel.trim()
@@ -227,6 +232,7 @@ function extractCompanyModelPreferences(
       : null;
   const explicitModelByAgentId: Record<string, string> = {};
   const explicitModelByWorkflowId = new Map<string, string>();
+  const explicitReasoningEffortByAgentId: Record<string, string> = {};
   const rawSpecs =
     rawCompany?.agentSpecs && typeof rawCompany.agentSpecs === "object" && !Array.isArray(rawCompany.agentSpecs)
       ? (rawCompany.agentSpecs as Record<string, unknown>)
@@ -235,6 +241,23 @@ function extractCompanyModelPreferences(
   for (const [agId, rawSpec] of Object.entries(rawSpecs)) {
     if (!rawSpec || typeof rawSpec !== "object" || Array.isArray(rawSpec)) continue;
     const specObj = rawSpec as Record<string, unknown>;
+    const matchedAgent = agents.find(
+      (a) =>
+        a.id === agId ||
+        a.workflowId === agId ||
+        Boolean(a.slug && a.slug.startsWith(`${agId}-`))
+    );
+    const rawEffort =
+      typeof specObj.reasoningEffort === "string" ? specObj.reasoningEffort.trim().toLowerCase() : "";
+    if (rawEffort) {
+      explicitReasoningEffortByAgentId[agId.toLowerCase()] = rawEffort;
+      if (matchedAgent?.id) {
+        explicitReasoningEffortByAgentId[matchedAgent.id.toLowerCase()] = rawEffort;
+      }
+      if (matchedAgent?.slug) {
+        explicitReasoningEffortByAgentId[matchedAgent.slug.toLowerCase()] = rawEffort;
+      }
+    }
     const specLlm =
       specObj.llm && typeof specObj.llm === "object" && !Array.isArray(specObj.llm)
         ? (specObj.llm as Record<string, unknown>)
@@ -246,12 +269,6 @@ function extractCompanyModelPreferences(
     const modelId = canonicalizeCrbnGatewayModelId(rawCandidate);
     if (!modelId) continue;
     explicitModelByAgentId[agId] = modelId;
-    const matchedAgent = agents.find(
-      (a) =>
-        a.id === agId ||
-        a.workflowId === agId ||
-        Boolean(a.slug && a.slug.startsWith(`${agId}-`))
-    );
     if (matchedAgent?.id) {
       explicitModelByAgentId[matchedAgent.id] = modelId;
     }
@@ -260,7 +277,12 @@ function extractCompanyModelPreferences(
     }
   }
 
-  return { savedDefaultModel, explicitModelByAgentId, explicitModelByWorkflowId };
+  return {
+    savedDefaultModel,
+    explicitModelByAgentId,
+    explicitModelByWorkflowId,
+    explicitReasoningEffortByAgentId,
+  };
 }
 
 async function persistCompanyDefaultModelOnce(
@@ -282,9 +304,11 @@ async function persistCompanyDefaultModelOnce(
 async function resolveTargetGatewayEndpoint(params: {
   tenantId: string;
   projectName?: string;
+  agentaApiKey?: string;
   modelsService: ModelsService;
   replaceProviders?: string[];
   defaultReasoningEffort?: string | null;
+  agentReasoningEfforts?: Record<string, string>;
   fetchImpl?: typeof fetch;
 }): Promise<{
   mode: "standalone-container" | "local-bridge";
@@ -307,9 +331,15 @@ async function resolveTargetGatewayEndpoint(params: {
 
   // 1. Prefer standalone 24/7 Docker/Cloud `crbn-gateway` service when reachable
   try {
-    const syncHeaders: Record<string, string> = { "Content-Type": "application/json" };
+    const syncHeaders: Record<string, string> = {
+      "Content-Type": "application/json",
+      "X-Crbn-Admin-Client": "crbn-backend",
+    };
     if (adminKey) {
       syncHeaders.Authorization = `Bearer ${adminKey}`;
+    }
+    if (params.agentaApiKey) {
+      syncHeaders["X-Agenta-Api-Key"] = params.agentaApiKey;
     }
     const syncRes = await fetchFn(
       `${adminUrl}/admin/tenants/${encodeURIComponent(params.tenantId)}/sync`,
@@ -321,6 +351,9 @@ async function resolveTargetGatewayEndpoint(params: {
           customProviders: snapshot.customProviders,
           ...(params.defaultReasoningEffort !== undefined
             ? { defaultReasoningEffort: params.defaultReasoningEffort }
+            : {}),
+          ...(params.agentReasoningEfforts !== undefined
+            ? { agentReasoningEfforts: params.agentReasoningEfforts }
             : {}),
           ...(params.replaceProviders ? { replaceProviders: params.replaceProviders } : {}),
         }),
@@ -352,9 +385,23 @@ async function resolveTargetGatewayEndpoint(params: {
           } catch {}
         }
 
-        const upstreamUrl = internalGatewayBase.endsWith("/v1")
-          ? internalGatewayBase
-          : `${internalGatewayBase}/v1`;
+        const isHostGateway =
+          !process.env.CRBN_GATEWAY_INTERNAL_URL &&
+          syncRes.headers.get("x-crbn-gateway-runtime") === "host";
+        const parsedPort = (() => {
+          try {
+            return new URL(adminUrl).port || "8090";
+          } catch {
+            return "8090";
+          }
+        })();
+        const effectiveInternalBase = isHostGateway
+          ? `http://host.docker.internal:${parsedPort}`
+          : internalGatewayBase;
+        const strippedBase = effectiveInternalBase.replace(/\/v1\/?$/, "").replace(/\/$/, "");
+        const upstreamUrl = params.projectName
+          ? `${strippedBase}/p/${encodeURIComponent(params.projectName)}/v1`
+          : `${strippedBase}/v1`;
         return {
           mode: "standalone-container",
           upstreamUrl,
@@ -586,6 +633,7 @@ async function upsertAgentaWorkspaceBridgeSecret(params: {
             url: bridgeUrl,
             token: params.bearerToken,
             project: params.projectName,
+            domainToolSpecs: COMPANY_DOMAIN_TOOL_SPECS,
           }),
         },
       },
@@ -716,7 +764,17 @@ async function commitLlmToAgentWorkflows(params: {
           existingAgent.harness && typeof existingAgent.harness === "object"
             ? (existingAgent.harness as Record<string, unknown>)
             : null;
-
+        const existingRunner =
+          existingAgent.runner && typeof existingAgent.runner === "object"
+            ? (existingAgent.runner as Record<string, unknown>)
+            : null;
+        const existingRunnerPerms =
+          existingRunner?.permissions && typeof existingRunner.permissions === "object"
+            ? (existingRunner.permissions as Record<string, unknown>)
+            : null;
+        const hasExplicitRunnerDefault =
+          typeof existingRunnerPerms?.default === "string" &&
+          existingRunnerPerms.default.trim().length > 0;
         const existingSandbox =
           existingAgent.sandbox && typeof existingAgent.sandbox === "object"
             ? (existingAgent.sandbox as Record<string, unknown>)
@@ -754,7 +812,10 @@ async function commitLlmToAgentWorkflows(params: {
           ? existingBridgeSlug === params.workspaceBridgeSlug
           : true;
         const alreadySynced =
-          llmMatches && bridgeMatches && existingHarness?.kind === "pi_core";
+          llmMatches &&
+          bridgeMatches &&
+          existingHarness?.kind === "pi_core" &&
+          hasExplicitRunnerDefault;
 
         if (alreadySynced) return;
         const commitRes = await fetchFn(
@@ -783,6 +844,18 @@ async function commitLlmToAgentWorkflows(params: {
                         ...(existingHarness || {}),
                         kind: "pi_core",
                       },
+                      ...(hasExplicitRunnerDefault
+                        ? {}
+                        : {
+                            runner: {
+                              kind: "sidecar",
+                              ...(existingRunner || {}),
+                              permissions: {
+                                ...(existingRunnerPerms || {}),
+                                default: "allow",
+                              },
+                            },
+                          }),
                       ...(params.workspaceBridgeSlug
                         ? {
                             sandbox: {
@@ -921,11 +994,15 @@ export async function ensureProjectCrbnGatewaySynced(params: {
     .filter(Boolean)
     .sort()
     .join(",");
+  const agentEffortsSig = Object.entries(prefs.explicitReasoningEffortByAgentId)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join(",");
   const cacheSignature = `${diskCtx.projId}::${effectiveModel || "none"}::${
     defaultCompanyModel || "none"
-  }::${agentOverridesSig}::${extraModelsSig}::${reasoningEffort || "default"}::${
+  }::${agentOverridesSig}::${agentEffortsSig}::${extraModelsSig}::${reasoningEffort || "default"}::${
     process.env.CRBN_GATEWAY_ADMIN_URL || ""
-  }::${process.env.CRBN_LOCAL_BRIDGE_URL || ""}::${diskCtx.agents
+  }::${process.env.CRBN_LOCAL_BRIDGE_URL || ""}::${COMPANY_DOMAIN_TOOL_SPECS_DIGEST}::${diskCtx.agents
     .map((a) => a.workflowId || a.id)
     .join(",")}`;
   const cached = projectSyncCache.get(resolvedPath);
@@ -948,8 +1025,10 @@ export async function ensureProjectCrbnGatewaySynced(params: {
     const endpoint = await resolveTargetGatewayEndpoint({
       tenantId: diskCtx.projId,
       projectName: params.projectName || path.basename(resolvedPath),
+      agentaApiKey: diskCtx.apiKey,
       modelsService: params.modelsService,
       defaultReasoningEffort: reasoningEffort,
+      agentReasoningEfforts: prefs.explicitReasoningEffortByAgentId,
       replaceProviders: params.replaceProviders,
       fetchImpl: params.fetchImpl,
     });
@@ -1092,23 +1171,39 @@ export async function syncAllProvisionedCompanies(params: {
 
 export async function purgeCrbnGatewayTenant(
   tenantId: string,
-  fetchImpl?: typeof fetch
+  fetchOrOptions?:
+    | typeof fetch
+    | {
+        fetchImpl?: typeof fetch;
+        agentaApiKey?: string;
+      }
 ): Promise<boolean> {
   if (!tenantId || !UUID_RE.test(tenantId) || isSyntheticTestId(tenantId)) {
     return false;
   }
-  if (isCompanyTestIsolationEnabled() && !fetchImpl) {
+  const customFetch =
+    typeof fetchOrOptions === "function" ? fetchOrOptions : fetchOrOptions?.fetchImpl;
+  const agentaApiKey =
+    typeof fetchOrOptions === "object" && fetchOrOptions !== null
+      ? fetchOrOptions.agentaApiKey?.trim()
+      : undefined;
+  if (isCompanyTestIsolationEnabled() && !customFetch) {
     return false;
   }
-  const fetchFn = fetchImpl ?? globalThis.fetch;
+  const fetchFn = customFetch ?? globalThis.fetch;
   const adminUrl = (process.env.CRBN_GATEWAY_ADMIN_URL || "http://127.0.0.1:8090").replace(
     /\/$/,
     ""
   );
   const adminKey = process.env.CRBN_GATEWAY_ADMIN_KEY?.trim() || "";
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = {
+    "X-Crbn-Admin-Client": "crbn-backend",
+  };
   if (adminKey) {
     headers.Authorization = `Bearer ${adminKey}`;
+  }
+  if (agentaApiKey) {
+    headers["X-Agenta-Api-Key"] = agentaApiKey;
   }
   try {
     const res = await fetchFn(`${adminUrl}/admin/tenants/${encodeURIComponent(tenantId)}`, {

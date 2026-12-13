@@ -16,11 +16,24 @@ const syntheticScopeMemo = new Map<
 >();
 
 export function setCompanyTestIsolation(enabled: boolean): void {
-  testIsolationEnabled = enabled;
+  testIsolationEnabled = Boolean(enabled);
 }
 
 export function isCompanyTestIsolationEnabled(): boolean {
   return testIsolationEnabled;
+}
+
+export async function withCompanyTestIsolation<T>(
+  enabled: boolean,
+  fn: () => Promise<T> | T
+): Promise<T> {
+  const previous = testIsolationEnabled;
+  testIsolationEnabled = Boolean(enabled);
+  try {
+    return await fn();
+  } finally {
+    testIsolationEnabled = previous;
+  }
 }
 
 export function registerSyntheticTestId(id: string): string {

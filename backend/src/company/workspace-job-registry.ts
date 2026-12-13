@@ -193,6 +193,20 @@ export class WorkspaceJobRegistry {
     const job = this.jobs.get(jobId);
     return job ? toSnapshot(job) : undefined;
   }
+
+  async awaitRunningJobs(maxWaitMs = 15_000, excludeTool = "blackboard"): Promise<void> {
+    const pending: Promise<void>[] = [];
+    for (const job of this.jobs.values()) {
+      if (job.status === "running" && job.tool !== excludeTool) {
+        pending.push(job.settledPromise);
+      }
+    }
+    if (pending.length === 0) return;
+    await waitWithDeadline(
+      Promise.allSettled(pending).then(() => {}),
+      maxWaitMs
+    );
+  }
 }
 
 export const workspaceJobRegistry = new WorkspaceJobRegistry();

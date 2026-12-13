@@ -153,7 +153,11 @@ export class GithubService {
 
   private async saveAuthToDisk(auth: StoredGitHubAuth): Promise<void> {
     this.cachedAuth = auth;
-    await fs.writeFile(this.authFilePath, JSON.stringify(auth, null, 2), "utf-8");
+    await fs.writeFile(this.authFilePath, JSON.stringify(auth, null, 2), {
+      encoding: "utf-8",
+      mode: 0o600,
+    });
+    await fs.chmod(this.authFilePath, 0o600).catch(() => {});
     if (auth.user?.email) {
       telemetry.identifyUser(auth.user.email, {
         github_username: auth.user.login,

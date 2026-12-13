@@ -79,7 +79,7 @@ export async function handlePublicAndAuthRoutes(params: {
     if (!token) {
       throw new AuthHttpError(401, "Authentication required.", "unauthenticated");
     }
-    const refreshed = authService.refreshSessionToken(token);
+    const refreshed = await authService.refreshSessionTokenAsync(token);
     if (!refreshed) {
       throw new AuthHttpError(
         401,
@@ -251,7 +251,7 @@ export async function handlePublicAndAuthRoutes(params: {
   if (url.pathname === "/api/auth/oauth/desktop-poll" && req.method === "POST") {
     enforceOriginSafety(req, false);
     const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
-    const polled = authService.pollDesktopOAuthResult(body?.pollToken, body?.clientNonce);
+    const polled = await authService.pollDesktopOAuthResultAsync(body?.pollToken, body?.clientNonce);
     if (polled.status !== "OK") {
       return Response.json({ status: polled.status }, { headers: { "Cache-Control": "no-store" } });
     }
@@ -321,6 +321,7 @@ export async function handlePublicAndAuthRoutes(params: {
       const completed = await authService.completeOAuthCallback({
         provider,
         code: url.searchParams.get("code"),
+        cloudTicket: url.searchParams.get("cloud_ticket"),
         state: url.searchParams.get("state"),
         providerError: url.searchParams.get("error"),
         browserBindingCookie: cookies[OAUTH_BIND_COOKIE_NAME],

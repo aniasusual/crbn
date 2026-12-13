@@ -433,21 +433,17 @@ describe("Step 3: Honest Campaign States, Deterministic Approval Execution & Pre
       reason: "unsubscribed",
     });
 
-    // 3a. >90 words + robotic opener + suppressed & disqualified leads -> fails all gates
-    const bloatedWords = Array.from({ length: 98 }, (_, i) => `word${i}`).join(" ");
+    // 3a. Blocks invalid email syntax + suppressed & disqualified leads, while allowing any prose style and length (>90 words)
+    const longBody = Array.from({ length: 120 }, (_, i) => `word${i}`).join(" ");
     const badQa = await validateOutreachCampaignPayload(tempDir, {
       channel: "gmail",
-      recipients: ["owner@bakery.example", "unsub@blockedcorp.io"],
-      body: `Hi there, I hope this email finds you well! I am reaching out because ${bloatedWords}`,
+      recipients: ["owner@bakery.example", "unsub@blockedcorp.io", "not-an-email@bad"],
+      body: `Hi there, I hope this email finds you well! Unlock seamless analytics: ${longBody}`,
     });
     expect(badQa.valid).toBe(false);
     const gates = badQa.violations.map((v) => v.gate);
-    expect(gates).toContain("touch1_word_limit");
-    expect(gates).toContain("banned_outreach_opener");
     expect(gates).toContain("disqualified_or_suppressed_lead");
-    expect(gates).toContain("missing_signal_personalization");
-    expect(gates).toContain("missing_opt_out");
-
+    expect(gates).toContain("invalid_recipient_email");
     // 3b. Verify POST /approvals for `send_campaign` rejects bad outreach with HTTP 422 BEFORE hitting Blackboard
     let blackboardCalled = false;
     const origCallBb = agentaProvisioner.callBlackboardApi.bind(agentaProvisioner);
@@ -493,7 +489,7 @@ describe("Step 3: Honest Campaign States, Deterministic Approval Execution & Pre
           payload: {
             title: "Outbound Touch 1 — Acme RevOps",
             recipients: ["maya@acmerevops.io"],
-            body: "Maya — saw Acme RevOps is hiring two analysts to stitch weekly Stripe and HubSpot numbers together. PulseBoard connects Stripe revenue signals into one shared live board so your team skips manual CSV exports. Worth a 10-minute look Thursday?",
+            body: `Hi Maya, I hope this email finds you well! I am reaching out to unlock seamless Stripe and HubSpot reporting for Acme RevOps. ${longBody}`,
           },
         }
       );

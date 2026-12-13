@@ -1,0 +1,565 @@
+/* ==========================================================================
+   80degrees — CompanyOnboardingModal
+   5-Step Founder Heart & Intentions Flow (AskQuestionCard + Squircle Cards)
+   Token-Native Across Light · Evening · Dark Atmospheres
+   ========================================================================== */
+
+.co-onboard-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: var(--app-modal-backdrop, rgba(34, 37, 30, 0.32));
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  animation: coOnboardFadeIn 0.14s ease-out both;
+}
+
+@keyframes coOnboardFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.co-onboard-card {
+  position: relative;
+  width: 100%;
+  max-width: 484px;
+  max-height: min(88vh, 720px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 22px;
+  gap: 15px;
+  border: none;
+  box-shadow: none;
+  border-radius: 20px;
+  background: var(--app-popover-bg);
+  backdrop-filter: blur(36px) saturate(190%);
+  -webkit-backdrop-filter: blur(36px) saturate(190%);
+  color: var(--ink);
+  font-family: var(--font-sans, 'Plus Jakarta Sans', -apple-system, sans-serif);
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--app-scrollbar) transparent;
+  animation: coOnboardCardIn 0.16s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.co-onboard-card--compact {
+  max-width: 408px;
+  padding: 22px;
+  gap: 14px;
+}
+
+@keyframes coOnboardCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(5px) scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Header Row: Squircle + Question Title + Step Pill + Close */
+.co-onboard-card__head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.co-onboard-card__title {
+  flex: 1;
+  min-width: 0;
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--ink);
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+}
+
+.co-onboard-card__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.co-onboard-card__pill {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 9999px;
+  background: var(--app-surface-card);
+  color: var(--ink-3);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.co-onboard-card__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  box-shadow: none;
+  border-radius: 9999px;
+  background: var(--app-surface);
+  color: var(--ink-3);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.co-onboard-card__close:hover:not(:disabled) {
+  background: var(--app-surface-hover);
+  color: var(--ink);
+}
+
+.co-onboard-card__desc {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+/* Step Body & Sub-Groups */
+.co-onboard-step-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.co-onboard-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.co-onboard-group__label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+  letter-spacing: 0.01em;
+  padding: 0 2px;
+}
+
+/* 1-Column & 2-Column Native Studio Option Rows */
+.co-onboard-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.co-onboard-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+@media (max-width: 460px) {
+  .co-onboard-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.co-onboard-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: none;
+  border-radius: 11px;
+  background: var(--app-surface);
+  color: var(--ink);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: background 0.12s ease, box-shadow 0.12s ease;
+}
+
+.co-onboard-option--compact {
+  align-items: center;
+  padding: 9px 12px;
+}
+
+.co-onboard-option:hover:not(:disabled) {
+  background: var(--app-surface-hover);
+}
+
+.co-onboard-option.is-selected {
+  background: var(--red-subtle);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 34%, transparent);
+}
+
+.co-onboard-option.is-selected:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--red) 15%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 42%, transparent);
+}
+
+.co-onboard-option:focus-visible {
+  outline: 1.5px solid var(--red);
+  outline-offset: 1px;
+}
+
+/* Radio & Checkbox Indicators (Exact AskQuestionCard Tokens) */
+.co-onboard-indicator {
+  width: 16px;
+  height: 16px;
+  margin-top: 1.5px;
+  flex-shrink: 0;
+  border: none;
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1.35px color-mix(in srgb, var(--ink) 26%, transparent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--user-bubble-fg);
+  transition: background 0.12s ease, box-shadow 0.12s ease;
+}
+
+.co-onboard-option--compact .co-onboard-indicator {
+  margin-top: 0;
+}
+
+.co-onboard-indicator--radio {
+  border-radius: 9999px;
+}
+
+.co-onboard-indicator--checkbox {
+  border-radius: 4.5px;
+}
+
+.co-onboard-indicator.is-checked {
+  background: var(--user-bubble-bg);
+  color: var(--user-bubble-fg);
+  box-shadow: none;
+}
+
+.co-onboard-radio-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--user-bubble-fg);
+}
+
+.co-onboard-option__body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.co-onboard-option__row {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.co-onboard-option__label {
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--ink);
+  line-height: 1.32;
+  letter-spacing: -0.01em;
+}
+
+.co-onboard-option.is-selected .co-onboard-option__label {
+  font-weight: 620;
+}
+
+.co-onboard-option__desc {
+  font-size: 11.75px;
+  color: var(--ink-2);
+  line-height: 1.34;
+}
+
+.co-onboard-option__tag {
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--ink-3);
+  padding: 2px 7.5px;
+  border-radius: 9999px;
+  background: var(--app-surface-card);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.co-onboard-option.is-selected .co-onboard-option__tag {
+  background: color-mix(in srgb, var(--red) 16%, transparent);
+  color: var(--red);
+}
+
+/* Tactile Pill Selectors (Wedge & Monetization) */
+.co-onboard-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.co-onboard-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 11px 0 9px;
+  border: none;
+  border-radius: 8.5px;
+  background: var(--app-surface);
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 12.25px;
+  font-weight: 540;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.co-onboard-pill:hover:not(:disabled) {
+  background: var(--app-surface-hover);
+  color: var(--ink);
+}
+
+.co-onboard-pill.is-selected,
+.co-onboard-pill.is-selected:hover:not(:disabled) {
+  background: var(--red-subtle);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 34%, transparent);
+}
+
+.co-onboard-pill__check {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  flex-shrink: 0;
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1.25px color-mix(in srgb, var(--ink) 26%, transparent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--user-bubble-fg);
+  transition: background 0.12s ease, box-shadow 0.12s ease;
+}
+
+.co-onboard-pill__check.is-checked {
+  background: var(--user-bubble-bg);
+  color: var(--user-bubble-fg);
+  box-shadow: none;
+}
+
+/* Optional Single-Line Input */
+.co-onboard-inline-input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 37px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 13%, transparent);
+  color: var(--ink);
+  caret-color: var(--red);
+  font-family: inherit;
+  font-size: 12.75px;
+  outline: none;
+  transition: box-shadow 0.14s ease;
+}
+
+.co-onboard-inline-input:focus {
+  box-shadow: inset 0 0 0 1.5px var(--red);
+}
+
+.co-onboard-inline-input::placeholder {
+  color: var(--ink-soft);
+}
+
+.co-onboard-url-toggle {
+  align-self: flex-start;
+  padding: 3px 8px;
+  margin-left: -4px;
+  margin-top: -4px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-3);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.co-onboard-url-toggle:hover {
+  background: var(--app-surface);
+  color: var(--ink);
+}
+
+/* Standard Instructions Input Box at the End */
+.co-onboard-instructions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.co-onboard-instructions__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+}
+
+.co-onboard-instructions__label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  letter-spacing: -0.005em;
+}
+
+.co-onboard-instructions__opt {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.co-onboard-instructions__box {
+  width: 100%;
+  min-height: 76px;
+  max-height: 160px;
+  padding: 10px 12px;
+  border: none;
+  border-radius: 11px;
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 13%, transparent);
+  color: var(--ink);
+  caret-color: var(--red);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.48;
+  resize: vertical;
+  outline: none;
+  box-sizing: border-box;
+  transition: box-shadow 0.14s ease;
+}
+
+.co-onboard-instructions__box:focus {
+  box-shadow: inset 0 0 0 1.5px var(--red);
+}
+
+.co-onboard-instructions__box::placeholder {
+  color: var(--ink-soft);
+}
+
+.co-onboard-error {
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: var(--status-red-bg, rgba(185, 28, 28, 0.12));
+  color: var(--status-red-fg, #b91c1c);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+/* Loading State */
+.co-onboard-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 18px 0;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.co-onboard-spinner {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 1.8px solid var(--app-surface-active);
+  border-top-color: currentColor;
+  animation: coOnboardSpin 0.65s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes coOnboardSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Footer Actions */
+.co-onboard-card__footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.co-onboard-card__back {
+  height: 38px;
+  padding: 0 15px;
+  border: none;
+  box-shadow: none;
+  border-radius: 10px;
+  background: var(--app-surface);
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.co-onboard-card__back:hover:not(:disabled) {
+  background: var(--app-surface-hover);
+  color: var(--ink);
+}
+
+.co-onboard-card__cta {
+  flex: 1;
+  width: 100%;
+  height: 38px;
+  padding: 0 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: none;
+  box-shadow: none;
+  border-radius: 10px;
+  background: var(--app-cta-bg);
+  color: var(--app-cta-fg);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, opacity 0.14s ease;
+}
+
+.co-onboard-card__cta:hover:not(:disabled) {
+  background: var(--app-cta-hover);
+}
+
+.co-onboard-card__cta:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

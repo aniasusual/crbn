@@ -43,6 +43,7 @@ import {
   type DeployCredentialRequestPayload,
   type DeployCredentialResponsePayload,
 } from "./deploy-extension";
+import { createEngineeringMediaExtension } from "./engineering-media-extension";
 import {
   applyDeployCredentialsToProcessEnv,
   buildDeployEnvShellPrefix,
@@ -70,6 +71,78 @@ import {
   type EngineeringAtAutocompleteItem,
   type EngineeringSlashCommandItem,
 } from "./engineering-commands";
+import { companyService } from "./company/company-service";
+import {
+  estimateLlmCostUsd,
+  isUserApiKeyBackedProvider,
+} from "./company/governance-service";
+
+export async function recordEngineeringAssistantMessageSpend(params: {
+  projectPath: string;
+  modelsService?: Pick<ModelsService, "getAuthStorage" | "listCustomProviders"> | null;
+  message: {
+    provider?: string;
+    model?: string;
+    credentialId?: number;
+    usage?: {
+      input?: number;
+      output?: number;
+      cacheRead?: number;
+      cacheWrite?: number;
+      cost?: { total?: number };
+    };
+  };
+}): Promise<number> {
+  const { projectPath, modelsService, message } = params;
+  const u = message.usage;
+  if (!projectPath || !u) return 0;
+  const inTok = Math.max(0, Number(u.input ?? 0) || 0);
+  const outTok = Math.max(0, Number(u.output ?? 0) || 0);
+  const cacheReadTok = Math.max(0, Number(u.cacheRead ?? 0) || 0);
+  const cacheWriteTok = Math.max(0, Number(u.cacheWrite ?? 0) || 0);
+  const promptTok = inTok + cacheReadTok + cacheWriteTok;
+  const totalTok = promptTok + outTok;
+  if (totalTok <= 0) return 0;
+
+  const authStorage = modelsService
+    ? await modelsService.getAuthStorage().catch(() => null)
+    : null;
+  let isKeylessCustom = false;
+  if (modelsService && message.provider) {
+    const customList = await modelsService.listCustomProviders().catch(() => null);
+    const customProv = customList?.providers?.find((p) => p.provider === message.provider);
+    if (customProv && customProv.auth === "none") {
+      isKeylessCustom = true;
+    }
+  }
+  if (
+    !isUserApiKeyBackedProvider(authStorage, message.provider, {
+      credentialId: message.credentialId,
+      isKeylessCustom,
+    })
+  ) {
+    return 0;
+  }
+  const rawModel = message.model || "unknown";
+  const qualifiedModel = message.provider ? `${message.provider}/${rawModel}` : rawModel;
+  const reportedCost = Number(u.cost?.total ?? 0);
+  const costUsd =
+    Number.isFinite(reportedCost) && reportedCost > 0
+      ? Number(reportedCost.toFixed(6))
+      : estimateLlmCostUsd(qualifiedModel, promptTok, outTok, {
+          cacheReadTokens: cacheReadTok,
+          cacheWriteTokens: cacheWriteTok,
+        });
+  if (costUsd <= 0) return 0;
+  await companyService.recordCompanySpend(projectPath, path.basename(projectPath), {
+    agentId: "engineering",
+    category: "llm",
+    amountUsd: costUsd,
+    tokens: totalTok,
+    detail: `engineering:${qualifiedModel}`,
+  });
+  return costUsd;
+}
 export type WebSocketSender = (message: Record<string, unknown>) => void;
 export interface PromptImageAttachment {
   data: string; // base64 encoded string
@@ -155,6 +228,7 @@ export class SessionBridge {
     private readonly devServerManager?: DevServerManager,
     private readonly projectManager?: ProjectManager,
     private readonly broadcastAll?: WebSocketSender,
+    private readonly resolveAgentaAccessToken?: () => Promise<string | null>,
   ) {}
   get isRunning(): boolean {
     return this.isGenerating;
@@ -778,6 +852,10 @@ export class SessionBridge {
             }),
             createCompanyBridgeExtension({
               getProjectPath: () => this.activeProjectPath || projectPath,
+            }),
+            createEngineeringMediaExtension({
+              getProjectPath: () => this.activeProjectPath || projectPath,
+              resolveAgentaAccessToken: this.resolveAgentaAccessToken,
             }),
             createDeploymentExtension({
               getProjectPath: () => this.activeProjectPath || projectPath,
@@ -2199,6 +2277,13 @@ export class SessionBridge {
       case "message_end": {
         const msg = event.message;
         if (msg && msg.role === "assistant") {
+          if (this.activeProjectPath && msg.usage) {
+            void recordEngineeringAssistantMessageSpend({
+              projectPath: this.activeProjectPath,
+              modelsService: this.modelsService,
+              message: msg,
+            }).catch(() => {});
+          }
           if (msg.stopReason === "aborted") {
             this.wasStoppedByUser = true;
           }

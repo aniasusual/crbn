@@ -6,15 +6,19 @@ import * as path from "node:path";
 import {
   computeLeadSuppressionHash,
   dbAddLeadSuppressions,
+  dbFilterSuppressedKeyHashes,
+  dbFindLeadByIdentity,
   dbGetAllSpendRows,
   dbGetKv,
-  dbGetSuppressedKeyHashes,
   dbListAllAdCampaigns,
   dbListCustomKv,
-  dbMutateLeadsTransaction,
   dbQueryCompanyEvents,
+  dbQueryLeads,
   dbReadAllLeads,
+  dbReplaceLeadsSnapshot,
+  dbRunLeadsTransaction,
   dbSetKv,
+  dbUpdateSuppressedLeadStages,
   getCompanyStateDb,
 } from "./company-state-db";
 import {
@@ -352,10 +356,7 @@ export async function writeCompanyStateSidecar(
     "adCampaigns",
   ]);
   if (Array.isArray(state.leads)) {
-    dbMutateLeadsTransaction<CompanyLeadRecord, void>(projectPath, () => ({
-      nextLeads: state.leads,
-      result: undefined,
-    }));
+    dbReplaceLeadsSnapshot<CompanyLeadRecord>(projectPath, state.leads);
   }
   for (const [k, v] of Object.entries(state)) {
     if (reserved.has(k) || v === undefined) continue;
@@ -451,28 +452,19 @@ export async function suppressLead(
   const reason = (input.reason || "do_not_contact").trim();
   const res = dbAddLeadSuppressions(projectPath, keys, reason, input.source || "manual");
 
-  // Mark any matching existing lead rows in SQLite with the suppression stage
-  dbMutateLeadsTransaction<CompanyLeadRecord, void>(projectPath, (existingLeads) => {
-    const now = new Date().toISOString();
-    const nextLeads = existingLeads.map((lead) => {
-      const emailMatch = normEmail && lead.contact_email?.toLowerCase() === normEmail;
-      const domainMatch = normDomain && !normEmail && lead.domain?.toLowerCase() === normDomain;
-      if (!emailMatch && !domainMatch) return lead;
-      const nextStage: LeadStage =
-        reason === "bounced"
-          ? "bounced"
-          : reason === "unsubscribed"
-          ? "unsubscribed"
-          : "do_not_contact";
-      return {
-        ...lead,
-        stage: nextStage,
-        updated_at: now,
-      };
-    });
-    return { nextLeads, result: undefined };
+  // Update matching existing lead rows in-place via indexed SQLite lookup without touching other leads
+  const nextStage: LeadStage =
+    reason === "bounced"
+      ? "bounced"
+      : reason === "unsubscribed"
+      ? "unsubscribed"
+      : "do_not_contact";
+  dbUpdateSuppressedLeadStages<CompanyLeadRecord>(projectPath, {
+    email: normEmail,
+    domain: normDomain,
+    nextStage,
+    updatedAt: new Date().toISOString(),
   });
-
   return { suppressed: true, added: res.added, hashes: res.hashes };
 }
 
@@ -491,10 +483,21 @@ export async function upsertLeads(
   leads: CompanyLeadRecord[];
   total: number;
 }> {
-  const suppressedHashes = dbGetSuppressedKeyHashes(projectPath);
+  const candidateHashes: string[] = [];
+  for (const input of inputs) {
+    const normEmail = normalizeLeadEmail(input.contact_email);
+    const normDomain =
+      normalizeLeadDomain(input.domain) ||
+      (normEmail && !/(gmail|yahoo|outlook|hotmail|icloud|proton)\./i.test(normEmail)
+        ? normalizeLeadDomain(normEmail.split("@")[1])
+        : null);
+    if (normEmail) candidateHashes.push(computeLeadSuppressionHash(normEmail));
+    if (normDomain) candidateHashes.push(computeLeadSuppressionHash(normDomain));
+  }
+  const suppressedHashes = dbFilterSuppressedKeyHashes(projectPath, candidateHashes);
   const newSuppressionBatch: Array<{ key: string; reason: string }> = [];
 
-  const outcome = dbMutateLeadsTransaction<
+  const outcome = dbRunLeadsTransaction<
     CompanyLeadRecord,
     {
       created: number;
@@ -503,8 +506,7 @@ export async function upsertLeads(
       leads: CompanyLeadRecord[];
       total: number;
     }
-  >(projectPath, (existingLeads) => {
-    const leads = [...existingLeads];
+  >(projectPath, ({ findByIdentity, upsertRow, countTotal }) => {
     let created = 0;
     let updated = 0;
     let skippedSuppressed = 0;
@@ -523,14 +525,12 @@ export async function upsertLeads(
           ? VALID_LEAD_STAGES[input.stage]
           : undefined;
 
-      // If caller is explicitly recording a bounce/unsubscribe/do_not_contact, register suppression
       if (stage && SUPPRESSING_STAGES.has(stage)) {
         if (normEmail) newSuppressionBatch.push({ key: normEmail, reason: stage });
         if (normDomain && stage === "do_not_contact") {
           newSuppressionBatch.push({ key: normDomain, reason: stage });
         }
       } else {
-        // Check permanent Do-Not-Contact suppression table before creating/updating
         const emailBlocked =
           normEmail && suppressedHashes.has(computeLeadSuppressionHash(normEmail));
         const domainBlocked =
@@ -547,21 +547,13 @@ export async function upsertLeads(
         (normEmail || "").split("@")[0] ||
         "Unknown Prospect";
 
-      const existingIdx = leads.findIndex((existing) => {
-        if (normEmail && existing.contact_email && existing.contact_email.toLowerCase() === normEmail) {
-          return true;
-        }
-        if (normDomain && existing.domain && existing.domain.toLowerCase() === normDomain) {
-          return true;
-        }
-        if (!normDomain && !normEmail && existing.company.toLowerCase() === cleanCompany.toLowerCase()) {
-          return true;
-        }
-        return false;
+      const prev = findByIdentity({
+        email: normEmail,
+        domain: normDomain,
+        companyOnly: !normEmail && !normDomain ? cleanCompany : null,
       });
 
-      if (existingIdx >= 0) {
-        const prev = leads[existingIdx]!;
+      if (prev) {
         const shouldReplaceScore =
           input.override_score === true ||
           stage === "disqualified" ||
@@ -619,7 +611,7 @@ export async function upsertLeads(
           crm_external_id: input.crm_external_id?.trim() || prev.crm_external_id,
           updated_at: now,
         };
-        leads[existingIdx] = merged;
+        upsertRow(merged);
         touched.push(merged);
         updated++;
       } else {
@@ -653,21 +645,18 @@ export async function upsertLeads(
           created_at: now,
           updated_at: now,
         };
-        leads.push(record);
+        upsertRow(record);
         touched.push(record);
         created++;
       }
     }
 
     return {
-      nextLeads: leads,
-      result: {
-        created,
-        updated,
-        skipped_suppressed: skippedSuppressed,
-        leads: touched,
-        total: leads.length,
-      },
+      created,
+      updated,
+      skipped_suppressed: skippedSuppressed,
+      leads: touched,
+      total: countTotal(),
     };
   });
 
@@ -684,46 +673,10 @@ export async function listLeads(
   projectPath: string,
   filters?: { stage?: string; minScore?: number; query?: string; includeDisqualified?: boolean }
 ): Promise<CompanyLeadRecord[]> {
-  const allLeads = dbReadAllLeads<CompanyLeadRecord>(projectPath);
-  const stageFilter = filters?.stage?.trim().toLowerCase();
-  const minScore =
-    typeof filters?.minScore === "number" && Number.isFinite(filters.minScore)
-      ? filters.minScore
-      : undefined;
-  const q = filters?.query?.trim().toLowerCase();
-
-  return allLeads
-    .filter((lead) => {
-      if (stageFilter) {
-        if (lead.stage.toLowerCase() !== stageFilter) return false;
-      } else if (!filters?.includeDisqualified && lead.stage === "disqualified") {
-        // Hide disqualified leads from default unfiltered CRM views unless explicitly queried
-        return false;
-      }
-      if (minScore !== undefined && lead.icp_score < minScore) return false;
-      if (q) {
-        const hay = `${lead.company} ${lead.domain || ""} ${lead.contact_name || ""} ${lead.contact_email || ""} ${lead.signal || ""} ${lead.notes || ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    })
-    .sort((a, b) => b.icp_score - a.icp_score || b.updated_at.localeCompare(a.updated_at));
+  return dbQueryLeads<CompanyLeadRecord>(projectPath, filters);
 }
 
-const LOCAL_BRICK_AND_MORTAR_RE =
-  /\b(dental|dentist|orthodont|clinic|medspa|chiropract|plumb|hvac|roofing|electrician|landscap|restaurant|cafe|bakery|salon|barber|gym|fitness|pilates|yoga|realtor|real\s+estate|law\s+firm|attorney|accounting\s+firm|auto\s+repair|veterinar)\b/i;
-
-const TECH_BUYER_SIGNAL_RE =
-  /\b(saas|software|developer|devtools|engineer|startup|ai\b|llm|api\b|cloud|fintech|b2b\s+tech|cybersecurity|devops|data\s+team|product\s+team|cto|vp\s+engineering|founder)\b/i;
-
-function shouldQueryHackerNewsForLeads(query: string, targetBuyer: string | null): boolean {
-  const combined = `${query} ${targetBuyer || ""}`;
-  if (LOCAL_BRICK_AND_MORTAR_RE.test(query) && !TECH_BUYER_SIGNAL_RE.test(query)) {
-    return false;
-  }
-  return TECH_BUYER_SIGNAL_RE.test(combined);
-}
-
+const BASIC_EMAIL_SYNTAX_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 function parseEnvKeyMap(rawEnvText: string | null): Record<string, string> {
   const out: Record<string, string> = {};
   if (!rawEnvText) return out;
@@ -762,32 +715,35 @@ export async function discoverLeads(
   }
   const limit = Math.min(20, Math.max(1, options?.limit || 10));
   const warnings: string[] = [];
-  const { targetBuyer } = await loadWorkspaceTargetBuyerSpec(projectPath);
-  const includeHn = shouldQueryHackerNewsForLeads(cleanQuery, targetBuyer);
-
   let providerMode = "public_zero_key";
-  const [serpHits, hnHits] = await Promise.all([
-    runCompanyResearch({
-      source: "serp",
-      query: cleanQuery,
-      limit: limit * 2,
-      projectPath,
-      agentId: "sales",
-      fetchImpl: options?.fetchImpl,
+  const serpHits = await runCompanyResearch({
+    source: "serp",
+    query: cleanQuery,
+    limit: limit * 2,
+    projectPath,
+    agentId: "sales",
+    fetchImpl: options?.fetchImpl,
+  })
+    .then((res) => {
+      providerMode = res.provider_mode || providerMode;
+      return res.items;
     })
-      .then((res) => {
-        providerMode = res.provider_mode || providerMode;
-        return res.items;
-      })
-      .catch((err) => {
-        warnings.push(
-          `SERP lead discovery failed: ${err instanceof Error ? err.message : String(err)}`
-        );
-        return [];
-      }),
-    includeHn
-      ? searchHackerNews(cleanQuery, {
-          limit: Math.min(5, limit),
+    .catch((err) => {
+      warnings.push(
+        `SERP lead discovery failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+      return [];
+    });
+
+  // Supplement from Hacker News only when primary SERP results have not filled the requested limit
+  const nonEditorialSerpCount = serpHits.filter((hit) => {
+    const dom = normalizeLeadDomain(hit.url);
+    return Boolean(dom && !isListicleOrEditorialHit(hit.url, hit.title));
+  }).length;
+  const hnHits =
+    nonEditorialSerpCount < limit
+      ? await searchHackerNews(cleanQuery, {
+          limit: Math.min(5, limit - nonEditorialSerpCount),
           fetchImpl: options?.fetchImpl,
         }).catch((err) => {
           warnings.push(
@@ -795,8 +751,7 @@ export async function discoverLeads(
           );
           return [];
         })
-      : Promise.resolve([]),
-  ]);
+      : [];
 
   const seenDomains = new Set<string>();
   const candidates: LeadUpsertInput[] = [];
@@ -839,19 +794,7 @@ export async function discoverLeads(
 // 4-Axis ICP Fit Scorer + Multi-Page People Crawler + DNS MX Verification
 // ============================================================================
 
-const VERTICAL_KEYWORD_EXPANSIONS: Record<string, readonly string[]> = {
-  dental: ["dental", "dentist", "dentistry", "orthodont", "dds", "dmd", "oral", "periodont", "endodont", "smile", "teeth", "hygien"],
-  clinic: ["clinic", "practice", "patient", "appointment", "doctor", "medical", "care", "health"],
-  medical: ["medical", "physician", "clinic", "patient", "healthcare", "md", "do", "practice"],
-  legal: ["law", "legal", "attorney", "lawyer", "firm", "counsel", "litigation", "practice"],
-  restaurant: ["restaurant", "dining", "menu", "kitchen", "cafe", "bistro", "hospitality", "reservation"],
-  ecommerce: ["shop", "store", "cart", "checkout", "product", "shipping", "collection", "ecommerce"],
-  agency: ["agency", "client", "retainer", "studio", "creative", "campaign", "services"],
-  realestate: ["realty", "realtor", "property", "broker", "listing", "homes", "estate"],
-  fitness: ["gym", "fitness", "studio", "workout", "trainer", "membership", "wellness", "pilates", "yoga"],
-};
-
-const STOP_BUYER_WORDS = new Set([
+const ENGLISH_FUNCTION_WORDS = new Set([
   "for",
   "and",
   "the",
@@ -860,36 +803,30 @@ const STOP_BUYER_WORDS = new Set([
   "from",
   "into",
   "who",
-  "want",
-  "need",
-  "small",
-  "medium",
-  "modern",
-  "local",
-  "teams",
-  "companies",
-  "businesses",
-  "users",
-  "customers",
+  "are",
+  "our",
+  "your",
+  "their",
+  "this",
+  "these",
+  "those",
 ]);
 
-function expandTargetBuyerTokens(targetBuyer: string): string[] {
+function extractTargetBuyerTokens(targetBuyer: string): string[] {
   const rawWords = targetBuyer
     .toLowerCase()
     .replace(/[^a-z0-9\s-]/g, " ")
     .split(/\s+/)
-    .filter((w) => w.length >= 3 && !STOP_BUYER_WORDS.has(w));
+    .filter((w) => w.length >= 3 && !ENGLISH_FUNCTION_WORDS.has(w));
 
   const out = new Set<string>();
   for (const w of rawWords) {
     out.add(w);
-    const stem = w.replace(/(?:ics|ic|ies|es|s)$/, "");
+    const stem = w.replace(
+      /(?:istry|ology|ical|ing|tion|ment|ics|ic|ies|ists|ist|ors|ers|al|es|s)$/,
+      ""
+    );
     if (stem.length >= 4) out.add(stem);
-    for (const [key, synonyms] of Object.entries(VERTICAL_KEYWORD_EXPANSIONS)) {
-      if (w.startsWith(key) || key.startsWith(stem)) {
-        for (const syn of synonyms) out.add(syn);
-      }
-    }
   }
   return [...out];
 }
@@ -989,36 +926,19 @@ export function evaluateLeadIcpFit(params: {
   let disqualifyReason: string | undefined;
 
   if (params.targetBuyer && params.targetBuyer.trim()) {
-    const tokens = expandTargetBuyerTokens(params.targetBuyer);
+    const tokens = extractTargetBuyerTokens(params.targetBuyer);
     if (tokens.length > 0) {
       const headerHits = tokens.filter((t) => highWeightHay.includes(t));
       const bodyHits = tokens.filter((t) => fullHay.includes(t));
 
-      // Detect off-vertical B2B SaaS vendor when target buyer is a non-software physical/service operator
-      const buyerWantsSoftwareCompanies = /\b(?:saas|software|devtools|developer|startup|tech|api|ai)\b/i.test(
-        params.targetBuyer
-      );
-      const siteLooksLikeB2bSoftwareVendor =
-        /\b(?:management software|all-in-one platform|saas platform|api documentation|for developers|cloud software)\b/i.test(
-          highWeightHay
-        );
-
       if (bodyHits.length === 0) {
         categoryMatch = 0;
         disqualified = true;
-        disqualifyReason = `Off-category website: zero match for target buyer "${params.targetBuyer}".`;
-      } else if (!buyerWantsSoftwareCompanies && siteLooksLikeB2bSoftwareVendor && headerHits.length === 0) {
-        categoryMatch = 0;
-        disqualified = true;
-        disqualifyReason = `Software vendor rather than target buyer "${params.targetBuyer}".`;
-      } else if (headerHits.length >= 2) {
-        categoryMatch = 40;
-      } else if (headerHits.length === 1) {
-        categoryMatch = 34;
-      } else if (bodyHits.length >= 2) {
-        categoryMatch = 24;
+        disqualifyReason = `Off-category website: zero term overlap with target buyer "${params.targetBuyer}".`;
       } else {
-        categoryMatch = 14;
+        const headerRatio = Math.min(1, headerHits.length / Math.min(2, tokens.length));
+        const bodyRatio = Math.min(1, bodyHits.length / Math.min(2, tokens.length));
+        categoryMatch = Math.round(headerRatio * 26 + bodyRatio * 14);
       }
     }
   }
@@ -1202,12 +1122,10 @@ export async function enrichLead(
   const rawKey = String(domainOrId || "").trim();
   if (!rawKey) return { enriched: false, lead: null, error: "Domain or lead ID is required." };
 
-  const allLeads = dbReadAllLeads<CompanyLeadRecord>(projectPath);
-  const existing = allLeads.find(
-    (l) =>
-      l.id === rawKey ||
-      (l.domain && l.domain.toLowerCase() === (normalizeLeadDomain(rawKey) || rawKey.toLowerCase()))
-  );
+  const existing = dbFindLeadByIdentity<CompanyLeadRecord>(projectPath, {
+    id: rawKey,
+    domain: normalizeLeadDomain(rawKey) || rawKey.toLowerCase(),
+  });
   const rawTargetUrl = /^https?:\/\//i.test(rawKey)
     ? rawKey
     : existing?.domain
@@ -1614,11 +1532,9 @@ export async function syncLeadsToCrm(
 export interface OutreachQaViolation {
   gate:
     | "missing_outreach_copy"
-    | "touch1_word_limit"
-    | "banned_outreach_opener"
-    | "disqualified_or_suppressed_lead"
-    | "missing_signal_personalization"
-    | "missing_opt_out";
+    | "missing_recipients"
+    | "invalid_recipient_email"
+    | "disqualified_or_suppressed_lead";
   message: string;
 }
 
@@ -1629,15 +1545,6 @@ export interface OutreachQaResult {
   violations: OutreachQaViolation[];
   fixSummary?: string;
 }
-
-const BANNED_OUTREACH_OPENERS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
-  { label: "I hope this finds you well", pattern: /\bhope\s+this\s+(?:email\s+|message\s+|note\s+)?finds\s+you\s+well\b/i },
-  { label: "I am reaching out", pattern: /\b(?:i\s+am|i'm|im|just)\s+reaching\s+out\b/i },
-  { label: "just wanted to reach out", pattern: /\bjust\s+wanted\s+to\s+(?:reach\s+out|touch\s+base|check\s+in)\b/i },
-  { label: "excited/thrilled to introduce", pattern: /\b(?:excited|thrilled|delighted)\s+to\s+(?:introduce|share|announce)\b/i },
-  { label: "My name is X and I work at", pattern: /^\s*(?:hi|hello|hey)[^.\n]{0,30},?\s*my\s+name\s+is\b/im },
-];
-
 function extractTouch1Body(payload: Record<string, unknown>): string {
   const seqCandidates = [payload.emails, payload.sequence, payload.touches, payload.steps];
   for (const cand of seqCandidates) {
@@ -1652,7 +1559,19 @@ function extractTouch1Body(payload: Record<string, unknown>): string {
       }
     }
   }
-  for (const k of ["touch_1", "touch1", "body", "email_body", "text", "content", "message"]) {
+  for (const k of [
+    "touch_1",
+    "touch1",
+    "body",
+    "email_body",
+    "proposal_markdown",
+    "proposal",
+    "markdown",
+    "text",
+    "content",
+    "message",
+    "summary",
+  ]) {
     if (typeof payload[k] === "string" && payload[k].trim()) {
       return payload[k].trim();
     }
@@ -1724,14 +1643,27 @@ export async function validateOutreachCampaignPayload(
   payload: Record<string, unknown>
 ): Promise<OutreachQaResult> {
   const violations: OutreachQaViolation[] = [];
-  const channel = String(payload.channel || payload.campaign_type || "email").trim().toLowerCase();
-  // Lifecycle/newsletter broadcasts created by copywriter (`lifecycle: true` or `newsletter`) skip B2B cold-prospecting gates
-  const isColdOutbound =
-    payload.lifecycle !== true &&
-    channel !== "newsletter" &&
-    channel !== "changelog_digest";
-
-  const touch1Body = extractTouch1Body(payload);
+  let touch1Body = extractTouch1Body(payload);
+  if (!touch1Body) {
+    for (const fileKey of ["markdown_path", "file_path", "proposal_path", "artifact_path"]) {
+      const relRaw = payload[fileKey];
+      if (typeof relRaw === "string" && relRaw.trim() && !/^https?:\/\//i.test(relRaw.trim())) {
+        const normRel = relRaw.trim().replace(/^agent-files\/+/i, "").replace(/^\/+/, "");
+        const rootAbs = path.resolve(projectPath);
+        const targetAbs = path.resolve(rootAbs, normRel);
+        if (
+          !normRel.includes("..") &&
+          targetAbs.startsWith(rootAbs + path.sep) &&
+          fsSync.existsSync(targetAbs)
+        ) {
+          try {
+            touch1Body = (await fs.readFile(targetAbs, "utf-8")).trim();
+            if (touch1Body) break;
+          } catch {}
+        }
+      }
+    }
+  }
   const wordCount = countBodyWords(touch1Body);
   const recipients = extractOutreachRecipients(payload);
 
@@ -1739,38 +1671,41 @@ export async function validateOutreachCampaignPayload(
     violations.push({
       gate: "missing_outreach_copy",
       message:
-        "Include the Touch-1 email copy in `body`, `touch_1`, or `sequence[0].body` before requesting `send_campaign` approval.",
+        "Include non-empty message copy (e.g. `body`, `touch_1`, `proposal_markdown`, or valid `markdown_path`) before requesting outreach approval.",
     });
+  }
+
+  if (recipients.length === 0) {
+    violations.push({
+      gate: "missing_recipients",
+      message:
+        "Outreach approval requires at least one target recipient (`recipients`, `to`, `contact_email`, `domain`, or `lead_id`).",
+    });
+  }
+
+  if (violations.length > 0 && recipients.length === 0) {
     return {
       valid: false,
-      wordCount: 0,
-      recipientCount: recipients.length,
+      wordCount,
+      recipientCount: 0,
       violations,
-      fixSummary: violations.map((v) => v.message).join(" "),
+      fixSummary: violations.map((v) => `[${v.gate}] ${v.message}`).join(" | "),
     };
   }
-
-  if (isColdOutbound && wordCount > 90) {
-    violations.push({
-      gate: "touch1_word_limit",
-      message: `Cold outreach Touch 1 is ${wordCount} words (max 90 words). Cut filler and lead directly with the buyer signal and concrete outcome.`,
-    });
-  }
-
-  for (const rule of BANNED_OUTREACH_OPENERS) {
-    if (rule.pattern.test(touch1Body)) {
-      violations.push({
-        gate: "banned_outreach_opener",
-        message: `Remove generic AI cold-email cliché ("${rule.label}"). Open with a specific verified account signal instead.`,
-      });
-    }
-  }
-
-  const allLeads = dbReadAllLeads<CompanyLeadRecord>(projectPath);
-  const suppressedHashes = dbGetSuppressedKeyHashes(projectPath);
-  let matchedVerifiedSignal = false;
-
+  const recipientHashes: string[] = [];
   for (const r of recipients) {
+    if (r.email) recipientHashes.push(computeLeadSuppressionHash(r.email));
+    if (r.domain) recipientHashes.push(computeLeadSuppressionHash(r.domain));
+  }
+  const suppressedHashes = dbFilterSuppressedKeyHashes(projectPath, recipientHashes);
+  for (const r of recipients) {
+    if (r.email && !BASIC_EMAIL_SYNTAX_RE.test(r.email)) {
+      violations.push({
+        gate: "invalid_recipient_email",
+        message: `Recipient email "${r.email}" is not a valid email address.`,
+      });
+      continue;
+    }
     if (r.email && suppressedHashes.has(computeLeadSuppressionHash(r.email))) {
       violations.push({
         gate: "disqualified_or_suppressed_lead",
@@ -1785,12 +1720,11 @@ export async function validateOutreachCampaignPayload(
       });
       continue;
     }
-    const matchedLead = allLeads.find(
-      (l) =>
-        (r.leadId && l.id === r.leadId) ||
-        (r.email && l.contact_email?.toLowerCase() === r.email) ||
-        (r.domain && l.domain?.toLowerCase() === r.domain)
-    );
+    const matchedLead = dbFindLeadByIdentity<CompanyLeadRecord>(projectPath, {
+      id: r.leadId,
+      email: r.email,
+      domain: r.domain,
+    });
     if (matchedLead) {
       if (
         matchedLead.stage === "disqualified" ||
@@ -1808,47 +1742,6 @@ export async function validateOutreachCampaignPayload(
           message: `Lead "${matchedLead.company}" (${matchedLead.domain || matchedLead.contact_email}) failed DNS MX verification (email_mx_valid=false) and cannot be queued for outreach.`,
         });
       }
-      if (matchedLead.signal && matchedLead.signal.trim().length >= 6) {
-        matchedVerifiedSignal = true;
-      }
-    }
-  }
-
-  if (isColdOutbound) {
-    const explicitSignal =
-      (typeof payload.signal === "string" && payload.signal.trim()) ||
-      (typeof payload.personalization === "string" && payload.personalization.trim()) ||
-      (typeof payload.personalization_hook === "string" && payload.personalization_hook.trim()) ||
-      (typeof payload.why_now === "string" && payload.why_now.trim()) ||
-      "";
-    const hasTemplateSignalToken = /\{\{\s*(?:signal|why_now|pain_signal|trigger|custom_opener)\s*\}\}/i.test(
-      touch1Body
-    );
-    if (!explicitSignal && !matchedVerifiedSignal && !hasTemplateSignalToken) {
-      violations.push({
-        gate: "missing_signal_personalization",
-        message:
-          "Cold outreach requires a concrete buyer/account `signal` (or `personalization_hook` / enriched lead with `signal` in `crbn_leads`) so emails are never generic blasts.",
-      });
-    }
-
-    const isMultiRecipientOrSequence =
-      recipients.length >= 2 ||
-      (Array.isArray(payload.sequence) && payload.sequence.length >= 2) ||
-      (Array.isArray(payload.emails) && payload.emails.length >= 2);
-    const fullText = JSON.stringify(payload);
-    const hasOptOut =
-      payload.opt_out_included === true ||
-      /\b(?:unsubscribe|opt[- ]?out|reply\s+["']?stop["']?|no\s+longer\s+wish|remove\s+me)\b/i.test(
-        fullText
-      ) ||
-      /\{\{\s*unsubscribe[a-z_]*\s*\}\}/i.test(fullText);
-    if (isMultiRecipientOrSequence && !hasOptOut) {
-      violations.push({
-        gate: "missing_opt_out",
-        message:
-          "Multi-recipient or multi-step cold sequences must include an opt-out/unsubscribe instruction (e.g. `Reply stop to opt out` or `{{unsubscribe_url}}`).",
-      });
     }
   }
 

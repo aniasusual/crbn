@@ -6,3 +6,4 @@
 - **Sans Font:** `{{fontSans}}`
 - **Mono Font:** `{{fontMono}}`
 - **Logo Path:** `{{logoPath}}`
+- **Brand Voice & Tone:** {{brandVoice}}

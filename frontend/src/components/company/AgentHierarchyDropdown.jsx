@@ -235,13 +235,20 @@ export function buildAgentHierarchyRows(liveAgents = []) {
       return { targetDept: LEAD_DEPT_BY_AGENT_ID[idLower], targetAgentId: node.id };
     }
     if (idLower === 'qa') {
-      return { targetDept: 'engineering', targetAgentId: 'qa' };
+      return { targetDept: 'hq', targetAgentId: 'qa' };
     }
     const pLower = String(node.parentId || '').toLowerCase();
-    if (pLower && LEAD_DEPT_BY_AGENT_ID[pLower] && LEAD_DEPT_BY_AGENT_ID[pLower] !== 'hq') {
+    if (
+      pLower &&
+      LEAD_DEPT_BY_AGENT_ID[pLower] &&
+      LEAD_DEPT_BY_AGENT_ID[pLower] !== 'hq' &&
+      LEAD_DEPT_BY_AGENT_ID[pLower] !== 'engineering'
+    ) {
       return { targetDept: LEAD_DEPT_BY_AGENT_ID[pLower], targetAgentId: node.id };
     }
-    return { targetDept: node.department || 'hq', targetAgentId: node.id };
+    const fallbackDept =
+      node.department && node.department !== 'engineering' ? node.department : 'hq';
+    return { targetDept: node.isEngineering ? 'engineering' : fallbackDept, targetAgentId: node.id };
   };
 
   const walk = (node, depth, ancestorContinuesMask, isLastSibling) => {
@@ -282,6 +289,8 @@ export default function AgentHierarchyDropdown({
   companyAgents = [],
   busy = false,
   online = true,
+  isCompanyLocked = false,
+  onRequestUnlock = null,
   onNavigate = null,
 }) {
   const [open, setOpen] = useState(false);
@@ -413,7 +422,8 @@ export default function AgentHierarchyDropdown({
             <div className="co-agent-tree__list">
               {treeRows.map((row, idx) => {
                 const rowLower = String(row.id).toLowerCase();
-                const isActive = rowLower === activeLower;
+                const isRowLocked = Boolean(isCompanyLocked && rowLower !== 'engineering');
+                const isActive = !isRowLocked && rowLower === activeLower;
                 const isRoot = rowLower === 'ops';
                 const isNestedSpecialist = !row.isLead;
                 const nextRow = treeRows[idx + 1];
@@ -427,9 +437,15 @@ export default function AgentHierarchyDropdown({
                       aria-selected={isActive}
                       className={`co-agent-tree__row ${
                         isActive ? 'is-active' : ''
-                      } ${isNestedSpecialist ? 'is-specialist' : 'is-lead'}`}
+                      } ${isNestedSpecialist ? 'is-specialist' : 'is-lead'} ${
+                        isRowLocked ? 'is-locked' : ''
+                      }`}
                       onClick={() => {
                         setOpen(false);
+                        if (isRowLocked) {
+                          onRequestUnlock?.(row.targetDept || 'hq');
+                          return;
+                        }
                         onNavigate?.(row.targetDept, row.targetAgentId, row);
                       }}
                     >
@@ -454,7 +470,23 @@ export default function AgentHierarchyDropdown({
                         {row.cleanLabel || row.name}
                       </span>
 
-                      {isActive ? (
+                      {isRowLocked ? (
+                        <span className="co-agent-tree__lock" aria-label="Locked" title="Build your company to unlock">
+                          <svg
+                            viewBox="0 0 16 16"
+                            width="11.5"
+                            height="11.5"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.9"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            <rect x="3.25" y="7.25" width="9.5" height="6.5" rx="1.5" />
+                            <path d="M5.25 7.25V5a2.75 2.75 0 0 1 5.5 0v2.25" />
+                          </svg>
+                        </span>
+                      ) : isActive ? (
                         <span className="co-agent-tree__check" aria-hidden="true">
                           <svg
                             viewBox="0 0 24 24"

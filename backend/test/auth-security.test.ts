@@ -7,6 +7,11 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { AuthService } from "../src/auth-service";
+import {
+  agentaProvisioner,
+  resolveEffectiveAgentaAdminKey,
+} from "../src/company/agenta-provisioner";
+import { TelemetryService } from "../src/telemetry-service";
 
 function findFreePort(): Promise<number> {
   const { promise, resolve, reject } = Promise.withResolvers<number>();
@@ -1000,6 +1005,404 @@ describe("Adversarial Auth & OAuth 2.0 PKCE Security Suite", () => {
       else process.env.GITHUB_OAUTH_CLIENT_ID = savedGhId;
       if (savedGhSec === undefined) delete process.env.GITHUB_OAUTH_CLIENT_SECRET;
       else process.env.GITHUB_OAUTH_CLIENT_SECRET = savedGhSec;
+    }
+  });
+
+  it("13. completes Cloud-Brokered Desktop OAuth Relay on arbitrary local ports (both cloud_ticket redirect & cloud-poll fallback)", async () => {
+    const cloudStates = new Map<
+      string,
+      {
+        provider: string;
+        clientNonceHash: string;
+        localCallbackUrl?: string;
+        localState?: string;
+        pollId: string;
+      }
+    >();
+    const cloudTickets = new Map<
+      string,
+      { clientNonceHash: string; pollId: string; email: string; uid: string; username: string }
+    >();
+    const cloudPolls = new Map<
+      string,
+      {
+        status: "pending" | "OK";
+        clientNonceHash: string;
+        email?: string;
+        uid?: string;
+        username?: string;
+      }
+    >();
+    const syncedProfiles: Array<Record<string, unknown>> = [];
+    let observedProviderRedirectUri = "";
+
+    const cloudServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === "/api/auth/desktop/start" && req.method === "POST") {
+          const body = (await req.json()) as {
+            provider: string;
+            client_nonce_hash: string;
+            local_callback_url?: string;
+            local_state?: string;
+          };
+          const relayState = `relay_state_${crypto.randomUUID()}`;
+          const pollId = `cloud_poll_${crypto.randomUUID()}`;
+          const fixedCloudCallback = `https://api.80degreeslabs.com/api/auth/desktop/callback/${body.provider}`;
+          observedProviderRedirectUri = fixedCloudCallback;
+          cloudStates.set(relayState, {
+            provider: body.provider,
+            clientNonceHash: body.client_nonce_hash,
+            localCallbackUrl: body.local_callback_url,
+            localState: body.local_state,
+            pollId,
+          });
+          cloudPolls.set(pollId, {
+            status: "pending",
+            clientNonceHash: body.client_nonce_hash,
+          });
+          const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+          authUrl.searchParams.set("redirect_uri", fixedCloudCallback);
+          authUrl.searchParams.set("state", relayState);
+          return Response.json({
+            status: "OK",
+            authorize_url: authUrl.toString(),
+            poll_id: pollId,
+            cloud_callback_url: fixedCloudCallback,
+          });
+        }
+
+        if (u.pathname === "/api/auth/desktop/exchange" && req.method === "POST") {
+          const body = (await req.json()) as {
+            client_nonce: string;
+            ticket?: string;
+            poll_id?: string;
+          };
+          const actualHash = crypto.createHash("sha256").update(body.client_nonce, "utf8").digest("hex");
+          if (body.ticket) {
+            const rec = cloudTickets.get(body.ticket);
+            if (!rec) return Response.json({ detail: "Invalid ticket" }, { status: 401 });
+            cloudTickets.delete(body.ticket);
+            cloudPolls.delete(rec.pollId);
+            if (rec.clientNonceHash !== actualHash) {
+              return Response.json({ detail: "Nonce mismatch" }, { status: 403 });
+            }
+            return Response.json({
+              status: "OK",
+              provider: "google",
+              access_token: "st_relay_access_jwt_1",
+              refresh_token: "st_relay_refresh_tok_1",
+              user: { id: "pg-user-1", uid: rec.uid, email: rec.email, username: rec.username },
+            });
+          }
+          if (body.poll_id) {
+            const pollRec = cloudPolls.get(body.poll_id);
+            if (!pollRec) return Response.json({ status: "expired" });
+            if (pollRec.clientNonceHash !== actualHash) {
+              cloudPolls.delete(body.poll_id);
+              return Response.json({ detail: "Nonce mismatch" }, { status: 403 });
+            }
+            if (pollRec.status === "pending") return Response.json({ status: "pending" });
+            cloudPolls.delete(body.poll_id);
+            return Response.json({
+              status: "OK",
+              provider: "google",
+              access_token: "st_relay_access_jwt_2",
+              refresh_token: "st_relay_refresh_tok_2",
+              user: {
+                id: "pg-user-2",
+                uid: pollRec.uid,
+                email: pollRec.email,
+                username: pollRec.username,
+              },
+            });
+          }
+          return new Response("Bad Request", { status: 400 });
+        }
+
+        if (u.pathname === "/api/profile/client-sync" && req.method === "POST") {
+          const body = (await req.json()) as Record<string, unknown>;
+          syncedProfiles.push({
+            auth: req.headers.get("authorization"),
+            ...body,
+          });
+          return Response.json({ ok: true, uid: "st-synced-uid" });
+        }
+
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+
+    const savedMode = process.env.CRBN_AUTH_MODE;
+    const savedApi = process.env.AGENTA_API_URL;
+    const savedGoogleId = process.env.GOOGLE_OAUTH_CLIENT_ID;
+    const savedGoogleSec = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+    process.env.CRBN_AUTH_MODE = "agenta";
+    process.env.AGENTA_API_URL = `http://127.0.0.1:${cloudServer.port}/api`;
+    delete process.env.GOOGLE_OAUTH_CLIENT_ID;
+    delete process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+
+    const relaySvc = new AuthService(path.join(tempDir, "cloud-relay.sqlite"));
+    try {
+      // Path A: Dynamic random desktop port (54321) -> fixed cloud redirect URI -> instant cloud_ticket callback
+      const desktopNonceA = "desktop_nonce_path_a_1234567890abcdef";
+      const startedA = await relaySvc.startDesktopOAuthFlow({
+        provider: "google",
+        backendOrigin: "http://127.0.0.1:54321",
+        clientNonce: desktopNonceA,
+      });
+      expect(observedProviderRedirectUri).toBe(
+        "https://api.80degreeslabs.com/api/auth/desktop/callback/google"
+      );
+      const relayStateA = new URL(startedA.authorizeUrl).searchParams.get("state")!;
+      const savedStateA = cloudStates.get(relayStateA)!;
+      expect(savedStateA.localCallbackUrl).toBe(
+        "http://127.0.0.1:54321/api/auth/oauth/google/callback"
+      );
+
+      // Simulate Cloud Agenta finishing IdP exchange and redirecting with single-use cloud_ticket
+      const ticketA = `cloud_ticket_${crypto.randomUUID()}`;
+      cloudTickets.set(ticketA, {
+        clientNonceHash: savedStateA.clientNonceHash,
+        pollId: savedStateA.pollId,
+        email: "customer-a@80degreeslabs.com",
+        uid: "st-uid-customer-a",
+        username: "Customer A",
+      });
+
+      await relaySvc.completeOAuthCallback({
+        provider: "google",
+        code: null,
+        cloudTicket: ticketA,
+        state: savedStateA.localState || null,
+        browserBindingCookie: undefined,
+        backendOrigin: "http://127.0.0.1:54321",
+      });
+
+      const polledA = await relaySvc.pollDesktopOAuthResultAsync(startedA.pollToken, desktopNonceA);
+      expect(polledA.status).toBe("OK");
+      if (polledA.status === "OK") {
+        expect(polledA.session.user.email).toBe("customer-a@80degreeslabs.com");
+        expect(polledA.session.user.name).toBe("Customer A");
+        expect(polledA.session.agentaAccessToken).toBe("st_relay_access_jwt_1");
+        expect(polledA.session.agentaRefreshToken).toBe("st_relay_refresh_tok_1");
+      }
+
+      // Path B: Browser blocks loopback redirect -> desktop-poll seamlessly redeems via cloud poll_id!
+      const desktopNonceB = "desktop_nonce_path_b_1234567890abcdef";
+      const startedB = await relaySvc.startDesktopOAuthFlow({
+        provider: "google",
+        backendOrigin: "http://127.0.0.1:59999",
+        clientNonce: desktopNonceB,
+      });
+      const relayStateB = new URL(startedB.authorizeUrl).searchParams.get("state")!;
+      const savedStateB = cloudStates.get(relayStateB)!;
+
+      const pendingPollB = await relaySvc.pollDesktopOAuthResultAsync(
+        startedB.pollToken,
+        desktopNonceB
+      );
+      expect(pendingPollB.status).toBe("pending");
+
+      // Wrong renderer nonce MUST fail with 403 before touching cloud result
+      await expect(
+        relaySvc.pollDesktopOAuthResultAsync(startedB.pollToken, "wrong_renderer_nonce_0000000000")
+      ).rejects.toMatchObject({ status: 403, code: "mismatched_client_nonce" });
+
+      // Cloud callback finishes without redirecting to loopback
+      cloudPolls.set(savedStateB.pollId, {
+        status: "OK",
+        clientNonceHash: savedStateB.clientNonceHash,
+        email: "customer-b@80degreeslabs.com",
+        uid: "st-uid-customer-b",
+        username: "Customer B",
+      });
+
+      const completedPollB = await relaySvc.pollDesktopOAuthResultAsync(
+        startedB.pollToken,
+        desktopNonceB
+      );
+      expect(completedPollB.status).toBe("OK");
+      if (completedPollB.status === "OK") {
+        expect(completedPollB.session.user.email).toBe("customer-b@80degreeslabs.com");
+        expect(completedPollB.session.agentaRefreshToken).toBe("st_relay_refresh_tok_2");
+      }
+
+      // Wait briefly for fire-and-forget /profile/client-sync
+      await Bun.sleep(60);
+      expect(syncedProfiles.length).toBeGreaterThanOrEqual(2);
+      expect(syncedProfiles[0]?.provider).toBe("google");
+      expect(typeof syncedProfiles[0]?.device_id).toBe("string");
+      expect(typeof syncedProfiles[0]?.os).toBe("string");
+    } finally {
+      relaySvc.close();
+      cloudServer.stop(true);
+      if (savedMode === undefined) delete process.env.CRBN_AUTH_MODE;
+      else process.env.CRBN_AUTH_MODE = savedMode;
+      if (savedApi === undefined) delete process.env.AGENTA_API_URL;
+      else process.env.AGENTA_API_URL = savedApi;
+      if (savedGoogleId === undefined) delete process.env.GOOGLE_OAUTH_CLIENT_ID;
+      else process.env.GOOGLE_OAUTH_CLIENT_ID = savedGoogleId;
+      if (savedGoogleSec === undefined) delete process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+      else process.env.GOOGLE_OAUTH_CLIENT_SECRET = savedGoogleSec;
+    }
+  });
+
+  it("14. persists st-refresh-token, auto-rotates expiring SuperTokens JWTs, and mints user-scoped /keys/ with zero admin key in prod", async () => {
+    const makeJwtWithExp = (sub: string, expOffsetSec: number): string => {
+      const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+      const payload = Buffer.from(
+        JSON.stringify({ sub, exp: Math.floor(Date.now() / 1000) + expOffsetSec })
+      ).toString("base64url");
+      return `${header}.${payload}.sig`;
+    };
+
+    const soonExpiringJwt = makeJwtWithExp("st-prod-user-77", 90); // <5m left -> triggers refresh
+    const freshRotatedJwt = makeJwtWithExp("st-prod-user-77", 3600); // 1h fresh
+    let refreshEndpointCalls = 0;
+    let userKeyMintAuthHeader = "";
+
+    const prodMockServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === "/api/auth/signin" && req.method === "POST") {
+          return new Response(
+            JSON.stringify({ status: "OK", user: { id: "st-prod-user-77" } }),
+            {
+              status: 200,
+              headers: {
+                "Content-Type": "application/json",
+                "st-access-token": soonExpiringJwt,
+                "st-refresh-token": "st_refresh_initial_77",
+              },
+            }
+          );
+        }
+        if (u.pathname === "/api/auth/session/refresh" && req.method === "POST") {
+          if (req.headers.get("authorization") !== "Bearer st_refresh_initial_77") {
+            return new Response("Invalid refresh token", { status: 401 });
+          }
+          refreshEndpointCalls++;
+          return new Response(JSON.stringify({ status: "OK" }), {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              "st-access-token": freshRotatedJwt,
+              "st-refresh-token": "st_refresh_rotated_78",
+            },
+          });
+        }
+        if (u.pathname === "/api/keys/" && req.method === "POST") {
+          userKeyMintAuthHeader = req.headers.get("authorization") || "";
+          return Response.json("abcd1234.user_minted_project_secret_999");
+        }
+        if (u.pathname === "/api/profile/client-sync" && req.method === "POST") {
+          return Response.json({ ok: true, uid: "st-prod-user-77" });
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+
+    const savedMode = process.env.CRBN_AUTH_MODE;
+    const savedApi = process.env.AGENTA_API_URL;
+    const savedAdminKey = process.env.AGENTA_AUTH_KEY;
+    process.env.CRBN_AUTH_MODE = "agenta";
+    process.env.AGENTA_API_URL = `http://127.0.0.1:${prodMockServer.port}/api`;
+    delete process.env.AGENTA_AUTH_KEY;
+
+    const prodSvc = new AuthService(path.join(tempDir, "prod-refresh.sqlite"));
+    const testProjId = "019d61d8-b45d-76e3-b97d-777777777777";
+    try {
+      // 1. In production ("agenta" mode) without AGENTA_AUTH_KEY, admin key MUST be empty (never dev fallback)
+      expect(resolveEffectiveAgentaAdminKey("https://api.80degreeslabs.com/api")).toBe("");
+
+      // 2. Sign in captures both st-access-token and st-refresh-token
+      const signedIn = await prodSvc.signInWithPassword({
+        email: "paid-user@80degreeslabs.com",
+        password: "PaidPassword#2026",
+      });
+      expect(signedIn.session.agentaAccessToken).toBe(soonExpiringJwt);
+      expect(signedIn.session.agentaRefreshToken).toBe("st_refresh_initial_77");
+
+      // 3. Auto-refresh rotates the near-expiry JWT and persists rotated tokens in SQLite
+      const refreshed = await prodSvc.refreshSessionTokenAsync(signedIn.rawToken);
+      expect(refreshEndpointCalls).toBe(1);
+      expect(refreshed?.agentaAccessToken).toBe(freshRotatedJwt);
+      expect(refreshed?.agentaRefreshToken).toBe("st_refresh_rotated_78");
+
+      const reloaded = prodSvc.verifySessionToken(signedIn.rawToken);
+      expect(reloaded?.agentaAccessToken).toBe(freshRotatedJwt);
+      expect(reloaded?.agentaRefreshToken).toBe("st_refresh_rotated_78");
+
+      // Second call while token has ~60m remaining makes 0 extra refresh calls
+      await prodSvc.ensureFreshAgentaToken(reloaded!);
+      expect(refreshEndpointCalls).toBe(1);
+
+      // 4. Provisioner mints project-scoped ApiKey via user-facing POST /keys/ using Bearer JWT (zero admin key!)
+      agentaProvisioner.evictProjectCaches(testProjId);
+      const projAuthHeader = await agentaProvisioner.resolveProjectAuthHeader(testProjId, {
+        accessToken: reloaded!.agentaAccessToken!,
+      });
+      expect(userKeyMintAuthHeader).toBe(`Bearer ${freshRotatedJwt}`);
+      expect(projAuthHeader).toBe("ApiKey abcd1234.user_minted_project_secret_999");
+    } finally {
+      agentaProvisioner.evictProjectCaches(testProjId);
+      prodSvc.close();
+      prodMockServer.stop(true);
+      if (savedMode === undefined) delete process.env.CRBN_AUTH_MODE;
+      else process.env.CRBN_AUTH_MODE = savedMode;
+      if (savedApi === undefined) delete process.env.AGENTA_API_URL;
+      else process.env.AGENTA_API_URL = savedApi;
+      if (savedAdminKey === undefined) delete process.env.AGENTA_AUTH_KEY;
+      else process.env.AGENTA_AUTH_KEY = savedAdminKey;
+    }
+  });
+
+  it("15. recovers orphaned telemetry_queue.jsonl.*.tmp files on startup so sign-in $identify events are never lost", async () => {
+    const receivedBatches: Array<{ device_id: string; events: Array<{ event: string }> }> = [];
+    const telemetryServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const body = (await req.json()) as {
+          device_id: string;
+          events: Array<{ event: string }>;
+        };
+        receivedBatches.push(body);
+        return Response.json({ ok: true, count: body.events.length });
+      },
+    });
+
+    const isolatedHome = fs.mkdtempSync(path.join(tempDir, "telemetry-home-"));
+    const dotDir = path.join(isolatedHome, ".80degrees");
+    fs.mkdirSync(dotDir, { recursive: true });
+    const orphanTmp = path.join(dotDir, "telemetry_queue.jsonl.1700000000000.ab12cd.tmp");
+    fs.writeFileSync(
+      orphanTmp,
+      `${JSON.stringify({
+        event: "$identify",
+        properties: { distinct_id: "recovered@80degreeslabs.com" },
+        timestamp: 1700000000000,
+      })}\n`,
+      "utf8"
+    );
+
+    try {
+      const svc = new TelemetryService({
+        configDir: dotDir,
+        endpoint: `http://127.0.0.1:${telemetryServer.port}/api/v1/telemetry`,
+        enabled: true,
+      });
+      expect(fs.existsSync(orphanTmp)).toBe(false);
+      await svc.flush();
+      expect(receivedBatches.length).toBe(1);
+      expect(receivedBatches[0]?.events[0]?.event).toBe("$identify");
+    } finally {
+      telemetryServer.stop(true);
     }
   });
 });

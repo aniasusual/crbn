@@ -41,17 +41,17 @@
 **Words to avoid:** unlock, seamless, revolutionary, game-changing, supercharge, elevate, delve, "it's not X, it's Y"
 
 ## Brand Voice
-*UNVERIFIED — Ask the founder for preferred tone/examples (or extract from existing product copy in `src/`) before publishing external copy.*
+{{brandVoiceBlock}}
 
 ## Proof Points
 **Metrics:** Cite only verified metrics from `company/PRODUCT_TRUTH.json` or connected live telemetry. Never invent numbers.
 **Customers & testimonials:** Cite named customers or quotes only after explicit founder sign-off.
 
 ## Goals
-**Current stage:** `{{stage}}` (*UNVERIFIED — Ask the founder for specific revenue, activation, or launch targets.*)
+{{goalBlock}}
 
 ## Paid Ads (optional)
-**Guardrails:** Bounded by `.80degrees/vault/00-charter/POLICIES.md`. Stage drafts only; never launch live ad spend or alter budgets without Founder Red-Gate approval.
+{{guardrailsBlock}}
 
 ## Learnings
 | Date | Learning | Evidence | Applies to | Status |

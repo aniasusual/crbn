@@ -1,6 +1,7 @@
 import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { validateAdSpendChangePreflight } from "./ads-guard";
 import { validateCompanyDeliverable } from "./artifact-validator";
 import { listCompanyEvents } from "./company-events";
 import {
@@ -13,9 +14,11 @@ import {
 } from "./company-tools-domain";
 import { getLocalProxyBearerToken } from "./crbn-gateway-sync";
 import { getDailySpendSummary } from "./governance-service";
+import { validateOutreachCampaignPayload } from "./leads-service";
 import type { ProductTruth } from "./product-truth";
 import { computeCompanyReadiness } from "./readiness-service";
 import { resolveAgentMetadata, type ResolvedAgentMeta } from "./templates";
+import { resolveProjectAgentRole } from "./workspace-identity-auth";
 export interface DomainToolExecutionContext {
   rootAbs: string;
   projectName: string;
@@ -160,12 +163,22 @@ async function attachInlineImagePreviews(
     content: [...baseResult.content, ...imageBlocks],
   };
 }
-interface ResolvedCallerIdentity {
+export interface ResolvedCallerIdentity {
   canonicalRole: string;
   workflowId?: string;
   agentName?: string;
   workspaceTools?: unknown;
+  skills?: unknown;
   permissionPolicy?: string;
+}
+
+export function isPrivilegedLocalCallerRole(role: string): boolean {
+  return (
+    role === "founder" ||
+    role === "human" ||
+    role === "admin" ||
+    role === "engineering"
+  );
 }
 
 function okJson(payload: unknown, details?: Record<string, unknown>): DomainToolResult {
@@ -207,7 +220,7 @@ function extractHttpErrorDetail(status: number, rawBody: string): string {
   return `HTTP ${status}: ${trimmed.slice(0, 600)}`;
 }
 
-async function resolveCallerIdentity(
+export async function resolveCallerIdentity(
   rootAbs: string,
   actorAgentId: string
 ): Promise<ResolvedCallerIdentity> {
@@ -230,12 +243,21 @@ async function resolveCallerIdentity(
   }
 
   const meta = resolveAgentMetadata(actorAgentId, companyAgents);
-  const canonicalRole = canonicalizeCompanyRole(meta?.id || actorAgentId);
+  const resolvedKey = resolveProjectAgentRole(meta?.id || actorAgentId, rootAbs);
+  const canonicalRole = canonicalizeCompanyRole(resolvedKey);
+  const findSpecCaseInsensitive = (key?: string): Record<string, unknown> | undefined => {
+    if (!key || !agentSpecs) return undefined;
+    if (agentSpecs[key]) return agentSpecs[key];
+    const lower = key.toLowerCase();
+    const hit = Object.keys(agentSpecs).find((k) => k.toLowerCase() === lower);
+    return hit ? agentSpecs[hit] : undefined;
+  };
   const specRecord =
-    (meta?.id && agentSpecs?.[meta.id]) ||
-    agentSpecs?.[canonicalRole] ||
-    agentSpecs?.[actorAgentId] ||
-    (meta?.workflowId ? agentSpecs?.[meta.workflowId] : undefined);
+    findSpecCaseInsensitive(meta?.id) ||
+    findSpecCaseInsensitive(resolvedKey) ||
+    findSpecCaseInsensitive(canonicalRole) ||
+    findSpecCaseInsensitive(actorAgentId) ||
+    findSpecCaseInsensitive(meta?.workflowId);
   const rawPolicy =
     typeof specRecord?.permissionPolicy === "string"
       ? specRecord.permissionPolicy.trim().toLowerCase()
@@ -245,8 +267,73 @@ async function resolveCallerIdentity(
     workflowId: meta?.workflowId,
     agentName: meta?.name,
     workspaceTools: specRecord?.workspaceTools,
+    skills: specRecord?.skills,
     permissionPolicy: rawPolicy,
   };
+}
+
+export async function authorizeCompanyHttpToolCall(params: {
+  projectPath: string | null;
+  tool: CompanyDomainToolName;
+  toolInput?: Record<string, unknown>;
+  callerRole?: string | null;
+  isInternalAgentRequest: boolean;
+  isReadOnly?: boolean;
+}): Promise<{ allowed: boolean; detail?: string }> {
+  const roleTrimmed =
+    typeof params.callerRole === "string" ? params.callerRole.trim() : "";
+  if (!roleTrimmed) {
+    if (params.isInternalAgentRequest) {
+      return {
+        allowed: false,
+        detail: `Missing required x-crbn-agent-role header to invoke ${params.tool}.`,
+      };
+    }
+    return { allowed: true };
+  }
+
+  if (params.projectPath) {
+    const caller = await resolveCallerIdentity(params.projectPath, roleTrimmed);
+    if (!isPrivilegedLocalCallerRole(caller.canonicalRole)) {
+      if (caller.permissionPolicy === "deny") {
+        return {
+          allowed: false,
+          detail: `Permission denied: agent permissions policy is set to 'Deny'; '${params.tool}' is blocked.`,
+        };
+      }
+      const effectiveReadOnly =
+        params.isReadOnly ?? isReadOnlyDomainToolCall(params.tool, params.toolInput ?? {});
+      if (caller.permissionPolicy === "allow_reads" && !effectiveReadOnly) {
+        return {
+          allowed: false,
+          detail: `Permission denied: agent permissions policy is set to 'Allow reads' (read-only); mutating action on '${params.tool}' is blocked.`,
+        };
+      }
+    }
+    if (
+      !isCompanyToolAllowedForAgent(
+        params.tool,
+        caller.canonicalRole,
+        caller.workspaceTools,
+        caller.skills
+      )
+    ) {
+      return {
+        allowed: false,
+        detail: `Role '${caller.canonicalRole}' is not permitted to invoke ${params.tool}.`,
+      };
+    }
+    return { allowed: true };
+  }
+
+  const canonical = canonicalizeCompanyRole(roleTrimmed);
+  if (!isPrivilegedLocalCallerRole(canonical) && !isCompanyToolAllowedForAgent(params.tool, canonical)) {
+    return {
+      allowed: false,
+      detail: `Role '${canonical}' is not permitted to invoke ${params.tool}.`,
+    };
+  }
+  return { allowed: true };
 }
 
 function buildBackendHeaders(canonicalRole: string, extra?: Record<string, string>): Record<string, string> {
@@ -283,12 +370,7 @@ export class CompanyDomainToolDispatcher {
     signal?: AbortSignal
   ): Promise<DomainToolResult> {
     const caller = await resolveCallerIdentity(this.ctx.rootAbs, this.ctx.actorAgentId);
-    const isPrivilegedLocalCaller =
-      caller.canonicalRole === "founder" ||
-      caller.canonicalRole === "human" ||
-      caller.canonicalRole === "admin" ||
-      caller.canonicalRole === "engineering";
-
+    const isPrivilegedLocalCaller = isPrivilegedLocalCallerRole(caller.canonicalRole);
     if (!isPrivilegedLocalCaller) {
       if (caller.permissionPolicy === "deny") {
         return failResult(
@@ -305,9 +387,16 @@ export class CompanyDomainToolDispatcher {
       }
     }
 
-    if (!isCompanyToolAllowedForAgent(tool, caller.canonicalRole, caller.workspaceTools)) {
+    if (
+      !isCompanyToolAllowedForAgent(
+        tool,
+        caller.canonicalRole,
+        caller.workspaceTools,
+        caller.skills
+      )
+    ) {
       return failResult(
-        `Permission denied: role '${caller.canonicalRole}' is not permitted to invoke '${tool}' (enable it under Workspace tools in Agent Settings if needed).`
+        `Permission denied: role '${caller.canonicalRole}' is not permitted to invoke '${tool}' (enable it under Permissions -> Built-in capabilities in Agent Settings if needed).`
       );
     }
 
@@ -511,6 +600,20 @@ export class CompanyDomainToolDispatcher {
       });
       if (!approvalValidation.valid) {
         return failResult(`[blackboard] ${approvalValidation.fixSummary}`);
+      }
+      const normActionType = actionType.trim().toLowerCase();
+      if (normActionType === "send_campaign" || normActionType === "send_proposal") {
+        const outreachQa = await validateOutreachCampaignPayload(this.ctx.rootAbs, rawPayload);
+        if (!outreachQa.valid) {
+          return failResult(`[blackboard] Outreach validation failed: ${outreachQa.fixSummary}`);
+        }
+      } else if (normActionType === "ad_spend_change") {
+        const spendCheck = await validateAdSpendChangePreflight(this.ctx.rootAbs, rawPayload);
+        if (!spendCheck.passed) {
+          return failResult(
+            `[blackboard] ad_spend_change validation failed: ${spendCheck.blockers.join(" | ")}`
+          );
+        }
       }
 
       const taskId =
@@ -716,6 +819,7 @@ export class CompanyDomainToolDispatcher {
     const mode = rawOp.replace(/_/g, "-");
     const VALID_MEDIA_MODES: Record<string, true> = {
       models: true,
+      image: true,
       card: true,
       carousel: true,
       compose: true,
@@ -726,7 +830,7 @@ export class CompanyDomainToolDispatcher {
     };
     if (!Object.hasOwn(VALID_MEDIA_MODES, mode)) {
       return failResult(
-        `[crbn_media] Unknown op '${rawOp}'. Valid ops: models, ai_clip, compose, tts, music, card, carousel, bg_image.`
+        `[crbn_media] Unknown op '${rawOp}'. Valid ops: models, image, bg_image, ai_clip, compose, tts, music, card, carousel.`
       );
     }
 
@@ -767,9 +871,21 @@ export class CompanyDomainToolDispatcher {
     if (typeof input.voice === "string" && input.voice.trim()) rawSpec.voice = input.voice.trim();
     if (typeof input.aspect === "string" && input.aspect.trim()) rawSpec.aspect = input.aspect.trim();
     if (typeof input.model === "string" && input.model.trim()) rawSpec.model = input.model.trim();
+    if (typeof input.quality === "string" && input.quality.trim()) {
+      rawSpec.quality = input.quality.trim();
+    }
     if (typeof input.duration === "number" && input.duration > 0) rawSpec.durationSec = input.duration;
     if (typeof input.image === "string" && input.image.trim()) {
       rawSpec.referenceImageRelPath = input.image.trim();
+    }
+    if (Array.isArray(input.images)) {
+      const cleanImgs = input.images
+        .filter((x): x is string => typeof x === "string" && Boolean(x.trim()))
+        .map((x) => x.trim());
+      if (cleanImgs.length > 0) rawSpec.referenceImageRelPaths = cleanImgs;
+    }
+    if (typeof input.last_frame_image === "string" && input.last_frame_image.trim()) {
+      rawSpec.lastFrameImageRelPath = input.last_frame_image.trim();
     }
     const spec = rawSpec;
     const deptSubdir = defaultArtifactsSubdirForRole(caller.canonicalRole);
@@ -784,6 +900,8 @@ export class CompanyDomainToolDispatcher {
         ? `company/artifacts/${deptSubdir}/clips/ai-scene.mp4`
         : mode === "compose"
         ? `company/artifacts/${deptSubdir}/story-video.mp4`
+        : mode === "image"
+        ? `company/artifacts/${deptSubdir}/image.png`
         : mode === "bg-image"
         ? `company/artifacts/${deptSubdir}/bg.png`
         : `company/artifacts/${deptSubdir}/card.png`;
@@ -793,8 +911,11 @@ export class CompanyDomainToolDispatcher {
     ).replace(/^agent-files\/+/, "");
 
     const isMediaProxy =
-      mode === "tts" || mode === "bg-image" || mode === "ai-clip" || mode === "music";
-
+      mode === "tts" ||
+      mode === "image" ||
+      mode === "bg-image" ||
+      mode === "ai-clip" ||
+      mode === "music";
     const endpoint = isMediaProxy
       ? `${base}/api/media-proxy`
       : `${this.projectApiBase}/media/render`;

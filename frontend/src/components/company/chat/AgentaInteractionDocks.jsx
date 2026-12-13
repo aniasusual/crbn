@@ -1,3 +1,8 @@
+import {
+  closeComposioAuthPopup,
+  launchComposioAuthUrl,
+  prepareComposioAuthPopup,
+} from '../AgentaIntegrationsSection';
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { API_BASE_URL } from '../../../config';
 import {
@@ -521,23 +526,6 @@ function resolveIntegrationConnectMode(hintedMode, authSchemes) {
   if (supportsApiKey) return 'api_key';
   return hintedMode;
 }
-function openExternalBrowser(targetUrl) {
-  if (!targetUrl || typeof window === 'undefined') return;
-  if (typeof window.crbnDesktop?.openExternal === 'function') {
-    window.crbnDesktop.openExternal(targetUrl);
-    return;
-  }
-  if (typeof window.require === 'function') {
-    try {
-      const { shell } = window.require('electron');
-      if (shell?.openExternal) {
-        shell.openExternal(targetUrl);
-        return;
-      }
-    } catch {}
-  }
-  window.open(targetUrl, '_blank', 'noopener,noreferrer');
-}
 
 export function AgentaConnectionDock({
   projectName,
@@ -549,7 +537,7 @@ export function AgentaConnectionDock({
   const front = connections[0];
   const [phase, setPhase] = useState('idle'); // 'idle' | 'connecting' | 'error'
   const [errorText, setErrorText] = useState(null);
-  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [authRedirectUrl, setAuthRedirectUrl] = useState(null);
   const [catalogMeta, setCatalogMeta] = useState(null);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const cleanupRef = useRef(null);
@@ -574,9 +562,8 @@ export function AgentaConnectionDock({
   useEffect(() => {
     setPhase('idle');
     setErrorText(null);
-    setApiKeyInput('');
+    setAuthRedirectUrl(null);
     setCatalogMeta(null);
-    if (!projectName || !integration) return;
     let cancelled = false;
     setCatalogLoading(true);
     fetch(
@@ -682,14 +669,11 @@ export function AgentaConnectionDock({
 
   const handleConnectInline = async () => {
     if (phase === 'connecting' || catalogLoading || !integration) return;
-    if (resolvedMode === 'api_key' && !apiKeyInput.trim()) {
-      setErrorText(`Enter an API key for ${displayLabel} to continue.`);
-      return;
-    }
     setErrorText(null);
+    setAuthRedirectUrl(null);
     setPhase('connecting');
 
-    // Never open a blank window.open('') — in Electron that spawns a desktop BrowserWindow instead of the system browser
+    const preopenedPopup = prepareComposioAuthPopup(displayLabel);
 
     try {
       const baseToolsUrl = `${API_BASE_URL}/api/projects/${encodeURIComponent(
@@ -767,9 +751,6 @@ export function AgentaConnectionDock({
               integration_key: integration,
               data: {
                 auth_scheme: resolvedMode,
-                ...(resolvedMode === 'api_key' && apiKeyInput.trim()
-                  ? { api_key: apiKeyInput.trim() }
-                  : {}),
               },
             },
           }),
@@ -790,15 +771,16 @@ export function AgentaConnectionDock({
       const connId = createdConn?.id;
       const redirectUrl = createdConn?.data?.redirect_url;
 
-      // For API-key connections (no OAuth redirect_url), finish once valid
+      // For no-auth toolkits (no redirect_url), finish immediately
       if (typeof redirectUrl !== 'string' || !redirectUrl) {
+        closeComposioAuthPopup(preopenedPopup);
         await finishSuccess(finalSlug);
         return;
       }
 
-      openExternalBrowser(redirectUrl);
+      setAuthRedirectUrl(redirectUrl);
+      launchComposioAuthUrl(redirectUrl, preopenedPopup);
       let succeeded = false;
-
       const onMessage = (event) => {
         const d = event?.data;
         if (!d || d.type !== 'tools:oauth:complete') return;
@@ -811,6 +793,7 @@ export function AgentaConnectionDock({
           return;
         }
         succeeded = true;
+        closeComposioAuthPopup(preopenedPopup);
         void finishSuccess(finalSlug);
       };
       window.addEventListener('message', onMessage);
@@ -831,6 +814,7 @@ export function AgentaConnectionDock({
                 String(c?.integration_key || '').toLowerCase() === integration
               ) {
                 succeeded = true;
+                closeComposioAuthPopup(preopenedPopup);
                 await finishSuccess(c.slug || finalSlug);
                 return;
               }
@@ -851,6 +835,7 @@ export function AgentaConnectionDock({
         window.clearTimeout(timeoutTimer);
       };
     } catch (err) {
+      closeComposioAuthPopup(preopenedPopup);
       const msg = err instanceof Error ? err.message : 'Connection failed. Please try again.';
       setPhase('error');
       setErrorText(msg);
@@ -866,6 +851,19 @@ export function AgentaConnectionDock({
       {phase === 'connecting' ? (
         <p className="ag-dock-card__sentence">
           Connecting {displayLabel}… finish signing in in your browser.
+          {authRedirectUrl ? (
+            <>
+              {' '}
+              <a
+                href={authRedirectUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ color: 'var(--red)', fontWeight: 600, textDecoration: 'underline' }}
+              >
+                Open sign-in page ↗
+              </a>
+            </>
+          ) : null}
         </p>
       ) : phase === 'error' || errorText ? (
         <p className="ag-dock-card__sentence" style={{ color: 'var(--status-red-fg)' }}>
@@ -873,22 +871,6 @@ export function AgentaConnectionDock({
         </p>
       ) : (
         <p className="ag-dock-card__sentence">{reason}</p>
-      )}
-
-      {phase !== 'connecting' && resolvedMode === 'api_key' && (
-        <input
-          type="password"
-          className="ag-dock-input"
-          placeholder={`Enter ${displayLabel} API key…`}
-          value={apiKeyInput}
-          onChange={(e) => setApiKeyInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && apiKeyInput.trim()) {
-              e.preventDefault();
-              handleConnectInline();
-            }
-          }}
-        />
       )}
       <div className="ag-dock-card__actions">
         <div className="ag-dock-card__btn-group">
@@ -925,7 +907,7 @@ export function AgentaConnectionDock({
           <button
             type="button"
             className="ag-dock-btn ag-dock-btn--primary"
-            disabled={catalogLoading || (resolvedMode === 'api_key' && !apiKeyInput.trim())}
+            disabled={catalogLoading}
             onClick={handleConnectInline}
           >
             {catalogLoading

@@ -31,17 +31,17 @@ export async function resolveCompanyAgentaServiceAuth(params: {
   const companyFilePath = path.join(projectPath, ".80degrees_company.json");
   const readAuth = async (): Promise<AgentaServiceAuth | null> => {
     let projId = "";
-    let apiKey = process.env.AGENTA_AUTH_KEY || "";
+    let apiKey = "";
     if (fsSync.existsSync(companyFilePath)) {
       try {
         const parsed: unknown = JSON.parse(await fs.readFile(companyFilePath, "utf-8"));
         if (isPlainRecord(parsed)) {
-          if (typeof parsed.agentaProjectId === "string") projId = parsed.agentaProjectId;
-          if (typeof parsed.agentaApiKey === "string") apiKey = parsed.agentaApiKey;
+          if (typeof parsed.agentaProjectId === "string") projId = parsed.agentaProjectId.trim();
+          if (typeof parsed.agentaApiKey === "string") apiKey = parsed.agentaApiKey.trim();
         }
       } catch {}
     }
-    if (!projId || !isValidUuid(projId) || isSyntheticTestId(projId)) {
+    if (!projId || !isValidUuid(projId) || isSyntheticTestId(projId) || !apiKey) {
       return null;
     }
     const apiUrl = (process.env.AGENTA_API_URL || "http://localhost/api").replace(/\/$/, "");
@@ -144,6 +144,11 @@ export async function proxyCompanyToolsRequest(params: {
     }
   }
   const queryParams = new URLSearchParams(rawQueryStr || "");
+  // `forwardAgentaJson` authenticates with a project-scoped `ApiKey`, which Agenta rejects
+  // with 403 `user_required` when `scope=user` is passed. Always scope connections to the project.
+  if (queryParams.get("scope") === "user") {
+    queryParams.delete("scope");
+  }
   if (/^\/connections\/query\/?$/.test(normalizedPath) && isPlainRecord(body)) {
     if (
       typeof body.provider_key === "string" &&
@@ -258,6 +263,15 @@ export async function proxyCompanyToolsRequest(params: {
         }
       }
     }
+    if (agRes.status === 401) {
+      return {
+        status: 502,
+        data: {
+          error: "agenta_upstream_unauthorized",
+          detail: "Agenta rejected the project credentials. Reopen Company HQ to refresh credentials.",
+        },
+      };
+    }
     if (isUpstreamGatewayFailureStatus(agRes.status)) {
       return {
         status: 503,
@@ -265,6 +279,21 @@ export async function proxyCompanyToolsRequest(params: {
           offline: true,
           error: "agenta_service_offline",
           detail: `Agenta tools gateway is offline (HTTP ${agRes.status}).`,
+        },
+      };
+    }
+    if (
+      agRes.status >= 400 &&
+      isPlainRecord(agRes.data) &&
+      isPlainRecord(agRes.data.detail) &&
+      typeof agRes.data.detail.message === "string"
+    ) {
+      return {
+        status: agRes.status,
+        data: {
+          ...agRes.data,
+          code: agRes.data.detail.code,
+          detail: agRes.data.detail.message,
         },
       };
     }

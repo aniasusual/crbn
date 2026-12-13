@@ -22,8 +22,14 @@ export interface TelemetryEvent {
   timestamp: number;
 }
 
+export interface TelemetryServiceOptions {
+  configDir?: string;
+  endpoint?: string;
+  enabled?: boolean;
+}
+
 export class TelemetryService {
-  private configDir = path.join(os.homedir(), ".80degrees");
+  private configDir: string;
   private queueFile: string;
   private deviceId: string;
   private disabled: boolean;
@@ -32,7 +38,12 @@ export class TelemetryService {
   private flushTimer: NodeJS.Timeout | number | null = null;
   private isFlushing = false;
 
-  constructor() {
+  constructor(options: TelemetryServiceOptions = {}) {
+    this.configDir =
+      options.configDir ||
+      process.env.CRBN_HOME_DIR?.trim() ||
+      path.join(os.homedir(), ".80degrees");
+
     const isTestOrCi =
       process.env.CI === "true" ||
       process.env.CI === "1" ||
@@ -41,17 +52,30 @@ export class TelemetryService {
       Boolean(process.env.BUN_TEST);
 
     this.disabled =
-      isTestOrCi ||
-      process.env.DO_NOT_TRACK === "1" ||
-      process.env["80DEGREES_NO_TELEMETRY"] === "1" ||
-      process.env.NO_TELEMETRY === "1";
+      options.enabled !== undefined
+        ? !options.enabled
+        : isTestOrCi ||
+          process.env.DO_NOT_TRACK === "1" ||
+          process.env["80DEGREES_NO_TELEMETRY"] === "1" ||
+          process.env.NO_TELEMETRY === "1";
 
-    this.endpoint = process.env.TELEMETRY_ENDPOINT || "https://get.80degreeslabs.com/api/v1/telemetry";
+    this.endpoint =
+      options.endpoint ||
+      process.env.TELEMETRY_ENDPOINT ||
+      "https://get.80degreeslabs.com/api/v1/telemetry";
     this.queueFile = path.join(this.configDir, "telemetry_queue.jsonl");
     this.deviceId = this.resolveDeviceId();
     this.appVersion = this.resolveAppVersion();
 
     if (!this.disabled) {
+      this.recoverOrphanedQueueFiles(0);
+      const bootFlush = setTimeout(() => {
+        this.flush().catch(() => {});
+      }, 1500);
+      if (typeof bootFlush.unref === "function") {
+        bootFlush.unref();
+      }
+
       // Periodic flush every 60 seconds
       this.flushTimer = setInterval(() => {
         this.flush().catch(() => {});
@@ -113,6 +137,39 @@ export class TelemetryService {
     return this.deviceId;
   }
 
+  public getAppVersion(): string {
+    return this.appVersion;
+  }
+
+  public recoverOrphanedQueueFiles(minAgeMs = 30_000): number {
+    if (this.disabled) return 0;
+    let recovered = 0;
+    try {
+      if (!fs.existsSync(this.configDir)) return 0;
+      const now = Date.now();
+      const entries = fs.readdirSync(this.configDir);
+      for (const name of entries) {
+        const m = name.match(/^telemetry_queue\.jsonl\.(\d+)\.[a-z0-9]+\.tmp$/);
+        if (!m) continue;
+        const stamp = Number(m[1]);
+        if (minAgeMs > 0 && Number.isFinite(stamp) && now - stamp < minAgeMs) {
+          continue;
+        }
+        const tmpPath = path.join(this.configDir, name);
+        try {
+          const content = fs.readFileSync(tmpPath, "utf8");
+          if (content.trim()) {
+            const normalized = content.endsWith("\n") ? content : `${content}\n`;
+            fs.appendFileSync(this.queueFile, normalized, "utf8");
+          }
+          fs.unlinkSync(tmpPath);
+          recovered++;
+        } catch {}
+      }
+    } catch {}
+    return recovered;
+  }
+
   public isEnabled(): boolean {
     return !this.disabled;
   }
@@ -163,6 +220,9 @@ export class TelemetryService {
   }
 
   public async flush(): Promise<void> {
+    if (!this.disabled && !this.isFlushing) {
+      this.recoverOrphanedQueueFiles(60_000);
+    }
     if (this.disabled || this.isFlushing || !fs.existsSync(this.queueFile)) return;
 
     this.isFlushing = true;

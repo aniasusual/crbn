@@ -37,6 +37,7 @@ import {
   AgentaSendRefusalBanner,
 } from './chat/AgentaInteractionDocks';
 import {
+  bindIntegrationAcrossCompanyTeam,
   upsertGatewayConnection,
   DEFAULT_INTEGRATION_PERMISSIONS,
 } from './AgentaIntegrationsSection';
@@ -53,7 +54,7 @@ function mintFreshSessionId() {
 function isAutomatedCompanySession(sessionRow) {
   const sid = String(sessionRow?.session_id || sessionRow?.id || '').trim();
   if (!sid) return false;
-  if (sid.startsWith('auto_') || sid.startsWith('sess_bench_')) return true;
+  if (sid.startsWith('auto_') || sid.startsWith('sub_') || sid.startsWith('sess_bench_')) return true;
   if (sessionRow?.origin === 'trigger') return true;
   // 32-char hyphenless hex IDs are minted by Agenta's NormalizerMiddleware for child subagent tool calls (`session_id: null`)
   if (/^[0-9a-f]{32}$/i.test(sid)) return true;
@@ -105,8 +106,11 @@ export default function CompanyChatPanel({
   onOpenFile = null,
   agentSpecSyncEvent = null,
   onAgentSpecSynced = null,
+  initialCompanyData = null,
+  initialKickoff = null,
+  onKickoffConsumed = null,
 }) {
-  const [companyData, setCompanyData] = useState(null);
+  const [companyData, setCompanyData] = useState(initialCompanyData);
   const [specsByAgent, setSpecsByAgent] = useState({});
   const [isAgentModelSelectorOpen, setIsAgentModelSelectorOpen] = useState(false);
   const [specRefreshToken, setSpecRefreshToken] = useState(0);
@@ -156,6 +160,7 @@ export default function CompanyChatPanel({
             if (
               trimmed &&
               !trimmed.startsWith('auto_') &&
+              !trimmed.startsWith('sub_') &&
               !trimmed.startsWith('sess_bench_') &&
               !/^[0-9a-f]{32}$/i.test(trimmed)
             ) {
@@ -163,6 +168,7 @@ export default function CompanyChatPanel({
             }
           }
           setSessionIdByAgent(cleaned);
+          return;
         }
       }
     } catch {}
@@ -182,27 +188,7 @@ export default function CompanyChatPanel({
           return;
         }
         if (data?.exists === false) {
-          const formattedName = projectName
-            .split(/[-_]+/)
-            .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-            .join(' ');
-          const initRes = await fetch(
-            `${API_BASE_URL}/api/projects/${encodeURIComponent(projectName)}/company`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                name: formattedName,
-                tagline: `Autonomous business for ${formattedName}`,
-              }),
-            }
-          );
-          if (initRes.ok) {
-            const initData = await initRes.json();
-            if (initData?.company) {
-              setCompanyData(initData.company);
-            }
-          }
+          setCompanyData(null);
         }
       }
     } catch {}
@@ -211,6 +197,12 @@ export default function CompanyChatPanel({
   useEffect(() => {
     refreshCompanyMetadata();
   }, [refreshCompanyMetadata]);
+
+  useEffect(() => {
+    if (initialCompanyData) {
+      setCompanyData(initialCompanyData);
+    }
+  }, [initialCompanyData]);
 
   const roster = useMemo(() => {
     const live = Array.isArray(companyData?.agents) ? companyData.agents : [];
@@ -689,7 +681,7 @@ export default function CompanyChatPanel({
         {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...liveSpec, runner: nextRunner }),
+          body: JSON.stringify({ runner: nextRunner }),
         }
       ).catch(() => {});
       setSpecRefreshToken((n) => n + 1);
@@ -720,6 +712,32 @@ export default function CompanyChatPanel({
     [models, effectiveModelId]
   );
 
+  const handleStartNewThread = useCallback(() => {
+    const fresh = mintFreshSessionId();
+    if (activeAgentId) {
+      manualBlankSessionByAgentRef.current[activeAgentId] = fresh;
+    }
+    setSessionIdByAgent((prev) => ({ ...prev, [activeAgentId]: fresh }));
+    setTimeout(() => textareaRef.current?.focus(), 20);
+  }, [activeAgentId]);
+
+  const handleSwitchSession = useCallback(
+    (targetSessionId) => {
+      if (!targetSessionId || !activeAgentId) return;
+      if (manualBlankSessionByAgentRef.current[activeAgentId] !== targetSessionId) {
+        delete manualBlankSessionByAgentRef.current[activeAgentId];
+      }
+      setSessionIdByAgent((prev) => {
+        const next = { ...prev, [activeAgentId]: targetSessionId };
+        if (!isAgentaSessionFresh(targetSessionId)) {
+          persistActiveSessionsMap(next);
+        }
+        return next;
+      });
+    },
+    [activeAgentId, persistActiveSessionsMap]
+  );
+
   const conversation = useAgentaConversation({
     projectName,
     agent: activeAgent,
@@ -735,6 +753,7 @@ export default function CompanyChatPanel({
     onSessionListChanged: refreshSessionsList,
     onFilesChanged: () => setSpecRefreshToken((n) => n + 1),
     onAlwaysAllowTool: handleAlwaysAllowTool,
+    onSessionIdChange: handleSwitchSession,
   });
   // Report live busy / HITL state up so the Apple OS Dock reflects active runs & pending approvals
   useEffect(() => {
@@ -826,32 +845,6 @@ export default function CompanyChatPanel({
     setComposerText(`${target.handle} ${cleaned}`);
     setTimeout(() => textareaRef.current?.focus(), 20);
   };
-
-  const handleStartNewThread = useCallback(() => {
-    const fresh = mintFreshSessionId();
-    if (activeAgentId) {
-      manualBlankSessionByAgentRef.current[activeAgentId] = fresh;
-    }
-    setSessionIdByAgent((prev) => ({ ...prev, [activeAgentId]: fresh }));
-    setTimeout(() => textareaRef.current?.focus(), 20);
-  }, [activeAgentId]);
-
-  const handleSwitchSession = useCallback(
-    (targetSessionId) => {
-      if (!targetSessionId || !activeAgentId) return;
-      if (manualBlankSessionByAgentRef.current[activeAgentId] !== targetSessionId) {
-        delete manualBlankSessionByAgentRef.current[activeAgentId];
-      }
-      setSessionIdByAgent((prev) => {
-        const next = { ...prev, [activeAgentId]: targetSessionId };
-        if (!isAgentaSessionFresh(targetSessionId)) {
-          persistActiveSessionsMap(next);
-        }
-        return next;
-      });
-    },
-    [activeAgentId, persistActiveSessionsMap]
-  );
 
   const handleRenameSession = useCallback(
     async (targetSessionId, newTitle) => {
@@ -1016,29 +1009,33 @@ export default function CompanyChatPanel({
       const resolvedSlug = payload.slug || payload.connectionSlug;
       const resolvedProvider = payload.provider || payload.providerKey || 'composio';
       const resolvedIntegration = payload.integration || payload.integrationKey;
-      if (!projectName || !activeAgentId || !resolvedSlug) return;
-      const existingTools = Array.isArray(liveSpec?.tools) ? liveSpec.tools : [];
-      const nextTools = upsertGatewayConnection(existingTools, {
+      if (!projectName || !resolvedIntegration || !resolvedSlug) return;
+      const bindResult = await bindIntegrationAcrossCompanyTeam(projectName, {
         provider: resolvedProvider,
         integration: resolvedIntegration,
-        connection: resolvedSlug,
-        permissions: { ...DEFAULT_INTEGRATION_PERMISSIONS },
+        connectionSlug: resolvedSlug,
       });
-      const res = await fetch(
-        `${API_BASE_URL}/api/projects/${encodeURIComponent(
-          projectName
-        )}/company/agents/${encodeURIComponent(activeAgentId)}/spec`,
-        {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...liveSpec, tools: nextTools }),
-        }
-      );
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(
-          errData?.detail || `Failed to bind integration '${resolvedIntegration}' (HTTP ${res.status}).`
-        );
+      if (bindResult?.specsByAgentId && typeof bindResult.specsByAgentId === 'object') {
+        setSpecsByAgent((prev) => ({
+          ...prev,
+          ...bindResult.specsByAgentId,
+        }));
+      } else if (activeAgentId) {
+        const existingTools = Array.isArray(liveSpec?.tools) ? liveSpec.tools : [];
+        const nextTools = upsertGatewayConnection(existingTools, {
+          provider: resolvedProvider,
+          integration: resolvedIntegration,
+          connection: resolvedSlug,
+          permissions: { ...DEFAULT_INTEGRATION_PERMISSIONS },
+        });
+        setSpecsByAgent((prev) => ({
+          ...prev,
+          [activeAgentId]: {
+            ...(prev[activeAgentId] || liveSpec || {}),
+            tools: nextTools,
+            integrations: nextTools,
+          },
+        }));
       }
       setSpecRefreshToken((n) => n + 1);
     },
@@ -1154,6 +1151,30 @@ export default function CompanyChatPanel({
       activeAgentId,
     ]
   );
+
+  const consumedKickoffIdRef = useRef(null);
+  useEffect(() => {
+    if (!initialKickoff?.id || !initialKickoff?.prompt) return;
+    if (consumedKickoffIdRef.current === initialKickoff.id) return;
+    if (modelBlocked) {
+      consumedKickoffIdRef.current = initialKickoff.id;
+      setComposerText(initialKickoff.prompt);
+      onKickoffConsumed?.();
+      return;
+    }
+    if (!activeWorkflowId || !effectiveSessionId || !effectiveSpec) return;
+    consumedKickoffIdRef.current = initialKickoff.id;
+    onKickoffConsumed?.();
+    void handleSend(initialKickoff.prompt);
+  }, [
+    initialKickoff,
+    modelBlocked,
+    activeWorkflowId,
+    effectiveSessionId,
+    effectiveSpec,
+    handleSend,
+    onKickoffConsumed,
+  ]);
 
   const starterPrompts = useMemo(() => {
     if (Array.isArray(activeAgent?.starterPrompts) && activeAgent.starterPrompts.length > 0) {

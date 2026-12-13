@@ -1,3 +1,4 @@
+import * as fsSync from "node:fs";
 import * as path from "node:path";
 import type { WebSocketHandler } from "bun";
 import { CheckpointManager } from "../checkpoint-manager";
@@ -14,6 +15,7 @@ export function createIdeWebSocketHandler(ctx: BackendRouteContext): WebSocketHa
     devServerManager,
     projectManager,
     modelsService,
+    authService,
     authSessionSockets,
     activeSockets,
     activeBridges,
@@ -53,7 +55,8 @@ export function createIdeWebSocketHandler(ctx: BackendRouteContext): WebSocketHa
         modelsService,
         devServerManager,
         projectManager,
-        broadcastAll
+        broadcastAll,
+        () => authService.resolveActiveAgentaAccessToken(ws.data.authSessionId)
       );
       ws.data.bridge = bridge;
       liveSessionBridges.add(bridge);
@@ -472,9 +475,11 @@ export function createIdeWebSocketHandler(ctx: BackendRouteContext): WebSocketHa
                 );
               } catch {}
             }
-            void companyService
-              .ensureLocalWorkspaceReady(project.path, project.name)
-              .catch(() => null);
+            if (fsSync.existsSync(path.join(project.path, ".80degrees_company.json"))) {
+              void companyService
+                .ensureLocalWorkspaceReady(project.path, project.name)
+                .catch(() => null);
+            }
             return;
           }
 

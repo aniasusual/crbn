@@ -143,6 +143,7 @@ export type StorySceneItem =
       trimStartSec?: number;
       durationSec?: number;
       overlayHeadline?: string;
+      keepAudio?: boolean;
     }
   | {
       kind: "live_walkthrough";
@@ -254,28 +255,9 @@ export function parseByteRangeHeader(
 }
 
 /**
- * Enforces Invariant #5 (Composition Over Diffusion):
- * Diffusion models may only generate optional text-free background scenes — never fake UI,
- * typography, pricing cards, or synthetic AI talking-head avatars.
+ * Structural prompt check for media generation: verifies non-empty prompt text
+ * without imposing hardcoded keyword bans or appending hidden prompt suffixes.
  */
-const FORBIDDEN_BG_IMAGE_PATTERNS: Array<{ re: RegExp; reason: string }> = [
-  {
-    re: /\b(dashboard|app\s+ui|user\s+interface|screenshot|wireframe|mockup|landing\s+page|pricing\s+card|button|navbar|sidebar|form\s+ui)\b/i,
-    reason:
-      "Diffusion models must never draw product UI screens or mockups. Use real PreviewPanel screenshots composed via crbn-media templates.",
-  },
-  {
-    re: /\b(typography|headline\s+text|text\s+overlay|with\s+text|logo\s+with|words\s+saying|caption\s+text)\b/i,
-    reason:
-      "Diffusion models must never render typography or text overlays. Compose text in deterministic HTML/CSS templates.",
-  },
-  {
-    re: /\b(talking[\s-]?head|ai\s+avatar|synthetic\s+avatar|spokesperson\s+avatar|ugc\s+avatar|presenter\s+face)\b/i,
-    reason:
-      "Synthetic AI talking-head avatars are banned by the Zero-Slop Rule.",
-  },
-];
-
 export function validateBackgroundImagePrompt(prompt: string): {
   valid: boolean;
   reason?: string;
@@ -285,22 +267,13 @@ export function validateBackgroundImagePrompt(prompt: string): {
   if (!clean) {
     return {
       valid: false,
-      reason: "Background image prompt cannot be empty.",
+      reason: "Media generation prompt cannot be empty.",
       sanitizedPrompt: "",
     };
   }
-  for (const rule of FORBIDDEN_BG_IMAGE_PATTERNS) {
-    if (rule.re.test(clean)) {
-      return {
-        valid: false,
-        reason: rule.reason,
-        sanitizedPrompt: clean,
-      };
-    }
-  }
   return {
     valid: true,
-    sanitizedPrompt: `${clean}. Clean photographic or abstract background scene only — strictly zero text, zero UI elements, zero logos, zero faces.`,
+    sanitizedPrompt: clean,
   };
 }
 
@@ -425,7 +398,8 @@ export function normalizeSafeRoutePath(rawRoute?: string): string {
 export function resolveSafeCompanyMediaOutPath(
   projectPath: string,
   rawRelPath: string | undefined,
-  fallbackRel: string
+  fallbackRel: string,
+  options?: { allowWorkspaceRoot?: boolean }
 ): { relPath: string; absPath: string } {
   const candidate = (rawRelPath && rawRelPath.trim() ? rawRelPath.trim() : fallbackRel)
     .replace(/\\/g, "/")
@@ -438,7 +412,10 @@ export function resolveSafeCompanyMediaOutPath(
   if (rawSegments.some((seg) => !seg || seg === "." || seg === "..")) {
     throw new Error(`Refused path traversal in media output path: "${rawRelPath || fallbackRel}"`);
   }
-  const relPath = candidate.startsWith("company/") ? candidate : `company/${candidate}`;
+  const relPath =
+    options?.allowWorkspaceRoot || candidate.startsWith("company/")
+      ? candidate
+      : `company/${candidate}`;
   const safeRoot = path.resolve(projectPath);
   const absPath = path.resolve(safeRoot, relPath);
   if (!absPath.startsWith(safeRoot + path.sep)) {
@@ -1047,6 +1024,7 @@ export async function renderBrandedCard(params: {
   spec: BrandedCardSpec;
   truth?: ProductTruth | null;
   outRelPath?: string;
+  allowWorkspaceRoot?: boolean;
   renderAdapter?: HtmlRenderAdapter;
 }): Promise<RenderedMediaAsset | null> {
   const rawSpecRec = (params.spec || {}) as unknown as Record<string, unknown>;
@@ -1098,7 +1076,8 @@ export async function renderBrandedCard(params: {
   const { relPath, absPath: outAbs } = resolveSafeCompanyMediaOutPath(
     params.projectPath,
     params.outRelPath,
-    `company/artifacts/growth/${safeTemplate}-${Date.now()}.png`
+    `company/artifacts/growth/${safeTemplate}-${Date.now()}.png`,
+    { allowWorkspaceRoot: params.allowWorkspaceRoot }
   );
   await fs.mkdir(path.dirname(outAbs), { recursive: true });
   const adapter = params.renderAdapter ?? defaultHtmlRenderAdapter;

@@ -289,6 +289,8 @@ export default function ChatPanel({
   onOpenFile = null,
   companyAgents = [],
   onNavigateToAgent = null,
+  isCompanyLocked = false,
+  onOpenCompanyOnboarding = null,
 }) {
   const textareaRef = useRef(null);
   const [undoToast, setUndoToast] = useState(null);
@@ -1001,6 +1003,8 @@ export default function ChatPanel({
                 companyAgents={companyAgents}
                 busy={Boolean(isAgentRunning)}
                 online={Boolean(isConnected)}
+                isCompanyLocked={isCompanyLocked}
+                onRequestUnlock={onOpenCompanyOnboarding}
                 onNavigate={onNavigateToAgent}
               />
             ) : (

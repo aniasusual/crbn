@@ -56,7 +56,7 @@ function makeSampleTruth(stage: ProductTruth["stage"] = "live"): ProductTruth {
   };
 }
 
-describe("Task 5 — Unified ArtifactOutputValidator & REM [E#] Grounding Gate", () => {
+describe("Task 5 — Structural & Referential Deliverable Validator", () => {
   let tempDir: string;
 
   beforeEach(async () => {
@@ -67,88 +67,71 @@ describe("Task 5 — Unified ArtifactOutputValidator & REM [E#] Grounding Gate",
     await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
   });
 
-  test("Phase 5.1a: validateCompetitorTeardownMarkdown enforces [E#] citations, sections, grounded playbook, and zero invented spend", () => {
+  test("validateCompetitorTeardownMarkdown checks non-empty content and [E#] referential integrity without hardcoded section headings or spend regexes", () => {
     const bundle: Pick<EvidenceBundle, "evidence" | "unknowns"> = {
       evidence: [
         { id: "E1", source: "website", kind: "observation", title: "Homepage", observedAt: "", data: {} },
         { id: "E2", source: "meta_ads", kind: "observation", title: "Meta Ads", observedAt: "", data: {} },
-        { id: "E3", source: "seo", kind: "derivation", title: "Sitemap", observedAt: "", data: {} },
       ],
-      unknowns: [{ channel: "paid_tiktok", reason: "No public API" }],
+      unknowns: [],
     };
 
-    const validReport = `# How RivalApp Gets Customers
-**One-line verdict:** Paid Meta video ads feeding a self-serve free trial [E1, E2].
-## TL;DR
-- Scales 60+ day Meta video winners [E2].
-- Compounds programmatic integration pages [E3].
-- Converts self-serve trials on homepage [E1].
-## Channel scorecard
-| Channel | Status |
-## The engine
-Loop from Meta ads to trial [E1, E2].
-## Paid
-Longest-running ad active 90 days [E2].
-## Organic social
-Active short-form hooks [E1].
-## SEO & AI search
-Indexed programmatic folders [E3].
-## Founders & people
-Founder profile [E1].
-## Reddit
-Community threads [E1].
-## Funnel & monetization
-Self-serve trial [E1].
-## Steal this playbook
-1. Ship 3 hook variants adapted from their 90d format [E2].
-2. Launch /integrations/* pages [E3].
-3. Wire trial CTA above the fold [E1].
-4. Test mobile video aspect 9:16 [E2].
-5. Re-run diff after 14 days [E2].
-## Unknowns & how to check
-- paid_tiktok: check manually.`;
+    // Free-form structure and dollar ad spend references pass as long as cited [E#] IDs exist in bundle
+    const freeformReport = `# Rival Breakdown\nThey run 40 active video ads (~$25k/mo in ad spend) [E2] driving traffic to their homepage trial [E1].`;
+    expect(validateCompetitorTeardownMarkdown(freeformReport, bundle).ok).toBe(true);
 
-    expect(validateCompetitorTeardownMarkdown(validReport, bundle).ok).toBe(true);
+    // Empty report fails non_empty_content
+    expect(validateCompetitorTeardownMarkdown("   ", bundle).ok).toBe(false);
 
-    // Dangling [E99] and invented "$25k/mo in ad spend" fail deterministically
-    const badReport = `${validReport}\nThey spend $25k/mo in ad spend according to [E99].`;
-    const badRes = validateCompetitorTeardownMarkdown(badReport, bundle);
-    expect(badRes.ok).toBe(false);
-    expect(badRes.checks.find((c) => c.name === "citations_resolve")?.ok).toBe(false);
-    expect(badRes.checks.find((c) => c.name === "no_invented_spend")?.ok).toBe(false);
+    // Dangling [E99] citation fails citations_resolve
+    const danglingRes = validateCompetitorTeardownMarkdown(`${freeformReport}\nExtra claim [E99].`, bundle);
+    expect(danglingRes.ok).toBe(false);
+    expect(danglingRes.checks.find((c) => c.name === "citations_resolve")?.ok).toBe(false);
   });
 
-  test("Phase 5.1b: validateCompanyDeliverable blocks idea_only launch claims, unverified prices, AI slop/tells, raw UUIDs, and dangling [E#] citations", async () => {
-    // 1. Blocks shipped claims + slop + contrast tell + unverified $199/mo + UUID leak on idea_only launch_kit
-    const blockedCopy = await validateCompanyDeliverable({
+  test("validateCompanyDeliverable never blocks prose vocabulary/UUIDs/prices, while enforcing non-empty content, valid file paths, and [E#] bundle resolution", async () => {
+    // 1. Previously banned words ("unlock", "seamless", "revolutionary", "game-changing", "elevate"), prices, and UUIDs pass cleanly
+    const freeCopy = await validateCompanyDeliverable({
       projectPath: tempDir,
       kind: "launch_kit",
       title: "ChairPulse Launch Thread",
       payload: {
-        body: "ChairPulse is now live! It's not just an SMS tool, it's a game-changing clinic engine for $199/mo (wf 11111111-2222-4333-8444-555555555555).",
+        body: "ChairPulse is now live! Unlock a seamless, revolutionary, game-changing workflow to elevate clinic scheduling for $199/mo (ref 11111111-2222-4333-8444-555555555555).",
       },
       productTruth: makeSampleTruth("idea_only"),
     });
-    expect(blockedCopy.valid).toBe(false);
-    const gates = blockedCopy.violations.map((v) => v.gate);
-    expect(gates).toContain("stage_guard");
-    expect(gates).toContain("banned_slop");
-    expect(gates).toContain("ai_tell");
-    expect(gates).toContain("unverified_pricing");
-    expect(gates).toContain("uuid_leak");
+    expect(freeCopy.valid).toBe(true);
+    expect(freeCopy.violations).toEqual([]);
 
-    // 2. Clean live-stage copy citing verified $49/chair/mo passes
-    const cleanCopy = await validateCompanyDeliverable({
+    // 2. Empty deliverable payload is rejected structurally
+    const emptyRes = await validateCompanyDeliverable({
       projectPath: tempDir,
-      kind: "publish_post",
-      payload: {
-        body: "ChairPulse confirms dental appointments via 2-way SMS and backfills last-minute cancellations automatically. Plans start at $49/chair/mo.",
-      },
-      productTruth: makeSampleTruth("live"),
+      kind: "email_sequence",
+      payload: {},
     });
-    expect(cleanCopy.valid).toBe(true);
+    expect(emptyRes.valid).toBe(false);
+    expect(emptyRes.violations.map((v) => v.gate)).toContain("empty_deliverable");
 
-    // 3. Research artifact citing [E5] fails when saved teardown run only has E1..E2, and passes when citing [E1]
+    // 3. Missing or path-traversal referenced artifact file is rejected structurally
+    const missingFileRes = await validateCompanyDeliverable({
+      projectPath: tempDir,
+      kind: "prd",
+      title: "Core V1 PRD",
+      payload: { markdown_path: "company/artifacts/product/does-not-exist.md" },
+    });
+    expect(missingFileRes.valid).toBe(false);
+    expect(missingFileRes.violations.map((v) => v.gate)).toContain("invalid_artifact_path");
+
+    const traversalRes = await validateCompanyDeliverable({
+      projectPath: tempDir,
+      kind: "prd",
+      title: "Escaped PRD",
+      payload: { markdown_path: "../../etc/passwd" },
+    });
+    expect(traversalRes.valid).toBe(false);
+    expect(traversalRes.violations.map((v) => v.gate)).toContain("invalid_artifact_path");
+
+    // 4. Bound research runId validates [E#] citations against actual saved EvidenceBundle
     const fullBundle: EvidenceBundle = {
       runId: "rem_20261203_abc123",
       tool: { name: "crbn-rem", version: "1.0.0" },
@@ -176,12 +159,11 @@ Self-serve trial [E1].
       title: "Rival Summary",
       payload: {
         runId: "rem_20261203_abc123",
-        summary: "Rival runs 50 ads [E5] and spends $40,000/month in ad spend.",
+        summary: "Rival runs 50 ads [E5].",
       },
     });
     expect(badResearch.valid).toBe(false);
-    expect(badResearch.violations.map((v) => v.gate)).toContain("dangling_citation");
-    expect(badResearch.violations.map((v) => v.gate)).toContain("invented_ad_spend");
+    expect(badResearch.violations.map((v) => v.gate)).toEqual(["dangling_citation"]);
 
     const goodResearch = await validateCompanyDeliverable({
       projectPath: tempDir,
@@ -189,20 +171,14 @@ Self-serve trial [E1].
       title: "Rival Summary",
       payload: {
         runId: "rem_20261203_abc123",
-        summary: "Rival positions around fast setup [E1] and indexes programmatic integration pages [E2].",
+        summary: "Rival positions around fast setup [E1] and programmatic integration pages [E2].",
       },
     });
     expect(goodResearch.valid).toBe(true);
   });
 
-  test("Phase 5.2: CompanyDomainToolDispatcher & proxyBlackboardRequest intercept bad artifacts/approvals (including linked .md files) and allow self-corrected retries", async () => {
-    // Write PRODUCT_TRUTH.json (idea_only stage) and a saved REM teardown bundle with E1..E2
+  test("CompanyDomainToolDispatcher & proxyBlackboardRequest enforce referential/structural integrity and allow self-corrected retries", async () => {
     await fs.mkdir(path.join(tempDir, "company", "artifacts", "growth"), { recursive: true });
-    await fs.writeFile(
-      path.join(tempDir, "company", "PRODUCT_TRUTH.json"),
-      JSON.stringify(makeSampleTruth("idea_only"), null, 2),
-      "utf-8"
-    );
     await saveTeardownBundle(tempDir, {
       runId: "rem_20261203_xyz",
       tool: { name: "crbn-rem", version: "1.0.0" },
@@ -223,7 +199,6 @@ Self-serve trial [E1].
       identity: { logos: [], founders: [] },
     });
 
-    // 1. Linked markdown file on disk with dangling [E88] citation is caught by CompanyDomainToolDispatcher
     const reportPath = path.join(tempDir, "company", "artifacts", "growth", "acme-brief.md");
     await fs.writeFile(reportPath, "Acme wins via 90-day Meta ads [E88].", "utf-8");
 
@@ -259,7 +234,6 @@ Self-serve trial [E1].
       expect(rejectedArt.content[0]?.text).toContain("[E88]");
       expect(upstreamCalls).toBe(0);
 
-      // Self-correction in the same turn: fix [E88] -> [E2] and retry -> passes!
       await fs.writeFile(reportPath, "Acme wins via 90-day Meta ads [E2].", "utf-8");
       const acceptedArt = await dispatcher.dispatch("blackboard", {
         action: "artifact_create",
@@ -276,7 +250,6 @@ Self-serve trial [E1].
       await mockBbServer.stop(true);
     }
 
-    // 2. proxyBlackboardRequest returns HTTP 422 on slop / idea_only launch claim in POST /approvals
     await fs.writeFile(
       path.join(tempDir, ".80degrees_company.json"),
       JSON.stringify({
@@ -300,23 +273,21 @@ Self-serve trial [E1].
       };
 
     try {
-      const blockedApproval = await companyService.proxyBlackboardRequest(
+      // Structural failure (empty approval payload) returns HTTP 422
+      const emptyApproval = await companyService.proxyBlackboardRequest(
         tempDir,
         "/approvals",
         "POST",
         {
           action_type: "publish_post",
-          payload: {
-            channel: "twitter",
-            body: "ChairPulse is now live — unlock seamless clinic scheduling today!",
-          },
+          payload: {},
         }
       );
-      expect(blockedApproval.status).toBe(422);
-      expect((blockedApproval.data as { error: string }).error).toBe("deliverable_validation_failed");
+      expect(emptyApproval.status).toBe(422);
+      expect((emptyApproval.data as { error: string }).error).toBe("deliverable_validation_failed");
       expect(bbProxyHits).toBe(0);
 
-      // Waitlist framing on idea_only passes cleanly
+      // Any non-empty post copy (including "unlock", "seamless", etc.) passes cleanly
       const cleanApproval = await companyService.proxyBlackboardRequest(
         tempDir,
         "/approvals",
@@ -325,7 +296,7 @@ Self-serve trial [E1].
           action_type: "publish_post",
           payload: {
             channel: "twitter",
-            body: "Building ChairPulse to automate 2-way SMS dental confirmations. Reply if your front desk spends hours chasing no-shows.",
+            body: "ChairPulse is now live — unlock seamless 2-way SMS dental confirmations!",
           },
         }
       );
